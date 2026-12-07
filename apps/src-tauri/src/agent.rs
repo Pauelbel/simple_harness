@@ -74,7 +74,7 @@ pub fn reply(
     model: Option<String>,
     messages: Vec<ChatMessage>,
     images: Vec<String>,
-    progress: Option<crate::models::Progress>,
+    stream: Option<crate::models::ChatStream>,
 ) -> Result<ModelReply, String> {
     crate::models::check_messages(&messages)?;
     let runtime = app
@@ -140,7 +140,7 @@ pub fn reply(
                     model.as_deref(),
                     Some(&messages),
                     &images,
-                    progress.as_ref(),
+                    stream.as_ref(),
                 ))?;
                 let ModelReply::Answer {
                     content,

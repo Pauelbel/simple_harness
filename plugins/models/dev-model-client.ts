@@ -23,11 +23,12 @@ export async function modelDevRequest<T>(
   messages?: readonly ModelMessage[],
   signal?: AbortSignal,
   detailed = false,
+  temperature?: number,
 ): Promise<T> {
   const response = await fetch('/__msa-dev/models', {
     method: 'POST', signal,
     headers: { 'content-type': 'application/json', 'x-msa-dev': 'models' },
-    body: JSON.stringify({ action, server, model, messages, detailed }),
+    body: JSON.stringify({ action, server, model, messages, detailed, temperature }),
   })
   const payload = await response.json()
   if (!response.ok) throw new Error(payload.error ?? 'Не удалось завершить запрос к модели.')

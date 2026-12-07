@@ -1,7 +1,7 @@
 use super::contract::Package;
 use super::store::enabled_package;
 use crate::models::server::{Compatible, Server};
-use crate::models::{request_with_messages, ChatMessage, ModelAction, ModelReply};
+use crate::models::{request_with_messages, ChatMessage, ChatStream, ModelAction, ModelReply};
 use crate::validation::b64;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -229,7 +229,11 @@ pub async fn chat_stream(
     messages: Vec<ChatMessage>,
     images: Vec<String>,
     progress: crate::models::Progress,
+    temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
+    if temperature.is_some_and(|value| ![0.2, 0.7, 1.0].contains(&value)) {
+        return Err("Выберите уровень температуры.".into());
+    }
     let server = Server::builtin(&app, &server, compatible)?;
     run_model(
         app,
@@ -239,7 +243,10 @@ pub async fn chat_stream(
         Some(model),
         Some(messages),
         images,
-        Some(progress),
+        Some(ChatStream {
+            progress,
+            temperature,
+        }),
     )
     .await
 }
@@ -252,7 +259,7 @@ async fn run_model(
     model: Option<String>,
     messages: Option<Vec<ChatMessage>>,
     ids: Vec<String>,
-    progress: Option<crate::models::Progress>,
+    stream: Option<ChatStream>,
 ) -> Result<ModelReply, String> {
     if ids.len() > 4 || (!ids.is_empty() && !matches!(action, ModelAction::Reply)) {
         return Err("К сообщению можно прикрепить до четырёх изображений.".into());
@@ -279,7 +286,7 @@ async fn run_model(
                 model,
                 messages.unwrap_or_default(),
                 urls,
-                progress,
+                stream,
             )
         })
         .await
@@ -291,7 +298,7 @@ async fn run_model(
         model.as_deref(),
         messages.as_deref(),
         &urls,
-        progress.as_ref(),
+        stream.as_ref(),
     )
     .await
 }

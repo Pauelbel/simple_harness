@@ -65,15 +65,16 @@ export async function testReply(server, model) {
   if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
   return content.trim()
 }
-export async function chatReply(server, model, input, detailed = false) {
+export async function chatReply(server, model, input, detailed = false, temperature) {
   if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель в настройках.')
   if (!Array.isArray(input) || input.length === 0 || input.length > 36 ||
     !input.every(item => item && ['user', 'assistant', 'system'].includes(item.role) &&
       typeof item.content === 'string') ||
     input.reduce((count, item) => count + item.content.length, 0) > 96_000 ||
     input.at(-1).role !== 'user') throw new Error('Нет сообщения пользователя или история слишком длинная.')
+  if (temperature !== undefined && ![0.2, 0.7, 1].includes(temperature)) throw new Error('Выберите уровень температуры.')
   const messages = input.map(({ role, content }) => ({ role, content }))
-  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: detailed ? 4096 : 1024, messages })
+  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: detailed ? 4096 : 1024, messages, temperature })
   const message = result?.choices?.[0]?.message
   let content = message?.content
   let reasoning = [message?.reasoning_content, message?.reasoning, message?.thinking]

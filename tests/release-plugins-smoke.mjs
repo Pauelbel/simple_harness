@@ -44,6 +44,7 @@ const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', re
 const close = server => new Promise(resolve => server.close(resolve))
 const sleep = n => new Promise(resolve => setTimeout(resolve, n))
 const requests = []
+const chatBodies = []
 const held = new Map()
 const fixtureKey = randomBytes(18).toString('hex')
 const authorized = []
@@ -60,7 +61,9 @@ const model = createServer(async (req, res) => {
   if (req.url !== '/v1/chat/completions') return res.writeHead(404).end('{}')
   let body = ''
   for await (const chunk of req) body += chunk
-  const { messages, stream } = JSON.parse(body)
+  const data = JSON.parse(body)
+  if (lifecycle) chatBodies.push(data)
+  const { messages, stream } = data
   requests.push(messages)
   const prompt = messages.at(-1).content
   if (lifecycle && typeof prompt === 'string' && prompt.startsWith('lifecycle-')) {
@@ -215,6 +218,7 @@ async function run() {
     await page.getByText('Модель ответила: Готово').waitFor()
     await button(page, 'Готово').click()
     await checkCredentials()
+    await checkTemperature()
     await checkWorkspace()
     const { checkLifecycle } = await import('./windows-lifecycle.mjs')
     await checkLifecycle({ app, page, executable, held, requests, open, button, invoke, start, stop, sleep })
@@ -412,10 +416,12 @@ async function checkCredentials() {
     assert.equal(await page.evaluate(value => JSON.stringify(localStorage).includes(value),fixtureKey), false)
     await stop()
     await start()
+    await page.getByLabel('Температура', {exact:true}).selectOption({label:'Средний'})
     await page.getByRole('textbox', {name:'Сообщение'}).fill('Проверка авторизации')
     await button(page,'Отправить').click()
     await page.locator('.answer').getByText('Готово',{exact:true}).waitFor()
     assert.equal(authorized.at(-1),true)
+    assert.equal(chatBodies.at(-1).temperature, 0.7)
     await button(page,'test-model').click()
     assert.equal(await page.getByLabel('Ключ API',{exact:true}).inputValue(),'')
     await button(page,'Удалить ключ').click()
@@ -436,6 +442,26 @@ async function checkCredentials() {
   }
 }
 
+async function checkTemperature() {
+  const level = page.getByRole('combobox',{name:'Температура',exact:true})
+  assert.equal(await level.locator('option:checked').textContent(), 'Отключить')
+  for (const [label, expected] of [['Низкий',0.2], ['Средний',0.7], ['Высокий',1], ['Отключить',undefined]]) {
+    await level.selectOption({label})
+    const prompt = 'Температура ' + label
+    await page.getByRole('textbox',{name:'Сообщение'}).fill(prompt)
+    await button(page,'Отправить').click()
+    await page.waitForFunction(() => !document.querySelector('.answer[aria-busy=true]') &&
+      !document.querySelector('textarea[aria-label="Сообщение"]').value)
+    const body = chatBodies.find(row => row.messages.at(-1).content === prompt)
+    assert.equal(body.stream, true)
+    assert.equal(Object.hasOwn(body,'temperature'), expected !== undefined)
+    assert.equal(body.temperature, expected)
+  }
+  assert.ok(chatBodies.filter(body => !body.stream).every(body => !Object.hasOwn(body,'temperature')))
+  await button(page,'Новый диалог').click()
+  console.log('Windows chat temperature verified for all presets, provider defaults and authenticated requests.')
+}
+
 async function checkWorkspace() {
   const icon = await readFile(join(apps, 'src-tauri/icons/icon.png'))
   await page.locator('.chat-workspace input[type=file]').setInputFiles({ name: 'Пример.png', mimeType: 'image/png', buffer: icon })
@@ -444,6 +470,7 @@ async function checkWorkspace() {
   await page.getByText('Изображение получено', { exact: true }).waitFor()
   assert.ok(requests.some(turn => turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,' + icon.toString('base64')))
   await button(page, 'Новый диалог').click()
+  await page.getByLabel('Температура',{exact:true}).selectOption({label:'Высокий'})
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Меня зовут Павел')
   await button(page, 'Отправить').click()
   await page.getByText('Рад знакомству!', { exact: true }).waitFor()
@@ -451,6 +478,8 @@ async function checkWorkspace() {
   await page.locator('.reasoning').getByText('Проверка профиля').waitFor()
   await rail('Память').click()
   await page.locator('.collection').getByText('Меня зовут Павел').waitFor()
+  assert.equal(chatBodies.at(-2).temperature, 1)
+  assert.ok(!Object.hasOwn(chatBodies.at(-1),'temperature'))
   await button(page, 'Добавить в «Память агента»').click()
   await page.getByRole('textbox', { name: 'Запись' }).fill('Тестовая среда Windows')
   await button(page, 'Сохранить').click()

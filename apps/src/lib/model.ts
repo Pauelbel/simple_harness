@@ -62,12 +62,15 @@ function preview(onUpdate: (answer: Answer) => void) {
   return channel
 }
 
-export async function reply(profile: Profile, messages: Message[], images: string[] = [], onUpdate?: (answer: Answer) => void) {
+type ReplyOptions = { images?: string[]; temperature?: number; onUpdate?: (answer: Answer) => void }
+
+export async function reply(profile: Profile, messages: Message[], options: ReplyOptions = {}) {
+  const { images = [], temperature, onUpdate } = options
   const result = isTauri()
     ? await invoke<Answer>(onUpdate ? 'chat_stream' : 'chat_request', {
-      ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate) } : { action: 'reply' }),
+      ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate), temperature } : { action: 'reply' }),
     })
-    : await modelDevRequest<Answer>('reply', profile.server, profile.model, messages, undefined, true)
+    : await modelDevRequest<Answer>('reply', profile.server, profile.model, messages, undefined, true, temperature)
   if (!result?.content?.trim() || result.content.length > 24000) throw Error('Ответ пуст или слишком длинный.')
   return result
 }

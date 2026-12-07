@@ -57,11 +57,21 @@
 .composer textarea { font: inherit; font-size: 15px; line-height: 1.55; resize: none; width: 100%; min-width: 0;
   field-sizing: content; min-height: 54px; max-height: 24vh; background: transparent; color: var(--text); border: 0; outline: none; padding: 2px 5px; }
 .composer textarea::placeholder, .history-search input::placeholder { color: var(--muted); }
-.composer-actions { gap: 4px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.composer-actions { container-type: inline-size; gap: 4px; font-size: 12px; color: var(--muted); }
 .composer-actions :is(.model-picker, select, .skill-link) {
   background: transparent; color: inherit; border: 0; border-radius: 8px; padding: 7px 8px; gap: 6px; font: inherit; cursor: pointer; max-width: 39%;
 }
 .composer-actions .model-picker { color: var(--text); font-weight: 500; }
+.composer-actions > select { min-width: 0; text-overflow: ellipsis; }
+.composer-actions .skill-link { white-space: nowrap; }
+.temperature { position: relative; display: flex; flex: none; align-items: center; gap: 4px; padding: 7px 6px;
+  border-radius: 8px; white-space: nowrap; }
+.temperature:hover:has(select:enabled) { background: var(--hover); }
+.temperature:has(:focus-visible) { outline: 1px solid var(--accent); }
+.composer-actions .temperature select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; }
+@container (max-width: 510px) {
+  .temperature-name { display: none; }
+}
 .composer-actions option { background: var(--surface); color: var(--text); }
 .composer-actions .send { display: grid; place-items: center; flex: none; margin-left: auto;
   width: 34px; height: 34px; border: none; border-radius: 50%; background: var(--primary); color: white; }

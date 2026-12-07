@@ -10,9 +10,16 @@ export type Dialogue = {
   draft: string
   images: ChatImage[]
   skill: string
+  temperature?: number
   memory?: string
 }
 
+export const temperatures = [
+  { label: 'Отключить', value: undefined },
+  { label: 'Низкий', value: 0.2 },
+  { label: 'Средний', value: 0.7 },
+  { label: 'Высокий', value: 1 },
+]
 const key = 'simple-harness.dialogues.v1'
 const blank = (): Dialogue => ({ id: crypto.randomUUID(), messages: [], draft: '', images: [], skill: 'auto' })
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
@@ -49,6 +56,9 @@ export function createDialogues(memory: Memory, skills: Skills) {
         typeof entry?.id !== 'string' || typeof entry.draft !== 'string' || !Array.isArray(entry.images)
         || !Array.isArray(entry.messages) || entry.messages.some(row =>
           !['user','assistant'].includes(row.role) || typeof row.content !== 'string'))) throw Error()
+      for (const chat of saved.chats) {
+        if (!temperatures.some(level => level.value === chat.temperature)) delete chat.temperature
+      }
       chats = saved.chats
       current = saved.chats.find((chat: Dialogue) => chat.id === saved.current)?.id ?? saved.chats[0].id
     }
@@ -89,6 +99,7 @@ export function createDialogues(memory: Memory, skills: Skills) {
     const prompt = chat.draft.trim()
     if (pending || readOnly || !profile.model || (!prompt && !chat.images.length)) return
     const images = chat.images.slice()
+    const temperature = chat.temperature
     const user: Entry = { role: 'user', content: prompt, images }
     const skill = skills.resolve(chat.skill, prompt)
     pending = { id: chat.id, user }
@@ -97,8 +108,9 @@ export function createDialogues(memory: Memory, skills: Skills) {
     try {
       // Freeze the profile on the first turn. Only the visible answer enters later prompts.
       chat.memory ??= await memory.snapshot()
-      const result = await reply(profile, context(chat, prompt, skill?.body ?? ''), images.map(item => item.id), part => {
-        if (pending === turn) turn.preview = part
+      const result = await reply(profile, context(chat, prompt, skill?.body ?? ''), {
+        images: images.map(item => item.id), temperature,
+        onUpdate(part) { if (pending === turn) turn.preview = part },
       })
       const answer: Entry = { role: 'assistant', content: result.content, reasoning: result.reasoning,
         model: profile.model, skill: skill?.name }

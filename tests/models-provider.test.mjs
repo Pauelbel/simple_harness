@@ -78,4 +78,10 @@ test('chat requests require a user message and do not forward extra fields', asy
   assert.equal(payload, undefined)
   assert.equal(await chatReply(url, 'swift', [{ role: 'user', content: 'Вопрос', tool: 'не отправлять' }]), 'Ответ')
   assert.deepEqual(payload.messages, [{ role: 'user', content: 'Вопрос' }])
+  assert.ok(!Object.hasOwn(payload, 'temperature'))
+  for (const temperature of [0.2, 0.7, 1]) {
+    await chatReply(url, 'swift', payload.messages, true, temperature)
+    assert.equal(payload.temperature, temperature)
+  }
+  await assert.rejects(chatReply(url, 'swift', payload.messages, true, 12), /температур/i)
 })

@@ -3,7 +3,7 @@
   import { isTauri } from '@tauri-apps/api/core'
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
-  import { createDialogues, title } from '../lib/dialogues.svelte'
+  import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
   import { imageRequest, type Profile } from '../lib/model'
   import type { Memory } from '../lib/memory.svelte'
   import type { Skills } from '../lib/skills.svelte'
@@ -20,6 +20,10 @@
   const chat = untrack(() => createDialogues(memory, skills))
   const desktop = isTauri()
   const selected = $derived(chat.active)
+  const temperature = $derived(temperatures.find(level => level.value === selected.temperature) ?? temperatures[0])
+  const temperatureHelp = $derived(temperature.value === undefined
+    ? 'Температура не задана. Модель использует свои настройки.'
+    : 'Температура ' + temperature.value.toLocaleString('ru-RU') + '. Чем выше уровень, тем разнообразнее ответы.')
   const waiting = $derived(chat.pending?.id === selected.id)
   const preview = $derived(waiting ? chat.pending?.preview : undefined)
   const empty = $derived(!selected.messages.length && !waiting)
@@ -189,6 +193,19 @@
           {:else}
             <button type="button" class="skill-link" onclick={onSkills}><Icon name="skills" size={16}/>Создать навык</button>
           {/if}
+          <label class="temperature">
+            <Icon name="temperature" size={16}/>
+            <span class="temperature-name">Температура · </span>
+            <span>{temperature.value === undefined ? 'Выкл.' : temperature.label}</span>
+            <Icon name="down" size={14}/>
+            <select aria-label="Температура" title={temperatureHelp} disabled={chat.readOnly}
+              value={temperature.value ?? ''} onchange={e => {
+                selected.temperature = temperatures[e.currentTarget.selectedIndex].value
+                chat.save()
+              }}>
+              {#each temperatures as level}<option value={level.value ?? ''}>{level.label}</option>{/each}
+            </select>
+          </label>
           <button type="submit" class="send" disabled={!canSend} title="Отправить" aria-label="Отправить"><Icon name="send" size={19}/></button>
         </div>
       </form>

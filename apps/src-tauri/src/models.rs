@@ -12,6 +12,11 @@ use server::Server;
 mod stream;
 pub type Progress = tauri::ipc::Channel<serde_json::Value>;
 
+pub(crate) struct ChatStream {
+    pub progress: Progress,
+    pub temperature: Option<f64>,
+}
+
 type Result<T> = std::result::Result<T, String>;
 const BAD_ENDPOINT: &str = "Введите локальный адрес HTTP, например http://127.0.0.1:11434.";
 
@@ -112,8 +117,9 @@ pub(crate) async fn request_with_messages(
     model: Option<&str>,
     messages: Option<&[ChatMessage]>,
     images: &[String],
-    progress: Option<&Progress>,
+    stream: Option<&ChatStream>,
 ) -> Result<ModelReply> {
+    let progress = stream.map(|s| &s.progress);
     let endpoint = server.endpoint();
     let client = http_client(
         true,
@@ -161,10 +167,15 @@ pub(crate) async fn request_with_messages(
                 last["content"] = serde_json::Value::Array(parts);
             }
             let request = |max_tokens| {
-                server.authorize(client.post(format!("{endpoint}/chat/completions")))
-                .json(&serde_json::json!({
+                let mut body = serde_json::json!({
                     "model": name, "messages": dialogue, "stream": progress.is_some(), "max_tokens": max_tokens,
-                }))
+                });
+                if let Some(value) = stream.and_then(|s| s.temperature) {
+                    body["temperature"] = serde_json::json!(value);
+                }
+                server
+                    .authorize(client.post(format!("{endpoint}/chat/completions")))
+                    .json(&body)
             };
             let first = model_json(request(tokens), progress).await?;
             let choice = &first["choices"][0];

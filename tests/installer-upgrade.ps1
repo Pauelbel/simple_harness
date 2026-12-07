@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -132,11 +132,12 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
             Add-Type -AssemblyName WindowsBase, UIAutomationTypes, UIAutomationClient
-            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2', '1.4.0') {
+            if ([version]$Expected -ge [version]'1.1.1') {
+                $builtInChat = [version]$Expected -ge [version]'1.4.0'
                 $required = switch ($Expected) {
                     '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
                     '1.2.0' { 'Чат и навыки', 'Автотесты' }
-                    '1.4.0' { 'Чат', 'Заметки', 'Навыки', 'Память', 'Настройки' }
+                    { $builtInChat } { 'Чат', 'Заметки', 'Навыки', 'Память', 'Настройки' }
                     default { 'Чат' }
                 }
                 $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -154,10 +155,10 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                     if ($missing.Count -eq 0) { break }
                     Start-Sleep -Milliseconds 250
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($Expected -notin '1.1.1', '1.4.0' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
-                if ($Expected -in '1.3.0', '1.3.1', '1.3.2', '1.4.0' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
+                if (!$builtInChat -and $Expected -ne '1.1.1' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
+                if ([version]$Expected -ge [version]'1.3.0' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
                 if ($missing.Count) { throw "Missing buttons in the upgraded app: $missing" }
-                if ($Expected -eq '1.4.0') {
+                if ($builtInChat) {
                     $notebook = $controls | Where-Object { $_.Current.Name -eq 'Заметки' } | Select-Object -First 1
                     $notebook.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 }
@@ -179,8 +180,18 @@ const [port, title, content, version, target] = process.argv.slice(2)
     await page.waitForURL(url => url.origin === 'http://tauri.localhost')
     const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
     const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
-    if (version === '1.4.0') {
+    const builtInChat = ['1.4.0', '1.5.0'].includes(version)
+    if (builtInChat) {
       await page.getByRole('textbox', {name: 'Сообщение', exact: true}).waitFor()
+      if (version === '1.5.0') {
+        const temperature = page.getByRole('combobox', {name: 'Температура', exact: true})
+        await temperature.waitFor()
+        if (await temperature.locator('option:checked').textContent() !== 'Отключить') {
+          throw Error('An upgraded chat must keep the model default temperature.')
+        }
+        await temperature.selectOption({label: 'Средний'})
+        await temperature.selectOption({label: 'Отключить'})
+      }
       for (const name of ['Чат', 'Навыки', 'Память']) {
         await rail.getByRole('button', {name, exact: true}).waitFor()
       }
@@ -189,7 +200,7 @@ const [port, title, content, version, target] = process.argv.slice(2)
     await page.locator('button.note-card').getByText(title, {exact: true}).click()
     await page.getByRole('heading', {name: title, exact: true, level: 2}).waitFor()
     await page.locator('[contenteditable="true"]').filter({hasText: content}).first().waitFor()
-    if (version === '1.4.0') {
+    if (builtInChat) {
       await rail.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Модели', exact: true}).click()
       await page.getByRole('button', {name: 'OpenAI-совместимый', exact: true}).click()
@@ -232,8 +243,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$oldVersion = @{ '1.5.0' = '1.4.0'; '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.4.0' = '7a43ad6e7567c99e771d25ab2aa76e1e857fae7fe9a8e4bf4b4f8ebd83b6a00b'
     '1.3.2' = '2fbe89b9731a2169d437fd8d2335a7e700d19872b3fbc9122ec623056ff5e8c8'
     '1.3.1' = 'a16a2bd4738886e4518c28a1cc9bad21dbe1ba62eb2421d4c0b9f78a7e5e8622'
     '1.3.0' = '8ada241e490e4369b8415e2be105176c7aaeadecb1c3a07d61a81ee5482b3e7c'
@@ -277,13 +289,13 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
 }
 Assert-NoteOpens $oldExe $oldVersion
 $before = (Get-FileHash -LiteralPath $note).Hash
-if ($newVersion -in '1.3.2', '1.4.0') {
+if ([version]$newVersion -ge [version]'1.3.2') {
     . "$PSScriptRoot\installer-icons.ps1"
     $pins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
     $icons = New-IconFixture $oldExe $pins 'HKCU:\Control Panel\NotifyIconSettings'
 }
 $newExe = Install-Version $candidate $newVersion
-if ($newVersion -eq '1.4.0') {
+if ([version]$newVersion -ge [version]'1.4.0') {
     $python = Join-Path (Split-Path -LiteralPath $newExe) 'agent-runtime/python.exe'
     $result = @('{"session":"upgrade","messages":[{"role":"user","content":"test"}]}', '{"content":"ok"}') |
         & $python -I -S -B -m core
@@ -291,7 +303,7 @@ if ($newVersion -eq '1.4.0') {
         throw 'The installed agent runtime could not complete a local test turn.'
     }
 }
-if ($newVersion -in '1.3.2', '1.4.0') {
+if ([version]$newVersion -ge [version]'1.3.2') {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $programs = [Environment]::GetFolderPath('Programs')
     $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Simple Harness'
