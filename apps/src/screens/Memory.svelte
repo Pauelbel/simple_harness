@@ -21,7 +21,8 @@
 
 <div class="settings-content">
   <div class="collection">
-    <p class="hint">Ассистент сохраняет важные сведения автоматически. Изменения учитываются с начала следующего диалога.</p>
+    <p class="hint">Важные факты из разговора сохраняются автоматически. Общая память учитывается со следующего сообщения.</p>
+    {#if memory.analyzing}<p class="hint" role="status">Проверяю, есть ли в разговоре новые факты…</p>{/if}
     {#if memory.error}
       <p role="alert">{memory.error}</p>
       <button class="button" onclick={memory.reload}>Обновить</button>

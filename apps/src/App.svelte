@@ -272,7 +272,8 @@
     </header>
 
     {#if !packageLab}
-      <Chat active={section === 'chat'} {profile} {skills} {memory} onProfile={chooseProfile} onSkills={() => changeSection('skills', true)}/>
+      <Chat active={section === 'chat'} {profile} {skills} {memory} onProfile={chooseProfile}
+        onSkills={() => changeSection('skills', true)} onMemory={() => changeSection('memory')}/>
     {/if}
     {#if section === 'skills'}
       <Skills {skills} {createSkill}/>

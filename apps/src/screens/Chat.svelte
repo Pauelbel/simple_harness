@@ -13,9 +13,9 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, profile, memory, skills, onProfile, onSkills }: {
+  let { active, profile, memory, skills, onProfile, onSkills, onMemory }: {
     active: boolean; profile: Profile; memory: Memory; skills: Skills
-    onProfile: (profile: Profile) => void; onSkills: () => void
+    onProfile: (profile: Profile) => void; onSkills: () => void; onMemory: () => void
   } = $props()
   const chat = untrack(() => createDialogues(memory, skills))
   const desktop = isTauri()
@@ -52,7 +52,7 @@
     if (waiting || turns || chatId) void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
   })
   $effect(() => {
-    if (!active || !log || !preview) return
+    if (!active || !log || (!preview && !chat.memoryNotice)) return
     if (log.scrollHeight - log.clientHeight - log.scrollTop < 64) {
       void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
     }
@@ -138,6 +138,11 @@
               <div class="author"><Icon name="assistant" size={16} />{item.model || 'Ассистент'}{#if item.skill} · {item.skill}{/if}</div>
               {@render reasoning(item.reasoning)}
               <ChatMarkdown content={item.content}/>
+              {#if chat.memoryNotice?.entry === item}
+                <button class="memory-notice" title="Открыть память" onclick={onMemory}>
+                  <Icon name="memory" size={14}/>{chat.memoryNotice.label}
+                </button>
+              {/if}
             </article>
           {/if}
         {/each}

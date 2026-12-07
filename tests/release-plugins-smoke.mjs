@@ -75,9 +75,13 @@ const model = createServer(async (req, res) => {
     return
   }
   if (Array.isArray(messages.at(-1)?.content)) return res.end(JSON.stringify({ choices:[{message:{content:'Изображение получено'}}] }))
-  const extracting = messages[0]?.content.startsWith('Extract at most one')
-  if (lifecycle && extracting && prompt.includes('Меня зовут Павел')) {
-    const fact = { target: 'user', text: 'Меня зовут Павел', evidence: 'Меня зовут Павел' }
+  const extracting = messages[0]?.content.startsWith('Extract ')
+  if (lifecycle && prompt === 'Давай про редактор') {
+    return res.end(JSON.stringify({ choices: [{ message: { content: 'Какой редактор предпочитаете?' } }] }))
+  }
+  if (lifecycle && extracting && JSON.parse(prompt).message === 'Zed' &&
+    JSON.parse(prompt).context.at(-1)?.content === 'Какой редактор предпочитаете?') {
+    const fact = { target: 'memory', text: 'Редактор кода — Zed', evidence: 'Zed' }
     return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(fact) } }] }))
   }
   if (lifecycle && prompt === 'Меня зовут Павел') {
@@ -226,6 +230,7 @@ async function run() {
     const instructions = turn.find(m => m.role === 'system')?.content ?? ''
     assert.match(instructions, /Меня зовут Павел/)
     assert.match(instructions, /Тестовая среда Windows/)
+    assert.match(instructions, /Редактор кода — Zed/)
     assert.doesNotMatch(instructions, /Проверка профиля/)
     assert.deepEqual(errors, [])
     return
@@ -421,7 +426,7 @@ async function checkCredentials() {
     await button(page,'Отправить').click()
     await page.locator('.answer').getByText('Готово',{exact:true}).waitFor()
     assert.equal(authorized.at(-1),true)
-    assert.equal(chatBodies.at(-1).temperature, 0.7)
+    assert.equal(chatBodies.find(row => row.messages.at(-1).content === 'Проверка авторизации').temperature, 0.7)
     await button(page,'test-model').click()
     assert.equal(await page.getByLabel('Ключ API',{exact:true}).inputValue(),'')
     await button(page,'Удалить ключ').click()
@@ -476,8 +481,17 @@ async function checkWorkspace() {
   await page.getByText('Рад знакомству!', { exact: true }).waitFor()
   await page.getByText('Ход рассуждений').click()
   await page.locator('.reasoning').getByText('Проверка профиля').waitFor()
-  await rail('Память').click()
+  await button(page, 'Память обновлена').waitFor()
+  assert.equal(chatBodies.at(-1).temperature, 1)
+  for (const prompt of ['Давай про редактор', 'Zed']) {
+    await page.getByRole('textbox', { name: 'Сообщение' }).fill(prompt)
+    await button(page, 'Отправить').click()
+    await page.waitForFunction(() => !document.querySelector('.answer[aria-busy=true]') &&
+      !document.querySelector('textarea[aria-label="Сообщение"]').value)
+  }
+  await page.locator('.answer').last().getByRole('button', {name:'Память обновлена'}).click()
   await page.locator('.collection').getByText('Меня зовут Павел').waitFor()
+  await page.locator('.collection').getByText('Редактор кода — Zed').waitFor()
   assert.equal(chatBodies.at(-2).temperature, 1)
   assert.ok(!Object.hasOwn(chatBodies.at(-1),'temperature'))
   await button(page, 'Добавить в «Память агента»').click()
@@ -486,7 +500,11 @@ async function checkWorkspace() {
   await page.locator('.collection').getByText('Тестовая среда Windows').waitFor()
   const files = join(process.env.LOCALAPPDATA, id, 'memories')
   assert.equal(await readFile(join(files, 'USER.md'), 'utf8'), 'Меня зовут Павел')
-  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Тестовая среда Windows')
+  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Редактор кода — Zed\n§\nТестовая среда Windows')
+  await stop()
+  await start()
+  await rail('Память').click()
+  await page.locator('.collection').getByText('Редактор кода — Zed').waitFor()
   console.log('Built-in image upload, reasoning, automatic profile and editable memory files passed.')
 }
 

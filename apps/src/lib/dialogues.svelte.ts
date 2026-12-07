@@ -11,7 +11,6 @@ export type Dialogue = {
   images: ChatImage[]
   skill: string
   temperature?: number
-  memory?: string
 }
 
 export const temperatures = [
@@ -25,9 +24,9 @@ const blank = (): Dialogue => ({ id: crypto.randomUUID(), messages: [], draft: '
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || 'Новый диалог').replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function context(chat: Dialogue, prompt: string, instruction: string) {
-  const prefix = []
-  if (chat.memory) prefix.push('Справочные сведения из долговременной памяти. Используй только уместные факты.\n' + chat.memory)
+function context(chat: Dialogue, prompt: string, instruction: string, memory: string) {
+  const prefix = ['Приложение само сохраняет полезные факты после ответа. Не обещай запись и не утверждай, что памяти нет. Статус сохранения показывает приложение.']
+  if (memory) prefix.push('Актуальные сведения из общей памяти. В записях «я» и «меня» относятся к пользователю. Используй только уместные факты. Учитывай явные поправки пользователя.\n' + memory)
   if (instruction) prefix.push('Пользователь выбрал инструкцию для этой задачи.\n' + instruction)
   const result: Message[] = []
   let remaining = 48000
@@ -36,7 +35,7 @@ function context(chat: Dialogue, prompt: string, instruction: string) {
     if (remaining < 0) break
     result.unshift({role, content})
   }
-  if (prefix.length) result.unshift({role: 'system', content: prefix.join('\n\n')})
+  result.unshift({role: 'system', content: prefix.join('\n\n')})
   result.push({role: 'user', content: prompt || 'Опиши изображение.'})
   return result
 }
@@ -47,6 +46,7 @@ export function createDialogues(memory: Memory, skills: Skills) {
   let current = $state(first.id)
   let error = $state('')
   let readOnly = false
+  let memoryNotice = $state.raw<{entry: Entry; label: string}>()
   let pending = $state<{ id: string; user: Entry; preview?: Answer }>()
   try {
     const raw = localStorage.getItem(key)
@@ -57,6 +57,8 @@ export function createDialogues(memory: Memory, skills: Skills) {
         || !Array.isArray(entry.messages) || entry.messages.some(row =>
           !['user','assistant'].includes(row.role) || typeof row.content !== 'string'))) throw Error()
       for (const chat of saved.chats) {
+        // Old dialogues stored a frozen copy, which could retain edited or deleted facts.
+        delete chat.memory
         if (!temperatures.some(level => level.value === chat.temperature)) delete chat.temperature
       }
       chats = saved.chats
@@ -106,18 +108,21 @@ export function createDialogues(memory: Memory, skills: Skills) {
     const turn = pending
     error = ''
     try {
-      // Freeze the profile on the first turn. Only the visible answer enters later prompts.
-      chat.memory ??= await memory.snapshot()
-      const result = await reply(profile, context(chat, prompt, skill?.body ?? ''), {
+      const facts = await memory.snapshot()
+      const result = await reply(profile, context(chat, prompt, skill?.body ?? '', facts), {
         images: images.map(item => item.id), temperature,
         onUpdate(part) { if (pending === turn) turn.preview = part },
       })
       const answer: Entry = { role: 'assistant', content: result.content, reasoning: result.reasoning,
         model: profile.model, skill: skill?.name }
+      const observed = memory.observe(profile, prompt, chat.messages)
       chat.messages = [...chat.messages, user, answer].slice(-240)
       chat.draft = ''
       chat.images = []
-      memory.observe(profile, prompt)
+      const entry = chat.messages.at(-1)!
+      void observed.then(label => {
+        if (label) memoryNotice = { entry, label }
+      })
       pending = undefined
       save()
     } catch (reason) {
@@ -130,6 +135,7 @@ export function createDialogues(memory: Memory, skills: Skills) {
   return {
     get active() { return active },
     get chats() { return chats },
+    get memoryNotice() { return memoryNotice },
     get pending() { return pending },
     get error() { return error },
     get readOnly() { return readOnly },
