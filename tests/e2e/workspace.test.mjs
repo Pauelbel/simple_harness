@@ -486,3 +486,41 @@ test('saved models switch in chat and report only confirmed responses per server
   await row('11434').waitFor()
   assert.equal(await saved.locator('.saved-row').count(),1)
 })
+
+test('reply progress starts closed, opens before the first token and resets on the next request', async t => {
+  const server = await preview({preview:{host:'127.0.0.1', port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(3500)
+  await page.addInitScript(() => localStorage.setItem('simple-harness.model.v1',
+    JSON.stringify({model:'test',server:'http://127.0.0.1:11434/v1'})))
+  const held = []
+  await page.route('**/__msa-dev/models', route => {
+    const {messages} = route.request().postDataJSON()
+    if (messages[0].content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{}'}}})
+    held.push(route)
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+  const live = page.locator('.answer[aria-busy=true]')
+  const summary = live.locator('summary')
+  for (const prompt of ['Первый вопрос', 'Второй вопрос']) {
+    await input.fill(prompt)
+    await Promise.all([page.waitForRequest('**/__msa-dev/models'), input.press('Enter')])
+    await live.waitFor()
+    assert.equal(await summary.count(),1)
+    assert.equal(await summary.innerText(),'Готовлю ответ…')
+    assert.equal(await live.locator('details').evaluate(el => el.open),false)
+    await summary.press('Enter')
+    await live.getByText('Жду ответа модели…',{exact:true}).waitFor()
+    await summary.press('Space')
+    assert.equal(await live.locator('details').evaluate(el => el.open),false)
+    await summary.click()
+    await held.shift().fulfill({json:{data:{content:'Ответ на ' + prompt}}})
+    await live.waitFor({state:'detached'})
+    await page.getByText('Ответ на ' + prompt,{exact:true}).waitFor()
+    assert.equal(await page.locator('.answer details').count(),0)
+  }
+})

@@ -9,6 +9,7 @@
   import type { Memory } from '../lib/memory.svelte'
   import type { Skills } from '../lib/skills.svelte'
   import Models from './Models.svelte'
+  import ReplyProgress from './ReplyProgress.svelte'
   import ChatMarkdown from '../../../plugins/chat/ChatMarkdown.svelte'
   import AttachmentMenu from '../../../plugins/chat/AttachmentMenu.svelte'
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
@@ -28,7 +29,6 @@
     ? 'Температура не задана. Модель использует свои настройки.'
     : 'Температура ' + temperature.value.toLocaleString('ru-RU') + '. Чем выше уровень, тем разнообразнее ответы.')
   const waiting = $derived(chat.pending?.id === selected.id)
-  const preview = $derived(waiting ? chat.pending?.preview : undefined)
   const empty = $derived(!selected.messages.length && !waiting)
   let query = $state('')
   let width = $state(220)
@@ -54,12 +54,12 @@
     const turns = selected.messages.length
     if (waiting || turns || chatId) void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
   })
-  $effect(() => {
-    if (!active || !log || (!preview && !chat.memoryNotice)) return
-    if (log.scrollHeight - log.clientHeight - log.scrollTop < 64) {
+  function followEnd() {
+    if (active && log && log.scrollHeight - log.clientHeight - log.scrollTop < 64) {
       void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
     }
-  })
+  }
+  $effect(() => { if (chat.memoryNotice) followEnd() })
   function choose(id?: string) {
     error = query = ''
     if (id) chat.select(id)
@@ -152,9 +152,7 @@
         {#if waiting && chat.pending}
           <div class="question">{chat.pending.user.content}{@render photos(chat.pending.user.images)}</div>
           <article class="answer" aria-busy="true">
-            <div role="status" class="author"><Icon name="assistant" size={17}/>Готовлю ответ…</div>
-            {@render reasoning(preview?.reasoning)}
-            {#if preview?.content}<div class="partial">{preview.content}</div>{/if}
+            <ReplyProgress preview={chat.pending.preview} onGrow={followEnd}/>
           </article>
         {/if}
       </div>
