@@ -117,6 +117,97 @@ test('built-in chat, skills, automatic shared memory and separate reasoning at 9
   assert.deepEqual(errors, [])
 })
 
+test('the saved system prompt applies to all chats, alongside memory and skills, and can be restored', async t => {
+  const server = await preview({preview:{host:'127.0.0.1', port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900, height:600}})
+  page.setDefaultTimeout(4000)
+  const turns = [], analyses = []
+  await page.route('**/__msa-dev/models', route => {
+    const {messages} = route.request().postDataJSON()
+    const extracting = messages[0].content.startsWith('Extract ')
+    if (extracting) analyses.push(messages)
+    else turns.push(messages)
+    return route.fulfill({json:{data:{content:extracting ? '{}' : 'Ответ'}}})
+  })
+  await page.addInitScript(() => {
+    localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'test'}))
+    localStorage.setItem('simple-harness.memory.user', 'Люблю кофе')
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const button = name => page.getByRole('button', {name, exact:true})
+  const editor = page.getByRole('textbox', {name:'Системный промпт', exact:true})
+  const fits = async () => {
+    const card = page.getByRole('region', {name:'Системный промпт'})
+    assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight))
+  }
+  const send = async text => {
+    await button('Чат').click()
+    await page.getByLabel('Сообщение', {exact:true}).fill(text)
+    await button('Отправить').click()
+    await page.waitForFunction(() => {
+      const field = document.querySelector('textarea[aria-label="Сообщение"]')
+      return !field.readOnly && !field.value
+    })
+    return turns.at(-1)[0]
+  }
+  const initial = await send('Привет')
+  await button('Настройки').click()
+  const original = await editor.inputValue()
+  await fits()
+  assert.match(original, /^Приложение само сохраняет/)
+  assert.ok(initial.content.startsWith(original))
+  const custom = 'Пиши кратко.\nПриводи примеры на Rust.'
+  await editor.fill(custom)
+  assert.deepEqual(await send('Продолжим'), initial)
+  await button('Настройки').click()
+  assert.equal(await editor.inputValue(), custom)
+  await button('Сохранить').click()
+  await button('Чат').click()
+  await page.getByLabel('Навык', {exact:true}).selectOption({label:'Правка текста'})
+  const edited = await send('Проверь этот текст')
+  assert.equal(edited.role, 'system')
+  assert.ok(edited.content.startsWith(custom + '\n\n'))
+  assert.ok(!edited.content.includes(original))
+  assert.match(edited.content, /Люблю кофе/)
+  assert.match(edited.content, /Исправь орфографию/)
+  await button('Новый диалог').click()
+  assert.ok((await send('Привет')).content.startsWith(custom))
+  assert.ok(analyses.length && analyses.every(messages => messages.every(m => !m.content.includes(custom))))
+  await page.reload()
+  await button('Настройки').click()
+  assert.equal(await editor.inputValue(), custom)
+  await page.getByRole('switch', {name:'Тёмная тема'}).click()
+  await fits()
+  await editor.fill('я'.repeat(8001))
+  await page.getByRole('alert').filter({hasText:'8000'}).waitFor()
+  assert.ok(await button('Сохранить').isDisabled())
+  await editor.fill('Несохранённая инструкция')
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function(key, value) {
+      if (key === 'simple-harness.system-prompt.v1') throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      write.call(this, key, value)
+    }
+  })
+  await button('Сохранить').click()
+  await page.getByRole('alert').filter({hasText:'Не удалось сохранить промпт'}).waitFor()
+  assert.ok((await send('Продолжим')).content.startsWith(custom))
+  await button('Настройки').click()
+  assert.equal(await editor.inputValue(), 'Несохранённая инструкция')
+  await page.reload()
+  await button('Настройки').click()
+  await button('По умолчанию').click()
+  assert.equal(await editor.inputValue(), original)
+  await button('Сохранить').click()
+  assert.deepEqual(await send('Продолжим'), initial)
+  await page.reload()
+  await button('Настройки').click()
+  assert.equal(await editor.inputValue(), original)
+})
+
 test('example skills work on first run, respect user edits and fit beside a compact rail', async t => {
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
   t.after(() => server.close())

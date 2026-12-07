@@ -253,11 +253,18 @@ async function run() {
     await button(page, 'Готово').click()
     await checkCredentials()
     await checkTemperature()
+    const systemPrompt = 'Приводи примеры кода на Rust.'
+    await settings()
+    await page.getByRole('textbox', {name:'Системный промпт'}).fill(systemPrompt)
+    await button(page, 'Сохранить').click()
+    await rail('Чат').click()
     await checkWorkspace()
     const { checkLifecycle } = await import('./windows-lifecycle.mjs')
     await checkLifecycle({ app, page, executable, held, requests, open, button, invoke, start, stop, sleep })
     const turn = requests.find(messages => messages.at(-1).content === 'lifecycle-background')
     const instructions = turn.find(m => m.role === 'system')?.content ?? ''
+    assert.ok(instructions.startsWith(systemPrompt + '\n\n'), 'Saved system prompt missing after restart')
+    assert.ok(chatBodies.filter(body => !body.stream).every(body => !body.messages[0].content.includes(systemPrompt)))
     assert.match(instructions, /Меня зовут Павел/)
     assert.match(instructions, /Тестовая среда Windows/)
     assert.match(instructions, /Редактор кода — Zed/)

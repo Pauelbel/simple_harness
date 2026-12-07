@@ -15,8 +15,8 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, library, memory, skills, onSkills, onMemory }: {
-    active: boolean; library: ModelLibrary; memory: Memory; skills: Skills
+  let { active, library, memory, skills, systemPrompt, onSkills, onMemory }: {
+    active: boolean; library: ModelLibrary; memory: Memory; skills: Skills; systemPrompt: string
     onSkills: () => void; onMemory: () => void
   } = $props()
   const chat = untrack(() => createDialogues(memory, skills, library))
@@ -93,7 +93,7 @@
     event.preventDefault()
     if (!canSend) return
     error = ''
-    void chat.send({...profile}).then(() => { if (active) input.focus() })
+    void chat.send({...profile}, systemPrompt).then(() => { if (active) input.focus() })
   }
 </script>
 

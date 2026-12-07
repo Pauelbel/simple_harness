@@ -25,8 +25,8 @@ const blank = (): Dialogue => ({ id: crypto.randomUUID(), messages: [], draft: '
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || 'Новый диалог').replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function context(chat: Dialogue, prompt: string, instruction: string, memory: string) {
-  const prefix = ['Приложение само сохраняет полезные факты после ответа. Не обещай запись и не утверждай, что памяти нет. Статус сохранения показывает приложение.']
+function context(chat: Dialogue, prompt: string, systemPrompt: string, instruction: string, memory: string) {
+  const prefix = [systemPrompt]
   if (memory) prefix.push('Актуальные сведения из общей памяти. В записях «я» и «меня» относятся к пользователю. Используй только уместные факты. Учитывай явные поправки пользователя.\n' + memory)
   if (instruction) prefix.push('Пользователь выбрал инструкцию для этой задачи.\n' + instruction)
   const result: Message[] = []
@@ -97,7 +97,7 @@ export function createDialogues(memory: Memory, skills: Skills, library: ModelLi
     if (current === id) current = chats[0].id
     save()
   }
-  async function send(profile: Profile) {
+  async function send(profile: Profile, systemPrompt: string) {
     const chat = active
     const prompt = chat.draft.trim()
     if (pending || readOnly || !profile.model || (!prompt && !chat.images.length)) return
@@ -110,7 +110,7 @@ export function createDialogues(memory: Memory, skills: Skills, library: ModelLi
     error = ''
     try {
       const facts = await memory.snapshot()
-      const result = await library.track(profile, () => reply(profile, context(chat, prompt, skill?.body ?? '', facts), {
+      const result = await library.track(profile, () => reply(profile, context(chat, prompt, systemPrompt, skill?.body ?? '', facts), {
         images: images.map(item => item.id), temperature,
         onUpdate(part) { if (pending === turn) turn.preview = part },
       }))

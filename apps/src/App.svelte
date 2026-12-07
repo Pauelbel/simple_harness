@@ -9,6 +9,7 @@
   import { createMemory } from './lib/memory.svelte'
   import { createZoom } from './lib/interface-zoom.svelte'
   import { createSkills } from './lib/skills.svelte'
+  import { SystemPrompt } from './lib/system-prompt.svelte'
   import { createModelLibrary } from './lib/model-library.svelte'
   import Notebook from './screens/Notebook.svelte'
   import { createExtensions, desktopPackages, packageLab } from './extensions/manager.svelte'
@@ -27,6 +28,7 @@
   const zoom = createZoom()
   const memory = createMemory()
   const skills = createSkills()
+  const systemPrompt = packageLab ? undefined : new SystemPrompt()
   const library = createModelLibrary()
   let settingsBusy = $state(false)
 
@@ -270,8 +272,8 @@
       </div>
     </header>
 
-    {#if !packageLab}
-      <Chat active={section === 'chat'} {library} {skills} {memory}
+    {#if systemPrompt}
+      <Chat active={section === 'chat'} {library} {skills} {memory} systemPrompt={systemPrompt.saved}
         onSkills={() => changeSection('skills', true)} onMemory={() => changeSection('memory')}/>
     {/if}
     {#if section === 'skills'}
@@ -311,7 +313,7 @@
             onDisconnect={id => extensions.enable(id, false)} onDelete={extensions.remove}
             onApply={extensions.install} onRefresh={extensions.refresh} />
         {:else}
-          <GeneralSettings {zoom} extensions={!packageLab && desktopPackages ? extensions : undefined} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
+          <GeneralSettings {zoom} {systemPrompt} extensions={!packageLab && desktopPackages ? extensions : undefined} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
         {/if}
       </div>
     {/if}
