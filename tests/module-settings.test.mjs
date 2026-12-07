@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildSettingsTabs, readModuleRegistry, pluginUpdates, applyCatalogPlugin } from '../apps/src/lib/module-settings.ts'
+import { buildSettingsTabs, readModuleRegistry, pluginUpdates, applyCatalogPlugin } from '../apps/src/extensions/module-settings.ts'
 
 const raw = { schemaVersion: 1, id: 'demo', label: 'Демо', description: 'Пробный пакет', setting: { label: 'Показывать подсказку', default: true } }
 test('settings-only packages have a closed schema and cannot install actions or reserve core tabs', () => {
@@ -12,12 +12,12 @@ test('settings-only packages have a closed schema and cannot install actions or 
 })
 test('uninstall hides a settings tab, reinstall preserves the module preference', () => {
   const installed = applyCatalogPlugin([], { version:'1.0.0', manifest:raw })
-  assert.deepEqual(buildSettingsTabs(installed).map(x => x.id), ['general', 'notes', 'plugins', 'demo'])
+  assert.deepEqual(buildSettingsTabs(installed).map(x => x.id), ['general', 'notes', 'models', 'demo'])
   const disabled = installed.map(entry => ({ ...entry, installed: false, value: false }))
-  assert.deepEqual(buildSettingsTabs(disabled).map(x => x.id), ['general', 'notes', 'plugins'])
+  assert.deepEqual(buildSettingsTabs(disabled).map(x => x.id), ['general', 'notes', 'models'])
   const restored = applyCatalogPlugin(readModuleRegistry(JSON.stringify(disabled)), { version:'1.0.0', manifest:raw })
   assert.equal(restored[0].value, false)
-  assert.deepEqual(buildSettingsTabs(restored).map(x => x.id), ['general', 'notes', 'plugins', 'demo'])
+  assert.deepEqual(buildSettingsTabs(restored).map(x => x.id), ['general', 'notes', 'models', 'demo'])
 })
 
 test('new versions update installed plugins only and preserve preferences', () => {

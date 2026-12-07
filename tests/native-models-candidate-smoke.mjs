@@ -37,7 +37,7 @@ build(process.execPath, [join(apps, 'node_modules', 'vite', 'bin', 'vite.js'), '
   VITE_MSA_MODELS_HOST: 'candidate',
 })
 build('cargo.exe', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--offline', '--locked',
-  '--target', 'x86_64-pc-windows-gnu', '--bin', 'my-simple-ai', '--features', 'models-host,tauri/custom-protocol', '-j', '10'], {
+  '--target', 'x86_64-pc-windows-gnu', '--bin', 'my-simple-ai', '--features', 'models-candidate,tauri/custom-protocol', '-j', '10'], {
   CARGO_TARGET_DIR: target, TAURI_CONFIG: JSON.stringify(config), MSA_MODELS_CATALOG_PUBLIC_KEY: key,
 })
 await mkdir(prefs, { recursive: true })

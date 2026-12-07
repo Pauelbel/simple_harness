@@ -1,6 +1,10 @@
+use super::assets::asset_route;
 use super::*;
+use crate::validation::hex_digest;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::json;
+use std::{fs, path::Path};
 
 const PUBLISHED_IDS: [&str; 3] = ["models", "chat", "memory"];
 
@@ -101,7 +105,12 @@ fn only_the_three_explicit_ui_assets_have_routes() {
     ] {
         assert_eq!(asset_route(path), None, "{path}");
     }
-    assert_eq!(asset_route("/reading-list/index.html"), None);
+    // Parsing an asset name grants no access: even a valid route requires a signed receipt.
+    assert_eq!(
+        asset_route("/reading-list/index.html"),
+        Some(("reading-list", "index.html"))
+    );
+    assert_eq!(asset_route("/../plugin.js"), None);
 }
 
 #[test]
@@ -227,4 +236,34 @@ fn obsolete_packages_cannot_be_installed_or_appear_in_a_mixed_catalog() {
         .all(|e| supported(&e.id)));
     assert!(receipt_file(Path::new("."), "autotests").is_err());
     assert!(asset_route("/autotests/plugin.js").is_none());
+}
+
+#[test]
+fn independent_package_uses_the_same_signature_and_activation_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = test_key();
+    let key = signer.public_key().as_ref();
+    let id = "reading-list";
+    assert!(bundled(id).is_none());
+    let file = receipt_file(dir.path(), id).unwrap();
+    let (raw, mut offer) = fixture(id, "1.0.0");
+    let mut pkg: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    pkg["apiVersion"] = json!(2);
+    pkg["sidebar"] = json!({"iconPath":"M0 0L2 2","target":"workspace","uses":[],"provides":[]});
+    let bytes = serde_json::to_vec(&pkg).unwrap();
+    offer["sha256"] = json!(hex_digest(&bytes));
+    let catalog = sign_catalog(&signer, &[offer]);
+    let source =
+        json!({"id":id,"catalog":STANDARD.encode(&catalog),"package":STANDARD.encode(&bytes)});
+    let (name, envelope, contents) = file_package(&source.to_string()).unwrap();
+    assert_eq!(name, id);
+    let envelope = envelope.expect("signed catalog from the file");
+    assert!(commit(&file, id, &[0; 32], &envelope, &contents).is_err());
+    assert!(!file.exists());
+    commit(&file, id, key, &envelope, &contents).unwrap();
+    assert_eq!(installed_in(dir.path(), key).unwrap()[0].id, id);
+    assert!(active_at(dir.path(), id, key).is_ok());
+    set_enabled(&file, id, key, false).unwrap();
+    assert!(active_at(dir.path(), id, key).is_err());
+    assert!(active_at(dir.path(), "unknown", key).is_err());
 }

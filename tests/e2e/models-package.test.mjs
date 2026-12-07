@@ -10,7 +10,7 @@ const { chromium } = require('playwright-core')
 const { createServer } = await import(pathToFileURL(require.resolve('vite')).href)
 let server, browser, origin
 before(async () => {
-  server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
+  server = await createServer({ mode: 'package-lab', server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   await server.listen()
   origin = 'http://127.0.0.1:' + server.httpServer.address().port
   browser = await chromium.launch({ channel: 'msedge' })

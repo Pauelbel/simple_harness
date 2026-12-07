@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "paths": {
+      "@tauri-apps/api/*": ["./node_modules/@tauri-apps/api/*"],
       "mdast": ["./node_modules/@types/mdast"],
       "remark-gfm": ["./node_modules/remark-gfm"],
       "remark-parse": ["./node_modules/remark-parse"],

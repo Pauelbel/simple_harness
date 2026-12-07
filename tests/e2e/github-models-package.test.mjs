@@ -21,7 +21,7 @@ const signFeed = (key = privateKey) => sign(null, Buffer.concat([
 
 test('GitHub mode ignores untrusted catalogs and installs only from the verified release URL', async t => {
   const keys = publicKey.export({ format: 'jwk' })
-  const vite = await createServer({
+  const vite = await createServer({ mode: 'package-lab',
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
     define: {
       'import.meta.env.VITE_MSA_PLUGIN_SOURCE': JSON.stringify('github'),

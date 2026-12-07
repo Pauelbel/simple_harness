@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -131,11 +131,12 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
             if (-not $cdp) { Start-Sleep -Milliseconds 200 }
         } until ($cdp -or [DateTime]::UtcNow -gt $deadline)
         if (-not $cdp) {
-            Assert-AccessibleNote $app
-            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
+            Add-Type -AssemblyName WindowsBase, UIAutomationTypes, UIAutomationClient
+            if ($Expected -in '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2', '1.4.0') {
                 $required = switch ($Expected) {
                     '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
                     '1.2.0' { 'Чат и навыки', 'Автотесты' }
+                    '1.4.0' { 'Чат', 'Заметки', 'Навыки', 'Память', 'Настройки' }
                     default { 'Чат' }
                 }
                 $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -145,17 +146,23 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                 $buttons = [System.Windows.Automation.PropertyCondition]::new($type, [System.Windows.Automation.ControlType]::Button)
                 $deadline = [DateTime]::UtcNow.AddSeconds(15)
                 do {
-                    $names = @(foreach ($window in $root.FindAll($scope::Children, $pidMatch)) {
-                        $window.FindAll($scope::Descendants, $buttons) | ForEach-Object { $_.Current.Name }
+                    $controls = @(foreach ($window in $root.FindAll($scope::Children, $pidMatch)) {
+                        $window.FindAll($scope::Descendants, $buttons)
                     })
+                    $names = @($controls | ForEach-Object { $_.Current.Name })
                     $missing = @($required | Where-Object { $_ -notin $names })
                     if ($missing.Count -eq 0) { break }
                     Start-Sleep -Milliseconds 250
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($Expected -ne '1.1.1' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
-                if ($Expected -in '1.3.0', '1.3.1', '1.3.2' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
-                if ($missing.Count) { throw "Missing plugin buttons in the upgraded notebook: $missing" }
+                if ($Expected -notin '1.1.1', '1.4.0' -and ('Модели' -in $names -or 'Память' -in $names)) { throw 'Settings-only plugins must stay in Settings.' }
+                if ($Expected -in '1.3.0', '1.3.1', '1.3.2', '1.4.0' -and ('Автотесты' -in $names -or 'Чат и навыки' -in $names)) { throw 'Obsolete workspaces survived the upgrade.' }
+                if ($missing.Count) { throw "Missing buttons in the upgraded app: $missing" }
+                if ($Expected -eq '1.4.0') {
+                    $notebook = $controls | Where-Object { $_.Current.Name -eq 'Заметки' } | Select-Object -First 1
+                    $notebook.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
             }
+            Assert-AccessibleNote $app
             Write-Host "Installed $Expected displayed the note title and Markdown body through UI Automation."
             return
         }
@@ -170,12 +177,27 @@ const [port, title, content, version, target] = process.argv.slice(2)
     const page = context.pages()[0] ?? await context.waitForEvent('page', {timeout: 15000})
     page.setDefaultTimeout(20000)
     await page.waitForURL(url => url.origin === 'http://tauri.localhost')
+    const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
+    const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
+    if (version === '1.4.0') {
+      await page.getByRole('textbox', {name: 'Сообщение', exact: true}).waitFor()
+      for (const name of ['Чат', 'Навыки', 'Память']) {
+        await rail.getByRole('button', {name, exact: true}).waitFor()
+      }
+      await rail.getByRole('button', {name: 'Заметки', exact: true}).click()
+    }
     await page.locator('button.note-card').getByText(title, {exact: true}).click()
     await page.getByRole('heading', {name: title, exact: true, level: 2}).waitFor()
     await page.locator('[contenteditable="true"]').filter({hasText: content}).first().waitFor()
-    if (version !== '1.0.0') {
-      const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
-      const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
+    if (version === '1.4.0') {
+      await rail.getByRole('button', {name: 'Настройки', exact: true}).click()
+      await nav.getByRole('button', {name: 'Модели', exact: true}).click()
+      await page.getByRole('button', {name: 'OpenAI-совместимый', exact: true}).click()
+      await page.getByLabel('Ключ API', {exact: true}).waitFor()
+      if (await nav.getByRole('button', {name: 'Плагины', exact: true}).count()) {
+        throw Error('Legacy plugin manager survived the upgrade.')
+      }
+    } else if (version !== '1.0.0') {
       await page.getByRole('button', {name: 'Настройки', exact: true}).click()
       await nav.getByRole('button', {name: 'Плагины', exact: true}).click()
       const compact = ['1.3.0', '1.3.1', '1.3.2'].includes(version)
@@ -210,8 +232,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$oldVersion = @{ '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.3.2' = '2fbe89b9731a2169d437fd8d2335a7e700d19872b3fbc9122ec623056ff5e8c8'
     '1.3.1' = 'a16a2bd4738886e4518c28a1cc9bad21dbe1ba62eb2421d4c0b9f78a7e5e8622'
     '1.3.0' = '8ada241e490e4369b8415e2be105176c7aaeadecb1c3a07d61a81ee5482b3e7c'
     '1.2.0' = '09dbcb43e97a00c8bf9e6dfc5890369b319a11d5c3e93edf4a8add918afae910'
@@ -221,7 +244,7 @@ $baselineHashes = @{
 }
 $previous = Join-Path $work.FullName "$oldVersion-setup.exe"
 Initialize-WebView
-$prefix = if ($oldVersion -eq '1.3.1') { 'Simple-Harness' } else { 'My-Simple-AI' }
+$prefix = if ([version]$oldVersion -ge [version]'1.3.1') { 'Simple-Harness' } else { 'My-Simple-AI' }
 $asset = "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/${prefix}_windows-x86_64-setup.exe"
 Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
@@ -233,17 +256,17 @@ $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
 [IO.File]::WriteAllText($settings, (ConvertTo-Json -InputObject $notes -Compress))
-if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1') {
+if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
     # Recreate receipts using the signed catalog that matches the previous release assets.
     $receiptDir = New-Item -ItemType Directory -Path (Join-Path $local 'plugins/packages-v3') -Force
     $fixture = switch ($oldVersion) {
-        { $_ -in '1.3.0', '1.3.1' } { '../plugins/catalog-desktop.signed.json' }
+        { $_ -in '1.3.0', '1.3.1', '1.3.2' } { '../plugins/catalog-desktop.signed.json' }
         '1.2.0' { '../tests/catalog-workspaces.signed.json' }
         default { '../tests/catalog-v3.signed.json' }
     }
     $catalog = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $fixture)))
     $ids = @('models', 'chat', 'memory')
-    if ($oldVersion -notin '1.3.0', '1.3.1') { $ids += 'autotests' }
+    if ($oldVersion -notin '1.3.0', '1.3.1', '1.3.2') { $ids += 'autotests' }
     foreach ($id in $ids) {
         $oldPackage = Join-Path $work.FullName "$id.json"
         Invoke-WebRequest -Uri "https://github.com/Pauelbel/simple_harness/releases/download/v$oldVersion/msa-$id.json" -OutFile $oldPackage -MaximumRetryCount 3
@@ -254,13 +277,21 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1') {
 }
 Assert-NoteOpens $oldExe $oldVersion
 $before = (Get-FileHash -LiteralPath $note).Hash
-if ($newVersion -eq '1.3.2') {
+if ($newVersion -in '1.3.2', '1.4.0') {
     . "$PSScriptRoot\installer-icons.ps1"
     $pins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
     $icons = New-IconFixture $oldExe $pins 'HKCU:\Control Panel\NotifyIconSettings'
 }
 $newExe = Install-Version $candidate $newVersion
-if ($newVersion -eq '1.3.2') {
+if ($newVersion -eq '1.4.0') {
+    $python = Join-Path (Split-Path -LiteralPath $newExe) 'agent-runtime/python.exe'
+    $result = @('{"session":"upgrade","messages":[{"role":"user","content":"test"}]}', '{"content":"ok"}') |
+        & $python -I -S -B -m core
+    if ($LASTEXITCODE -ne 0 -or !($result | Where-Object { ($_ | ConvertFrom-Json).type -eq 'result' })) {
+        throw 'The installed agent runtime could not complete a local test turn.'
+    }
+}
+if ($newVersion -in '1.3.2', '1.4.0') {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $programs = [Environment]::GetFolderPath('Programs')
     $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Simple Harness'

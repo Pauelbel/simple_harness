@@ -24,6 +24,7 @@ test('offline notebook creates, searches and opens a note at 900px', async t => 
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   await page.goto(origin)
+  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
   assert.equal(await page.title(), 'Simple Harness')
   const icon = await page.locator('link[rel="icon"]').evaluate(async link => {
     const image = new Image()
@@ -43,7 +44,7 @@ test('offline notebook creates, searches and opens a note at 900px', async t => 
   await search.press('Escape')
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Поиск заметок')
   const buttons = await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button').all()
-  assert.deepEqual(await Promise.all(buttons.map(b => b.getAttribute('aria-label'))), ['Заметки', 'Настройки'])
+  assert.deepEqual(await Promise.all(buttons.map(b => b.getAttribute('aria-label'))), ['Чат', 'Заметки', 'Навыки', 'Память', 'Настройки'])
   await page.getByRole('button', { name: 'Настройки' }).click()
   const theme = page.getByRole('switch', { name: 'Тёмная тема' })
   await theme.click()
@@ -60,6 +61,7 @@ test('long folder titles stay inside the notebook list at minimum width', async 
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
   await page.goto(origin)
+  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
   const name = '1'.repeat(75)
   await page.getByRole('button', { name: 'Новая папка' }).click()
   const input = page.getByRole('textbox', { name: 'Имя папки' })
@@ -85,6 +87,7 @@ test('notebook commits names on blur and exposes rename and delete from the cont
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
   await page.goto(origin)
+  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
   await page.getByRole('button', { name: 'Новая папка' }).click()
   const folderInput = page.getByRole('textbox', { name: 'Имя папки' })
   await folderInput.fill('Пробная папка')
@@ -123,6 +126,7 @@ test('pins belong to their own folders or notes and only pinned rows show a push
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
   await page.goto(origin)
+  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
   const folder = page.getByRole('button', { name: 'Идеи', exact: true })
   const note = page.getByRole('button', { name: 'Интерфейс', exact: true })
   await note.waitFor()
@@ -135,6 +139,7 @@ test('pins belong to their own folders or notes and only pinned rows show a push
   assert.equal(await page.locator('.note-card').first().innerText(), 'Интерфейс')
   assert.equal(await page.locator('.pin-indicator').count(), 2)
   await page.reload()
+  await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' }).click()
   await page.locator('.pin-indicator').first().waitFor()
   assert.equal(await page.locator('.pin-indicator').count(), 2)
   for (const entry of [folder, note]) {
@@ -144,13 +149,13 @@ test('pins belong to their own folders or notes and only pinned rows show a push
   assert.equal(await page.locator('.pin-indicator').count(), 0)
 })
 
-test('three settings tabs separate storage, appearance and plugins in both themes', async t => {
+test('three settings tabs separate storage, appearance and models in both themes', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
   await page.goto(origin)
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
   const nav = page.getByRole('navigation', { name: 'Разделы настроек' })
-  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['Общие', 'Заметки', 'Плагины'])
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), ['Общие', 'Заметки', 'Модели'])
   const font = page.getByLabel('Шрифт интерфейса')
   assert.equal(await font.inputValue(), 'system')
   for (const [id, family] of [['tahoma', 'Tahoma'], ['trebuchet', 'Trebuchet MS'], ['georgia', 'Georgia'], ['consolas', 'Consolas']]) {
@@ -165,8 +170,9 @@ test('three settings tabs separate storage, appearance and plugins in both theme
   await nav.getByRole('button', { name: 'Заметки', exact: true }).click()
   await page.getByText('Папка заметок', { exact: true }).waitFor()
   assert.equal(await font.count(), 0)
-  await nav.getByRole('button', { name: 'Плагины' }).click()
-  await page.getByRole('heading', { name: 'Каталог плагинов' }).waitFor()
+  await nav.getByRole('button', { name: 'Модели' }).click()
+  await page.getByRole('heading', { name: 'Модель', exact: true }).waitFor()
+  await page.getByRole('button', {name: 'OpenAI-совместимый'}).waitFor()
   assert.equal(await page.getByText('Папка заметок', { exact: true }).count(), 0)
   assert.equal(await page.locator('.workspace').evaluate(el => el.scrollWidth <= el.clientWidth), true)
   await page.reload()
@@ -188,8 +194,110 @@ test('old local modules cannot restore removed navigation items', async t => {
   })
   await page.goto(origin)
   await page.getByRole('button', { name: 'Настройки', exact: true }).click()
-  await page.getByRole('button', { name: 'Плагины', exact: true }).click()
-  await page.getByRole('heading', { name: 'Каталог плагинов' }).waitFor()
+  assert.equal(await page.getByRole('button', {name: 'Плагины', exact: true}).count(), 0)
   assert.equal(await page.getByText(/Автотесты|Тестовый модуль/).count(), 0)
   assert.ok(await page.evaluate(() => localStorage.getItem('my-simple-ai.module-registry.v1').includes('autotests-preview')))
+})
+
+test('short notes keep compact paragraph spacing at different heights and zoom levels', async t => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(5000)
+  await page.goto(origin)
+  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await page.getByRole('button', { name: 'Новая заметка' }).click()
+  const title = page.getByRole('textbox', { name: 'Имя заметки' })
+  await title.fill('Интервалы')
+  await title.press('Enter')
+  const editor = page.locator('.editor-shell .ProseMirror')
+  await editor.locator('h1').filter({ hasText: 'Интервалы' }).click()
+  await page.keyboard.press('End')
+  for (const line of ['Первый абзац', 'Второй абзац', 'Третий абзац']) {
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText(line)
+  }
+  async function measure() {
+    return editor.evaluate(root => {
+      const [a, b] = root.querySelectorAll(':scope > p')
+      const h = root.querySelector('h1').getBoundingClientRect()
+      const first = a.getBoundingClientRect()
+      const font = parseFloat(getComputedStyle(a).fontSize)
+      return {
+        indent: h.top - root.getBoundingClientRect().top,
+        afterTitle: first.top - h.bottom,
+        step: b.getBoundingClientRect().top - first.top,
+        font,
+      }
+    })
+  }
+  const small = await measure()
+  await page.setViewportSize({width:1220, height:960})
+  const tall = await measure()
+  assert.ok(Math.abs(tall.step - small.step) < 1, 'paragraphs must not stretch to fill the viewport')
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Control+-')
+  const zoomed = await measure()
+  assert.ok(zoomed.font < small.font)
+  for (const layout of [small, tall, zoomed]) {
+    assert.ok(layout.indent <= 16, JSON.stringify(layout))
+    assert.ok(layout.afterTitle >= 0 && layout.afterTitle <= layout.font * .8, JSON.stringify(layout))
+    assert.ok(layout.step >= layout.font * 1.3 && layout.step <= layout.font * 2.1, JSON.stringify(layout))
+  }
+})
+
+test('code, tables and lists fit the narrow notebook in both themes', async t => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(5000)
+  await page.goto(origin)
+  const editor = page.locator('.editor-shell .ProseMirror')
+  for (const dark of [true, false]) {
+    if (!dark) {
+      await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+      await page.getByRole('switch', { name: 'Тёмная тема' }).click()
+    }
+    await page.getByRole('navigation', {name: 'Разделы приложения'}).getByRole('button', { name: 'Заметки' }).click()
+    const code = editor.locator('.milkdown-code-block')
+    await code.scrollIntoViewIfNeeded()
+    await code.locator('.cm-line').first().waitFor()
+    assert.match(await code.locator('.cm-content').innerText(), /from pathlib import Path/)
+    assert.ok(await code.getByRole('button', { name: 'Скопировать код' }).isVisible())
+    assert.equal(await editor.locator('table tr').count(), 3)
+    assert.equal(await editor.locator('li').count(), 2)
+    const bar = page.locator('.milkdown-top-bar')
+    assert.ok(await bar.evaluate(el => el.offsetHeight <= 34 && el.scrollWidth <= el.clientWidth),
+      'the formatting toolbar should fit on one line at the minimum default width')
+    const layout = await editor.evaluate(root => {
+      const height = selector => root.querySelector(selector).getBoundingClientRect().height
+      return { overflow: root.scrollWidth - root.clientWidth,
+        row: height('table tr'), item: height('li'), codeLine: height('.cm-line') }
+    })
+    assert.ok(layout.overflow <= 1 && layout.row <= 34 && layout.item <= 28 && layout.codeLine <= 22, JSON.stringify(layout))
+  }
+})
+
+test('a code block inserted from the toolbar survives switching notes', async t => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(5000)
+  await page.goto(origin)
+  await page.getByRole('button', { name: 'Заметки', exact: true }).click()
+  await page.getByRole('button', { name: 'Новая заметка' }).click()
+  const title = page.getByRole('textbox', { name: 'Имя заметки' })
+  await title.fill('Код в заметке')
+  await title.press('Enter')
+  const editor = page.locator('.editor-shell .ProseMirror')
+  await editor.locator('h1').filter({hasText: 'Код в заметке'}).click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', {name: 'Блок кода', exact: true}).click()
+  const code = editor.locator('.cm-content')
+  await code.click()
+  await page.keyboard.insertText('const answer = 6 * 7')
+  await code.getByText('const answer = 6 * 7', {exact: true}).waitFor()
+  await page.keyboard.press('Control+s')
+  await page.locator('.note-card').filter({hasText: 'Интерфейс'}).click()
+  await editor.locator('h1').filter({hasText: 'Интерфейс'}).waitFor()
+  await page.locator('.note-card').filter({hasText: 'Код в заметке'}).click()
+  await code.getByText('const answer = 6 * 7', {exact: true}).waitFor()
+  assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth))
 })

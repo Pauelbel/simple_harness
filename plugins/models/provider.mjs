@@ -65,7 +65,7 @@ export async function testReply(server, model) {
   if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
   return content.trim()
 }
-export async function chatReply(server, model, input) {
+export async function chatReply(server, model, input, detailed = false) {
   if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель в настройках.')
   if (!Array.isArray(input) || input.length === 0 || input.length > 36 ||
     !input.every(item => item && ['user', 'assistant', 'system'].includes(item.role) &&
@@ -73,8 +73,18 @@ export async function chatReply(server, model, input) {
     input.reduce((count, item) => count + item.content.length, 0) > 96_000 ||
     input.at(-1).role !== 'user') throw new Error('Нет сообщения пользователя или история слишком длинная.')
   const messages = input.map(({ role, content }) => ({ role, content }))
-  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: 1024, messages })
-  const content = result?.choices?.[0]?.message?.content
+  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: detailed ? 4096 : 1024, messages })
+  const message = result?.choices?.[0]?.message
+  let content = message?.content
+  let reasoning = [message?.reasoning_content, message?.reasoning, message?.thinking]
+    .find(value => typeof value === 'string' && value.trim())
+  if (detailed && typeof content === 'string' && content.trimStart().startsWith('<think>')) {
+    const match = /^\s*<think>([\s\S]*?)<\/think>([\s\S]*)$/u.exec(content)
+    if (!match) throw Error('Модель остановилась до итогового ответа.')
+    reasoning ||= match[1]
+    content = match[2]
+  }
   if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
+  if (detailed) return { content: content.trim(), reasoning: reasoning?.trim().slice(0, 24000) }
   return content.trim()
 }

@@ -20,15 +20,16 @@ test('Simple Harness keeps the existing desktop profile and uses one icon for Wi
   for (const size of [16, 32, 48, 256]) assert.ok(sizes.includes(size), 'Missing Windows icon size ' + size)
 })
 
-test('desktop shell has no optional native commands, entrypoints or bundled resources', async () => {
+test('desktop shell bundles only the isolated core runtime alongside its native commands', async () => {
   const native = await read('src-tauri/src/lib.rs')
   assert.doesNotMatch(native, /release_qa_|release_worker_|qa_workspace|chat::|browser::|screenshots::|video::|skills::|save_app_data/)
   const windows = JSON.parse(await read('src-tauri/tauri.windows.conf.json'))
-  assert.deepEqual(Object.keys(windows.bundle.resources ?? {}), [])
+  assert.deepEqual(windows.bundle.resources, { 'target/agent-runtime/': 'agent-runtime/' })
   assert.doesNotMatch(await read('src/main.ts'), /RecordingControls|ScreenshotSelection/)
 })
 
 test('the base settings menu has only core contributions', async () => {
-  const { buildSettingsTabs } = await import('../apps/src/lib/module-settings.ts')
-  assert.deepEqual(buildSettingsTabs([]).map(x => x.id), ['general', 'notes', 'plugins'])
+  const { buildSettingsTabs } = await import('../apps/src/extensions/module-settings.ts')
+  assert.deepEqual(buildSettingsTabs([]).map(x => x.id), ['general', 'notes', 'models'])
+  assert.deepEqual(buildSettingsTabs([], true).map(x => x.id), ['general', 'notes', 'plugins'])
 })

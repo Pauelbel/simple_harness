@@ -52,5 +52,13 @@ if not exist "node_modules\@tauri-apps\cli\tauri.js" (
   )
   if errorlevel 1 exit /b 1
 )
+if /i "%~1"=="--test-windows" goto :test_windows
 node node_modules\@tauri-apps\cli\tauri.js dev --target x86_64-pc-windows-gnu --config src-tauri\dev.windows.json %* -- --locked
+exit /b %ERRORLEVEL%
+
+:test_windows
+cd /d "%~dp0" || exit /b 1
+node tests\release-plugins-smoke.mjs --chat-check
+if errorlevel 1 exit /b 1
+node tests\release-plugins-smoke.mjs --staged --lifecycle
 exit /b %ERRORLEVEL%

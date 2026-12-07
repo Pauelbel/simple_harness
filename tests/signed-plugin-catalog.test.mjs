@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { catalogSigningContext, loadSignedPackageCatalog, signedPackageCatalogUrl } from '../apps/src/lib/plugin-package.ts'
+import { catalogSigningContext, loadSignedPackageCatalog, signedPackageCatalogUrl } from '../plugins/models/plugin-package.ts'
 
 const keyPair = generateKeyPairSync('ed25519')
 const publicKey = Buffer.from(keyPair.publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64')

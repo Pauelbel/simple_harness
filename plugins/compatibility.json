@@ -1,0 +1,10 @@
+{
+  "retired": ["autotests", "browser", "skills", "scenarios", "python"],
+  "minimum": { "chat": [1, 3, 0] },
+  "attachments": { "chat": "1.3.0" },
+  "legacy": {
+    "models": { "iconPath": "", "target": "settings", "provides": ["completion"], "uses": [] },
+    "chat": { "iconPath": "", "target": "workspace", "provides": [], "uses": ["completion", "context"] },
+    "memory": { "iconPath": "", "target": "settings", "provides": ["context"], "uses": ["completion"] }
+  }
+}

@@ -1,0 +1,277 @@
+use crate::transport::{http_client, read_response};
+use crate::validation::label_ok;
+use serde::{Deserialize, Serialize};
+
+#[path = "model_keys.rs"]
+pub(crate) mod keys;
+#[path = "model_server.rs"]
+pub(crate) mod server;
+use server::Server;
+
+#[path = "model_stream.rs"]
+mod stream;
+pub type Progress = tauri::ipc::Channel<serde_json::Value>;
+
+type Result<T> = std::result::Result<T, String>;
+const BAD_ENDPOINT: &str = "Введите локальный адрес HTTP, например http://127.0.0.1:11434.";
+
+fn normalize_endpoint(server: &str) -> Result<String> {
+    if server.len() > 256 {
+        return Err(BAD_ENDPOINT.into());
+    }
+    let address = server
+        .trim()
+        .strip_prefix("http://")
+        .ok_or(BAD_ENDPOINT)?
+        .trim_end_matches('/');
+    let address = address.strip_suffix("/v1").unwrap_or(address);
+    let (host, port) = match address.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (address, None),
+    };
+    if host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost") {
+        return Err(BAD_ENDPOINT.into());
+    }
+    let port = match port {
+        None => String::new(),
+        Some(port)
+            if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let number: u16 = port.parse().map_err(|_| BAD_ENDPOINT)?;
+            if number == 0 {
+                return Err(BAD_ENDPOINT.into());
+            }
+            format!(":{number}")
+        }
+        _ => return Err(BAD_ENDPOINT.into()),
+    };
+    Ok(format!("http://127.0.0.1{port}/v1"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelAction {
+    List,
+    Probe,
+    Reply,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessage {
+    role: String,
+    content: String,
+}
+
+pub(crate) fn check_messages(messages: &[ChatMessage]) -> Result<()> {
+    let valid = (1..=36).contains(&messages.len())
+        && messages
+            .last()
+            .is_some_and(|m| m.role == "user" && !m.content.trim().is_empty())
+        && messages
+            .iter()
+            .all(|m| matches!(m.role.as_str(), "user" | "assistant" | "system"))
+        && messages
+            .iter()
+            .map(|m| m.content.encode_utf16().count())
+            .sum::<usize>()
+            <= 96_000;
+    if valid {
+        Ok(())
+    } else {
+        Err(
+            "Нужно сообщение пользователя. Сократите длинную переписку или начните новый диалог."
+                .into(),
+        )
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ModelReply {
+    List(Vec<String>),
+    Probe(String),
+    Answer {
+        content: String,
+        reasoning: Option<String>,
+    },
+}
+
+#[cfg(any(test, feature = "models-candidate"))]
+pub(crate) async fn model_request(
+    action: ModelAction,
+    server: &str,
+    model: Option<&str>,
+) -> Result<ModelReply> {
+    request_with_messages(action, &Server::local(server)?, model, None, &[], None).await
+}
+
+pub(crate) async fn request_with_messages(
+    action: ModelAction,
+    server: &Server,
+    model: Option<&str>,
+    messages: Option<&[ChatMessage]>,
+    images: &[String],
+    progress: Option<&Progress>,
+) -> Result<ModelReply> {
+    let endpoint = server.endpoint();
+    let client = http_client(
+        true,
+        if matches!(action, ModelAction::Reply) {
+            120
+        } else {
+            30
+        },
+    )?;
+    let value = match action {
+        ModelAction::List => {
+            model_json(
+                server.authorize(client.get(format!("{endpoint}/models"))),
+                None,
+            )
+            .await?
+        }
+        ModelAction::Probe | ModelAction::Reply => {
+            let name = model
+                .filter(|v| label_ok(v, 200))
+                .ok_or("Сначала выберите модель.")?;
+            let probe = [ChatMessage {
+                role: "user".into(),
+                content: "Ответь одним словом: готово.".into(),
+            }];
+            let (dialogue, tokens) = if matches!(action, ModelAction::Reply) {
+                let dialogue = messages.unwrap_or_default();
+                check_messages(dialogue)?;
+                (dialogue, 4096)
+            } else {
+                (probe.as_slice(), 256)
+            };
+            let mut dialogue = serde_json::json!(dialogue);
+            if let Some(last) = dialogue
+                .as_array_mut()
+                .and_then(|rows| rows.last_mut())
+                .filter(|_| !images.is_empty())
+            {
+                let mut parts = vec![serde_json::json!({"type":"text", "text": last["content"]})];
+                parts.extend(
+                    images.iter().map(
+                        |url| serde_json::json!({"type":"image_url", "image_url":{"url":url}}),
+                    ),
+                );
+                last["content"] = serde_json::Value::Array(parts);
+            }
+            let request = |max_tokens| {
+                server.authorize(client.post(format!("{endpoint}/chat/completions")))
+                .json(&serde_json::json!({
+                    "model": name, "messages": dialogue, "stream": progress.is_some(), "max_tokens": max_tokens,
+                }))
+            };
+            let first = model_json(request(tokens), progress).await?;
+            let choice = &first["choices"][0];
+            // Some local models use their first output tokens for reasoning.
+            if matches!(action, ModelAction::Probe)
+                && choice["finish_reason"] == "length"
+                && choice["message"]["content"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                model_json(request(1024), None).await?
+            } else {
+                first
+            }
+        }
+    };
+    match action {
+        ModelAction::List => {
+            let list = value["data"]
+                .as_array()
+                .ok_or("Сервер не вернул список моделей.")?;
+            let mut ids = Vec::new();
+            for id in list
+                .iter()
+                .filter_map(|row| row["id"].as_str())
+                .filter(|id| label_ok(id, 200))
+            {
+                if !ids.iter().any(|v| v == id) {
+                    ids.push(id.to_owned());
+                }
+                if ids.len() == 128 {
+                    break;
+                }
+            }
+            Ok(ModelReply::List(ids))
+        }
+        ModelAction::Probe | ModelAction::Reply => {
+            let (reply, reasoning) = split_answer(&value["choices"][0]["message"])?;
+            if matches!(action, ModelAction::Reply) {
+                if reply.encode_utf16().count() > 24_000 {
+                    return Err(
+                        "Ответ модели слишком длинный. Попросите более короткий ответ.".into(),
+                    );
+                }
+                Ok(ModelReply::Answer {
+                    content: reply,
+                    reasoning,
+                })
+            } else {
+                Ok(ModelReply::Probe(reply.chars().take(500).collect()))
+            }
+        }
+    }
+}
+
+fn reasoning(message: &serde_json::Value) -> Option<&str> {
+    ["reasoning_content", "reasoning", "thinking"]
+        .iter()
+        .filter_map(|key| message[*key].as_str())
+        .find(|s| !s.is_empty())
+}
+
+fn split_answer(message: &serde_json::Value) -> Result<(String, Option<String>)> {
+    let mut text = message["content"].as_str().unwrap_or_default().trim();
+    let mut details = reasoning(message).map(str::trim).filter(|s| !s.is_empty());
+    if let Some(tagged) = text.strip_prefix("<think>") {
+        let (thinking, answer) = tagged
+            .split_once("</think>")
+            .ok_or("Модель остановилась до итогового ответа. Попробуйте ещё раз.")?;
+        details = details.or_else(|| Some(thinking.trim()).filter(|s| !s.is_empty()));
+        text = answer.trim();
+    }
+    if text.is_empty() {
+        return Err("Модель не вернула текст ответа.".into());
+    }
+    Ok((
+        text.to_owned(),
+        details.map(|s| s.chars().take(24_000).collect()),
+    ))
+}
+
+async fn model_json(
+    request: reqwest::RequestBuilder,
+    progress: Option<&Progress>,
+) -> Result<serde_json::Value> {
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "Сервер модели недоступен. Проверьте адрес и подключение.")?;
+    if let Some(channel) = progress {
+        if response.status().is_success()
+            && response
+                .headers()
+                .get("content-type")
+                .and_then(|s| s.to_str().ok())
+                .is_some_and(|s| s.starts_with("text/event-stream"))
+        {
+            return stream::read(response, channel).await;
+        }
+    }
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err("Сервер отклонил доступ. Проверьте ключ API и права на модель.".into());
+    }
+    let bytes = read_response(response, 256 * 1024, "Сервер модели").await?;
+    serde_json::from_slice(&bytes).map_err(|_| "Сервер модели не вернул JSON.".into())
+}
+
+#[cfg(test)]
+#[path = "../../../tests/native-models.rs"]
+mod tests;

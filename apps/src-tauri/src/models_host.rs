@@ -1,14 +1,30 @@
+use crate::{
+    models::{model_request, ModelAction, ModelReply},
+    transport::{http_client, read_response},
+    validation::{b64, hex_digest, label_ok, parse_version},
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ring::{digest, signature};
+use ring::signature;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
 };
 use tauri::{AppHandle, Manager, State};
+
+pub fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        plugin_models_offer,
+        plugin_models_current,
+        plugin_models_install,
+        plugin_models_enable,
+        plugin_models_remove,
+        plugin_models_request,
+    ];
+    handle(invoke)
+}
 
 const SIGNING_CONTEXT: &[u8] = b"my-simple-ai:plugin-catalog:v2\0";
 const CATALOG: &str = "https://raw.githubusercontent.com/Pauelbel/simple_harness/refs/heads/master/plugins/catalog-v2.signed.json";
@@ -19,8 +35,6 @@ const BAD_SIGNATURE: &str = "Не удалось проверить подпис
 const BAD_PACKAGE: &str = "Пакет «Модели» повреждён или несовместим с приложением.";
 const STORAGE_ERROR: &str = "Не удалось обратиться к хранилищу плагина «Модели».";
 const NOT_ENABLED: &str = "Сначала подключите плагин «Модели» в настройках.";
-const BAD_ENDPOINT: &str = "Введите локальный адрес HTTP, например http://127.0.0.1:11434.";
-
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
@@ -80,36 +94,11 @@ pub struct Installed {
     tab: Tab,
 }
 
-pub(crate) fn parse_version(input: &str) -> Option<[u16; 3]> {
-    let mut out = [0; 3];
-    let mut parts = input.split('.');
-    for value in &mut out {
-        let p = parts.next()?;
-        if p.is_empty()
-            || p.len() > 4
-            || p.len() > 1 && p.starts_with('0')
-            || !p.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        *value = p.parse().ok()?;
-    }
-    parts.next().is_none().then_some(out)
-}
-
 fn pkg_url(version: &str) -> Result<String> {
     parse_version(version).ok_or(BAD_PACKAGE)?;
     Ok(format!(
         "{TAGS}/plugin-models-v{version}/plugins/models/plugin.json"
     ))
-}
-
-pub(crate) fn b64(input: &str, limit: usize) -> Option<Vec<u8>> {
-    if input.len() > limit.div_ceil(3) * 4 {
-        return None;
-    }
-    let bytes = STANDARD.decode(input).ok()?;
-    (bytes.len() <= limit && STANDARD.encode(&bytes) == input).then_some(bytes)
 }
 
 fn trusted_key() -> Result<Vec<u8>> {
@@ -150,19 +139,6 @@ fn catalog_entry(key: &[u8], raw: &[u8]) -> Result<Option<Entry>> {
         found = Some(item);
     }
     Ok(found)
-}
-
-pub(crate) fn hex_digest(raw: &[u8]) -> String {
-    digest::digest(&digest::SHA256, raw)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub(crate) fn label_ok(label: &str, max: usize) -> bool {
-    !label.trim().is_empty() && label.encode_utf16().count() <= max &&
-        !label.chars().any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
 fn verify_package(key: &[u8], envelope: &[u8], raw: &[u8]) -> Result<Descriptor> {
@@ -221,48 +197,6 @@ fn app_file(app: &AppHandle) -> Result<PathBuf> {
         .app_local_data_dir()
         .map(|root| root.join("plugins").join("models.package.json"))
         .map_err(|_| STORAGE_ERROR.into())
-}
-
-pub(crate) fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
-    // Match the existing updater TLS provider; do not enable another provider.
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
-    let mut client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(seconds));
-    if loopback {
-        client = client.no_proxy();
-    }
-    client
-        .build()
-        .map_err(|_| "Не удалось открыть HTTP-подключение.".into())
-}
-
-pub(crate) async fn read_response(
-    mut response: reqwest::Response,
-    limit: usize,
-    source: &str,
-) -> Result<Vec<u8>> {
-    if !response.status().is_success() {
-        return Err(format!("{source}: HTTP {}.", response.status().as_u16()));
-    }
-    if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(format!("{source}: ответ слишком большой."));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| format!("{source} не вернул полный ответ."))?
-    {
-        if bytes.len() + chunk.len() > limit {
-            return Err(format!("{source}: ответ слишком большой."));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
 async fn download(url: &str) -> Result<Vec<u8>> {
@@ -329,7 +263,7 @@ fn commit_install(file: &Path, key: &[u8], envelope: &[u8], raw: &[u8]) -> Resul
         catalog: STANDARD.encode(envelope),
         package: STANDARD.encode(raw),
     };
-    crate::write_app_json(file, &record).map_err(|_| STORAGE_ERROR)?;
+    crate::storage::write_app_json(file, &record).map_err(|_| STORAGE_ERROR)?;
     Ok(Installed {
         version: descriptor.version,
         enabled: true,
@@ -347,7 +281,7 @@ pub fn plugin_models_enable(
     let file = app_file(&app)?;
     let (mut record, mut info) = load_install(&file, &trusted_key()?)?.ok_or(NOT_ENABLED)?;
     record.enabled = enabled;
-    crate::write_app_json(&file, &record).map_err(|_| STORAGE_ERROR)?;
+    crate::storage::write_app_json(&file, &record).map_err(|_| STORAGE_ERROR)?;
     info.enabled = enabled;
     Ok(info)
 }
@@ -360,209 +294,6 @@ pub fn plugin_models_remove(app: AppHandle, host: State<'_, ModelsHost>) -> Resu
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(STORAGE_ERROR.into()),
     }
-}
-
-fn normalize_endpoint(server: &str) -> Result<String> {
-    if server.len() > 256 {
-        return Err(BAD_ENDPOINT.into());
-    }
-    let address = server
-        .trim()
-        .strip_prefix("http://")
-        .ok_or(BAD_ENDPOINT)?
-        .trim_end_matches('/');
-    let address = address.strip_suffix("/v1").unwrap_or(address);
-    let (host, port) = match address.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (address, None),
-    };
-    if host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost") {
-        return Err(BAD_ENDPOINT.into());
-    }
-    let port = match port {
-        None => String::new(),
-        Some(port)
-            if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            let number: u16 = port.parse().map_err(|_| BAD_ENDPOINT)?;
-            if number == 0 {
-                return Err(BAD_ENDPOINT.into());
-            }
-            format!(":{number}")
-        }
-        _ => return Err(BAD_ENDPOINT.into()),
-    };
-    Ok(format!("http://127.0.0.1{port}/v1"))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelAction {
-    List,
-    Probe,
-    Reply,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChatMessage {
-    role: String,
-    content: String,
-}
-
-fn check_messages(messages: &[ChatMessage]) -> Result<()> {
-    let valid = (1..=36).contains(&messages.len())
-        && messages
-            .last()
-            .is_some_and(|m| m.role == "user" && !m.content.trim().is_empty())
-        && messages
-            .iter()
-            .all(|m| matches!(m.role.as_str(), "user" | "assistant" | "system"))
-        && messages
-            .iter()
-            .map(|m| m.content.encode_utf16().count())
-            .sum::<usize>()
-            <= 96_000;
-    if valid {
-        Ok(())
-    } else {
-        Err(
-            "Нужно сообщение пользователя. Сократите длинную переписку или начните новый диалог."
-                .into(),
-        )
-    }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub enum ModelReply {
-    List(Vec<String>),
-    Probe(String),
-}
-
-async fn model_request(
-    action: ModelAction,
-    server: &str,
-    model: Option<&str>,
-) -> Result<ModelReply> {
-    request_with_messages(action, server, model, None, &[]).await
-}
-
-pub(crate) async fn request_with_messages(
-    action: ModelAction,
-    server: &str,
-    model: Option<&str>,
-    messages: Option<&[ChatMessage]>,
-    images: &[String],
-) -> Result<ModelReply> {
-    let endpoint = normalize_endpoint(server)?;
-    let client = http_client(
-        true,
-        if matches!(action, ModelAction::Reply) {
-            120
-        } else {
-            30
-        },
-    )?;
-    let value = match action {
-        ModelAction::List => model_json(client.get(format!("{endpoint}/models"))).await?,
-        ModelAction::Probe | ModelAction::Reply => {
-            let name = model
-                .filter(|v| label_ok(v, 200))
-                .ok_or("Сначала выберите модель.")?;
-            let probe = [ChatMessage {
-                role: "user".into(),
-                content: "Ответь одним словом: готово.".into(),
-            }];
-            let (dialogue, tokens) = if matches!(action, ModelAction::Reply) {
-                let dialogue = messages.unwrap_or_default();
-                check_messages(dialogue)?;
-                (dialogue, 1024)
-            } else {
-                (probe.as_slice(), 256)
-            };
-            let mut dialogue = serde_json::json!(dialogue);
-            if let Some(last) = dialogue
-                .as_array_mut()
-                .and_then(|rows| rows.last_mut())
-                .filter(|_| !images.is_empty())
-            {
-                let mut parts = vec![serde_json::json!({"type":"text", "text": last["content"]})];
-                parts.extend(
-                    images.iter().map(
-                        |url| serde_json::json!({"type":"image_url", "image_url":{"url":url}}),
-                    ),
-                );
-                last["content"] = serde_json::Value::Array(parts);
-            }
-            let request = |max_tokens| {
-                client
-                .post(format!("{endpoint}/chat/completions"))
-                .json(&serde_json::json!({
-                    "model": name, "messages": dialogue, "stream": false, "max_tokens": max_tokens,
-                }))
-            };
-            let first = model_json(request(tokens)).await?;
-            let choice = &first["choices"][0];
-            // Some local models use their first output tokens for reasoning.
-            if matches!(action, ModelAction::Probe)
-                && choice["finish_reason"] == "length"
-                && choice["message"]["content"]
-                    .as_str()
-                    .is_none_or(|s| s.trim().is_empty())
-            {
-                model_json(request(1024)).await?
-            } else {
-                first
-            }
-        }
-    };
-    match action {
-        ModelAction::List => {
-            let list = value["data"]
-                .as_array()
-                .ok_or("Сервер не вернул список моделей.")?;
-            let mut ids = Vec::new();
-            for id in list
-                .iter()
-                .filter_map(|row| row["id"].as_str())
-                .filter(|id| label_ok(id, 200))
-            {
-                if !ids.iter().any(|v| v == id) {
-                    ids.push(id.to_owned());
-                }
-                if ids.len() == 128 {
-                    break;
-                }
-            }
-            Ok(ModelReply::List(ids))
-        }
-        ModelAction::Probe | ModelAction::Reply => {
-            let reply = value["choices"][0]["message"]["content"]
-                .as_str()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .ok_or("Модель не вернула текст ответа.")?;
-            if matches!(action, ModelAction::Reply) {
-                if reply.encode_utf16().count() > 24_000 {
-                    return Err(
-                        "Ответ модели слишком длинный. Попросите более короткий ответ.".into(),
-                    );
-                }
-                Ok(ModelReply::Probe(reply.to_owned()))
-            } else {
-                Ok(ModelReply::Probe(reply.chars().take(500).collect()))
-            }
-        }
-    }
-}
-
-async fn model_json(request: reqwest::RequestBuilder) -> Result<serde_json::Value> {
-    let response = request.send().await.map_err(|_| {
-        "Локальный сервер недоступен. Проверьте адрес и убедитесь, что сервер запущен."
-    })?;
-    let bytes = read_response(response, 256 * 1024, "Локальный сервер").await?;
-    serde_json::from_slice(&bytes).map_err(|_| "Локальный сервер не вернул JSON.".into())
 }
 
 #[tauri::command]

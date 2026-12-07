@@ -10,9 +10,9 @@ on:
   push:
     branches: ["**"]
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
-    paths: ["apps/**", "plugins/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
+    paths: ["apps/**", "core/**", "plugins/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
   pull_request:
-    paths: ["apps/**", "plugins/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
+    paths: ["apps/**", "core/**", "plugins/**", "tests/**", "scripts/**", ".github/workflows/tauri-check.yml"]
 
 permissions:
   contents: read
@@ -40,6 +40,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -53,11 +57,13 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - run: npm ci
       - run: node ../scripts/build-plugin-packages.mjs --check
+      - run: python -B -m unittest discover -s tests -p test_agent.py
+        working-directory: .
       - run: npm test
       - run: npm run check
       - run: npm run test:e2e
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --locked
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --all-features --locked
       - name: Configure signed release
         if: env.RELEASE_TAG != ''
         env:
@@ -76,7 +82,7 @@ jobs:
           npm run tauri -- build --ci --target "$TARGET" --config "$RUNNER_TEMP/tauri-release.json" -- --locked
       - run: node ../scripts/tauri-release.mjs stage
       - name: Check out the installer verification for this workflow revision
-        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1","v1.3.2"]'), env.RELEASE_TAG)
+        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1","v1.3.2","v1.4.0"]'), env.RELEASE_TAG)
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
@@ -87,7 +93,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify the signed installer upgrades the previous release
-        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1","v1.3.2"]'), env.RELEASE_TAG)
+        if: contains(fromJSON('["v1.1.0","v1.1.1","v1.2.0","v1.3.0","v1.3.1","v1.3.2","v1.4.0"]'), env.RELEASE_TAG)
         shell: pwsh
         run: |
           $setup = @(Get-ChildItem ./release-packages -File -Filter "*_$($env:RELEASE_TAG.Substring(1))_windows-x86_64-setup.exe")

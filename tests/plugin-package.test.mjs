@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
-import { decodePackageCatalog, loadPackageCatalog, loadPluginPackage, packageCatalogUrl, pluginPackageUrl } from '../apps/src/lib/plugin-package.ts'
+import { decodePackageCatalog, loadPackageCatalog, loadPluginPackage, packageCatalogUrl, pluginPackageUrl } from '../plugins/models/plugin-package.ts'
 
 
 const shape = {

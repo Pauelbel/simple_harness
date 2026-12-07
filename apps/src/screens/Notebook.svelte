@@ -1,0 +1,512 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import Icon from '../lib/Icon.svelte'
+  import NotebookNameInput from '../lib/NotebookNameInput.svelte'
+  import DeleteDialog from '../lib/DeleteDialog.svelte'
+  import PanelDivider from '../lib/PanelDivider.svelte'
+  import MarkdownEditor from '../lib/MarkdownEditor.svelte'
+  import {
+    createFolder, createNote, deleteNote, getNotesRoot, listLibrary, readNote, setNotesRoot,
+    moveFolder, relocatePath, renameFolder, renameNote, trashFolder, type NoteSummary,
+  } from '../lib/bridge'
+
+  import EntryMenu from './EntryMenu.svelte'
+  import { createNoteDraft } from './note-draft.svelte'
+  import { createLibraryPreferences, type Entry } from './library-preferences.svelte'
+  import { folderDrag } from './folder-drag.svelte'
+
+  let { active, updating }: { active: boolean; updating: boolean } = $props()
+  const prefs = createLibraryPreferences()
+  const drag = folderDrag(() => navigating || updating, moveInTree)
+  const { load: loadPinnedNotes, savePinnedNotes, savePinnedFolders, isEntryPinned, toggleEntryPin } = prefs
+  let pinnedNotes = $derived(prefs.pinnedNotes)
+  let pinnedFolders = $derived(prefs.pinnedFolders)
+  let folderOrder = $derived(prefs.order)
+  let noteFolderWidth = $state(176)
+  let noteListWidth = $state(200)
+  let query = $state('')
+  let searchOpen = $state(false)
+  let searchInput: HTMLInputElement | undefined = $state()
+  let searchButton: HTMLButtonElement | undefined = $state()
+  let folders: string[] = $state([])
+  let selectedFolder = $state('')
+  let expandedFolders = $state(new Set<string>())
+  let notes: NoteSummary[] = $state([])
+  let activePath = $state('')
+  let editorRevision = $state(0)
+  let editor: ReturnType<typeof MarkdownEditor> | undefined = $state()
+  let openingNote = $state(false)
+  const draft = createNoteDraft(() => editor?.readMarkdown(), message => { errorMessage = message })
+  const saving = $derived(draft.saving)
+  let noteFontSize = $state(16)
+  let loading = $state(true)
+  let errorMessage = $state('')
+  let creating = $state<'folder' | 'note' | null>(null)
+  let createBusy = $state(false)
+  let deletingNote = $state(false)
+  let noteDeleteDialog = $state<ReturnType<typeof DeleteDialog>>()
+  let pendingDelete = $state<Entry>()
+  let editing = $state<(Entry & { title: string }) | null>(null)
+  let menu = $state<EntryMenu>()
+  let folderNotes = $derived(selectedFolder ? notes.filter((note) => parentPath(note.path) === selectedFolder) : notes)
+  let searchTerm = $derived(query.trim().toLocaleLowerCase('ru'))
+  let filteredNotes = $derived(folderNotes.filter((note) =>
+    `${note.title} ${note.excerpt}`.toLocaleLowerCase('ru').includes(searchTerm),
+  ).sort((left, right) => Number(pinnedNotes.has(right.path)) - Number(pinnedNotes.has(left.path))))
+  let activeNote = $derived(notes.find((note) => note.path === activePath))
+  let navigating = $derived(loading || openingNote || saving || createBusy || deletingNote)
+
+  $effect(() => {
+    if (!activePath || !draft.needsAutosave || navigating || updating) return
+    const timer = setTimeout(() => { void persist() }, 650)
+    return () => clearTimeout(timer)
+  })
+
+  let orderedFolders = $derived.by(() => {
+    const rank = new Map(folderOrder.map((path, index) => [path, index]))
+    return [...folders].sort((a, b) =>
+      (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity) || a.localeCompare(b, 'ru', { numeric: true }))
+  })
+
+  let visibleFolders = $derived.by(() => {
+    const children = new Map<string, string[]>()
+    for (const path of orderedFolders) {
+      const parent = parentPath(path)
+      const siblings = children.get(parent)
+      if (siblings) siblings.push(path)
+      else children.set(parent, [path])
+    }
+    const rows: { path: string; depth: number; hasChildren: boolean }[] = []
+    function append(parent: string, depth: number) {
+      const siblings = children.get(parent) ?? []
+      for (const path of [...siblings].sort((a, b) => Number(pinnedFolders.has(b)) - Number(pinnedFolders.has(a)))) {
+        rows.push({ path, depth, hasChildren: children.has(path) })
+        if (expandedFolders.has(path)) append(path, depth + 1)
+      }
+    }
+    append('', 0)
+    return rows
+  })
+
+  function parentPath(path: string) {
+    return path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  }
+
+  async function toggleSearch() {
+    searchOpen = !searchOpen
+    if (!searchOpen) query = ''
+    await tick()
+    if (searchOpen) searchInput?.focus()
+    else searchButton?.focus()
+  }
+
+  function changeNoteFontSize(increase: boolean) {
+    noteFontSize = Math.min(32, Math.max(10, noteFontSize + (increase ? 2 : -2)))
+  }
+
+  export function status() {
+    return { activeNote, openingNote, saving, createBusy, deletingNote, dirty: draft.dirty }
+  }
+
+  export function leave() {
+    draft.captureDraft()
+    menu?.dismissEntryMenu()
+    drag.clear()
+  }
+
+  async function moveInTree(source: string, drop: { target: string; position: 'before' | 'inside' | 'after' }) {
+    const parent = drop.position === 'inside' ? drop.target : parentPath(drop.target)
+    openingNote = true
+    try {
+      const previousOrder = orderedFolders
+      let destination = source
+      if (parent !== parentPath(source)) {
+        if (!(await persist())) return
+        destination = await moveFolder(source, parent)
+      }
+      const relocate = (path: string) => relocatePath(path, source, destination)
+      const order = previousOrder.filter((path) => path !== source).map(relocate)
+      const targetIndex = order.indexOf(drop.target)
+      const insertAt = drop.position === 'inside' ? order.length : targetIndex + Number(drop.position === 'after')
+      order.splice(insertAt, 0, destination)
+      errorMessage = ''
+      if (destination !== source) {
+        folders = folders.map(relocate)
+        notes = notes.map((note) => ({ ...note, path: relocate(note.path) }))
+        activePath = relocate(activePath)
+        selectedFolder = relocate(selectedFolder)
+        expandedFolders = new Set([...expandedFolders].map(relocate))
+        if (pinnedNotes.size) savePinnedNotes(new Set([...pinnedNotes].map(relocate)))
+        if (pinnedFolders.size) savePinnedFolders(new Set([...pinnedFolders].map(relocate)))
+      }
+      if (parent) expandedFolders = new Set([...expandedFolders, parent])
+      if (!prefs.saveOrder(order)) errorMessage = 'Папка обновлена, но не удалось сохранить порядок.'
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      openingNote = false
+    }
+  }
+
+  export async function updateNotesFolder(path: string) {
+    if (navigating) throw new Error('Дождитесь окончания работы с заметкой.')
+    if (!(await persist())) throw new Error('Сохраните открытую заметку перед сменой папки.')
+    await setNotesRoot(path)
+    loadPinnedNotes(path)
+    activePath = ''
+    draft.load('')
+    folders = []
+    notes = []
+    selectedFolder = ''
+    expandedFolders = new Set()
+    creating = null
+    query = ''
+    try {
+      const library = await listLibrary()
+      folders = library.folders
+      notes = library.notes
+      errorMessage = ''
+    } catch {
+      errorMessage = 'Папка сохранена, но прочитать заметки пока не удалось.'
+    }
+  }
+
+  async function openNote(path: string) {
+    if (openingNote || saving || path === activePath) return
+    openingNote = true
+    try {
+      errorMessage = ''
+      const content = await readNote(path)
+      if (!(await persist())) return
+      activePath = path
+      draft.load(content)
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      openingNote = false
+      loading = false
+    }
+  }
+
+  async function persist() {
+    if (deletingNote) return false
+    return draft.persist(activePath)
+  }
+
+  export async function persistLatest() {
+    if (draft.pendingSave) await draft.pendingSave
+    return persist()
+  }
+
+  function beginRename(entry: Entry, title: string) {
+    if (navigating || updating) return
+    menu?.dismissEntryMenu()
+    creating = null
+    editing = { ...entry, title }
+  }
+
+  async function commitRename(title: string) {
+    const entry = editing
+    if (!entry || navigating || updating) return
+    if (title === entry.title) { editing = null; return }
+    createBusy = true
+    try {
+      if (!(await persistLatest())) return
+      if (entry.kind === 'folder') {
+        const to = await renameFolder(entry.path, title)
+        const relocate = (path: string) => relocatePath(path, entry.path, to)
+        folders = folders.map(relocate)
+        notes = notes.map(note => ({ ...note, path: relocate(note.path) }))
+        selectedFolder = relocate(selectedFolder)
+        activePath = relocate(activePath)
+        expandedFolders = new Set([...expandedFolders].map(relocate))
+        prefs.saveOrder(folderOrder.map(relocate))
+        savePinnedNotes(new Set([...pinnedNotes].map(relocate)))
+        if (pinnedFolders.size) savePinnedFolders(new Set([...pinnedFolders].map(relocate)))
+      } else {
+        const [note, content] = await renameNote(entry.path, title)
+        notes = notes.map(old => old.path === entry.path ? note : old)
+        if (pinnedNotes.has(entry.path)) {
+          const next = new Set(pinnedNotes)
+          next.delete(entry.path)
+          next.add(note.path)
+          savePinnedNotes(next)
+        }
+        if (activePath === entry.path) {
+          draft.load(content)
+          if (activePath === note.path) editorRevision++
+          activePath = note.path
+        }
+      }
+      errorMessage = ''
+      editing = null
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally { createBusy = false }
+  }
+
+  function askToDeleteEntry(entry: Entry) {
+    pendingDelete = entry
+    const message = entry.kind === 'folder'
+      ? 'Папка «' + entry.path + '» со всем содержимым будет перемещена в .trash внутри папки заметок.'
+      : 'Файл «' + entry.path + '» будет удалён с диска без возможности восстановления в приложении.'
+    void noteDeleteDialog?.open(message)
+  }
+
+  async function deleteSelectedEntry() {
+    const target = pendingDelete
+    if (!target) return
+    const { path, kind } = target
+    if (loading || openingNote || createBusy || deletingNote || updating) {
+      throw new Error('Дождитесь окончания текущей операции с заметками.')
+    }
+    const matches = (entry: string) => entry === path || kind === 'folder' && entry.startsWith(path + '/')
+    if (kind === 'folder' && matches(activePath) && !(await persistLatest())) {
+      throw new Error('Не удалось сохранить открытую заметку. Папка не удалена.')
+    }
+    deletingNote = true
+    try {
+      if (draft.pendingSave) await draft.pendingSave
+      if (kind === 'folder') {
+        await trashFolder(path)
+        folders = folders.filter(folder => !matches(folder))
+        expandedFolders = new Set([...expandedFolders].filter(folder => !matches(folder)))
+        prefs.saveOrder(folderOrder.filter(folder => !matches(folder)))
+        savePinnedFolders(new Set([...pinnedFolders].filter(folder => !matches(folder))))
+        if (matches(selectedFolder)) showFolder(parentPath(path))
+      } else await deleteNote(path)
+      if (matches(activePath)) {
+        activePath = ''
+        draft.load('')
+      }
+      savePinnedNotes(new Set([...pinnedNotes].filter(pin => !matches(pin))))
+      notes = notes.filter(note => !matches(note.path))
+      errorMessage = ''
+    } finally {
+      deletingNote = false
+    }
+  }
+  function toggleFolder(path: string) {
+    const next = new Set(expandedFolders)
+    if (!next.delete(path)) next.add(path)
+    expandedFolders = next
+  }
+
+  function showFolder(path: string) {
+    if (path && !expandedFolders.has(path)) toggleFolder(path)
+    if (path === selectedFolder) return
+    editing = null
+    selectedFolder = path
+    query = ''
+    creating = null
+    activePath = ''
+    draft.load('')
+  }
+
+  async function selectFolder(path: string) {
+    if (navigating || updating) return
+    if (path === selectedFolder) {
+      showFolder(path)
+      return
+    }
+    openingNote = true
+    try {
+      if (await persist()) {
+        errorMessage = ''
+        showFolder(path)
+      }
+    } finally {
+      openingNote = false
+    }
+  }
+
+  async function addFolder(title: string) {
+    if (!title || navigating || updating) return
+    createBusy = true
+    try {
+      errorMessage = ''
+      const parent = selectedFolder
+      const path = await createFolder(title, parent)
+      folders = [...folders, path]
+      if (parent && !expandedFolders.has(parent)) toggleFolder(parent)
+      creating = null
+      if (await persist()) showFolder(path)
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      createBusy = false
+    }
+  }
+
+  async function addNote(title: string) {
+    if (!title || navigating || updating) return
+    createBusy = true
+    try {
+      if (!(await persist())) return
+      const note = await createNote(title, selectedFolder)
+      notes = [note, ...notes]
+      creating = null
+      query = ''
+      await openNote(note.path)
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      createBusy = false
+    }
+  }
+
+  onMount(() => {
+    let disposed = false
+    void (async () => {
+      try {
+        const [library, root] = await Promise.all([listLibrary(), getNotesRoot().catch(() => '')])
+        if (disposed) return
+        if (root) loadPinnedNotes(root)
+        folders = library.folders
+        notes = library.notes
+        if (notes[0]) await openNote(notes[0].path)
+        else loading = false
+      } catch (error) {
+        loading = false
+        errorMessage = error instanceof Error ? error.message : String(error)
+      }
+    })()
+    const shortcut = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
+      if (event.key.toLowerCase() === 's' || event.code === 'KeyS') {
+        event.preventDefault()
+        if (active && !updating) void persistLatest()
+        return
+      }
+      if (!active || !activeNote || updating) return
+      const increase = ['+', '='].includes(event.key) || ['Equal', 'NumpadAdd'].includes(event.code)
+      const decrease = event.key === '-' || ['Minus', 'NumpadSubtract'].includes(event.code)
+      if (!increase && !decrease) return
+      event.preventDefault()
+      changeNoteFontSize(increase)
+    }
+    window.addEventListener('keydown', shortcut, true)
+    return () => {
+      disposed = true
+      window.removeEventListener('keydown', shortcut, true)
+    }
+  })
+</script>
+
+<svelte:window onpointermove={drag.move} onpointerup={drag.finish}
+  onpointercancel={drag.clear} onblur={drag.clear} />
+
+{#if active}
+  <div class="notes-layout" style:--note-folder-width={`${noteFolderWidth}px`} style:--note-list-width={`${noteListWidth}px`} inert={updating}>
+    <section class="folder-panel" aria-label="Папки">
+      <div class="panel-heading">
+        <strong>Папки</strong>
+        <button class="accent-button" title="Новая папка" aria-label="Новая папка" disabled={navigating} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
+      </div>
+      <div class="folder-list">
+        <button class="folder-root" class:active={!selectedFolder} class:drop-inside={drag.drop?.target === ''}
+          title="Все заметки. Перетащите сюда папку, чтобы переместить её в корень."
+          aria-current={!selectedFolder ? 'true' : undefined} disabled={navigating} onclick={() => selectFolder('')}
+          data-folder-drop="">
+          <Icon name="note" size={17} /><span>Все заметки</span>
+        </button>
+        {#if creating === 'folder'}
+          <NotebookNameInput label="Имя папки" disabled={navigating} onCommit={addFolder} onCancel={() => creating = null} />            {/if}
+        {#each visibleFolders as { path, depth, hasChildren } (path)}
+          {@const title = path.split('/').at(-1)}
+          <div class="folder-row" class:active={selectedFolder === path} class:dragging-folder={path === drag.source}
+            class:drop-before={drag.drop?.target === path && drag.drop.position === 'before'}
+            class:drop-inside={drag.drop?.target === path && drag.drop.position === 'inside'}
+            class:drop-after={drag.drop?.target === path && drag.drop.position === 'after'}
+            style:--depth={depth} data-folder-drop={path}>
+            {#if hasChildren}
+              {@const toggleLabel = expandedFolders.has(path) ? `Свернуть ${title}` : `Развернуть ${title}`}
+              <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={toggleLabel} aria-label={toggleLabel} onclick={() => toggleFolder(path)}>
+                <Icon name="chevron" size={13} />
+              </button>
+            {:else}
+              <span class="folder-toggle-spacer"></span>
+            {/if}
+            {#if editing?.kind === 'folder' && editing.path === path}
+              <NotebookNameInput label="Новое имя папки" initial={editing.title} disabled={navigating} onCommit={commitRename} onCancel={() => editing = null} />
+            {:else}
+              <button class="folder-select" title={path} aria-current={selectedFolder === path ? 'true' : undefined}
+                disabled={navigating} onpointerdown={(event) => drag.start(event, path)}
+                oncontextmenu={(event) => menu?.openEntryMenu(event, { kind: 'folder', path }, title ?? path)}
+                onkeydown={(event) => menu?.entryKey(event, { kind: 'folder', path }, title ?? path)}
+                ondblclick={() => beginRename({ kind: 'folder', path }, title ?? path)}
+                onclick={(event) => { if (!drag.suppressClick || event.detail === 0) void selectFolder(path) }}>
+                <Icon name="folder" size={15} /><span class="entry-label">{title}</span>
+                {#if pinnedFolders.has(path)}<span class="pin-indicator" title="Закреплено" aria-hidden="true"><Icon name="pin" size={13} /></span>{/if}
+              </button>
+            {/if}              </div>
+        {/each}
+      </div>
+      <PanelDivider bind:width={noteFolderWidth} storageKey="my-simple-ai-note-folder-width" label="Ширина панели папок" minWidth={134} maxWidth={300} />
+    </section>
+    <section class="library-panel" aria-label="Заметки">
+      <div class="panel-heading">
+        <div><strong>Заметки</strong><span>{folderNotes.length}</span></div>
+        <div>
+          <button class="accent-button" title={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'}
+            aria-label={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'} aria-expanded={searchOpen}
+            bind:this={searchButton} onclick={toggleSearch}><Icon name="search" size={15} /></button>
+          <button class="accent-button" title="Новая заметка" aria-label="Новая заметка" disabled={navigating} aria-expanded={creating === 'note'} onclick={() => creating = creating === 'note' ? null : 'note'}><Icon name="plus" size={16} /></button>
+        </div>
+      </div>
+      {#if searchOpen}
+        <div class="search">
+          <input class="notebook-input" bind:this={searchInput} bind:value={query} aria-label="Поиск заметок" title="Поиск заметок" placeholder="Поиск заметок" onkeydown={(event) => { if (event.key === 'Escape') void toggleSearch() }} />
+        </div>
+      {/if}
+      <div class="note-list">
+        {#if creating === 'note'}
+          <NotebookNameInput label="Имя заметки" disabled={navigating} onCommit={addNote} onCancel={() => creating = null} />            {/if}
+        {#each filteredNotes as note (note.path)}
+          {@const pinned = pinnedNotes.has(note.path)}
+          <div class="note-row" class:active={note.path === activePath}>
+            {#if editing?.kind === 'note' && editing.path === note.path}
+              <NotebookNameInput label="Новое имя заметки" initial={editing.title} disabled={navigating} onCommit={commitRename} onCancel={() => editing = null} />
+            {:else}
+              <button type="button" class="note-card" title={note.title} aria-current={note.path === activePath ? 'true' : undefined}
+                disabled={navigating} onclick={() => openNote(note.path)}
+                oncontextmenu={(event) => menu?.openEntryMenu(event, { kind: 'note', path: note.path }, note.title)}
+                onkeydown={(event) => menu?.entryKey(event, { kind: 'note', path: note.path }, note.title)}
+                ondblclick={() => beginRename({ kind: 'note', path: note.path }, note.title)}>
+                <span class="entry-label">{note.title}</span>
+                {#if pinned}<span class="pin-indicator" title="Закреплено" aria-hidden="true"><Icon name="pin" size={13} /></span>{/if}
+              </button>
+            {/if}
+          </div>
+        {:else}
+          {#if !loading && creating !== 'note'}
+            <p class="list-empty">{searchTerm ? 'Ничего не найдено' : selectedFolder ? 'В папке пока нет заметок' : 'Пока нет заметок'}</p>
+          {/if}
+        {/each}
+      </div>
+      <PanelDivider bind:width={noteListWidth} storageKey="my-simple-ai-note-list-width" label="Ширина списка заметок" minWidth={176} maxWidth={330} />
+    </section>
+    <DeleteDialog bind:this={noteDeleteDialog} heading={pendingDelete?.kind === 'folder' ? 'Удалить папку?' : 'Удалить заметку?'} onDelete={deleteSelectedEntry} />
+    <section class="document-panel" aria-label="Документ">
+      {#if errorMessage}<div class="error-banner" role="alert">{errorMessage}</div>{/if}
+      {#if loading}
+        <div class="loading"><i></i><span>Открываю заметку</span></div>
+      {:else if activeNote}
+        <div class="document-title"><h2>{activeNote.title}</h2><p title={activeNote.path}>{activeNote.path}</p></div>
+        {#key activePath + "#" + editorRevision}
+          <MarkdownEditor bind:this={editor} value={draft.content} fontSize={noteFontSize} onChange={draft.updateDraft} onZoom={changeNoteFontSize} />
+        {/key}
+      {:else}
+        <div class="empty"><Icon name="note" size={23} /><h2>Выберите или создайте заметку</h2></div>
+      {/if}
+    </section>
+  </div>
+  <EntryMenu bind:this={menu} disabled={navigating || updating}
+    {beginRename} {toggleEntryPin} {askToDeleteEntry} {isEntryPinned} />
+  {#if drag.source}
+    <div class="folder-drag-preview" aria-hidden="true" style:left={drag.preview.x + 'px'} style:top={drag.preview.y + 'px'}>
+      <Icon name="folder" size={17} />
+      <span>{drag.source.split('/').at(-1)}</span>
+    </div>
+  {/if}
+{/if}

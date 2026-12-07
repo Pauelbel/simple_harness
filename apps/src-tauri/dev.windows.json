@@ -5,7 +5,7 @@
   },
   "app": {
     "security": {
-      "devCsp": "default-src 'self'; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://raw.githubusercontent.com ws://127.0.0.1:1421"
+      "devCsp": "default-src 'self'; frame-src http://msa-plugin.localhost msa-plugin:; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://raw.githubusercontent.com ws://127.0.0.1:1421"
     },
     "windows": [
       {

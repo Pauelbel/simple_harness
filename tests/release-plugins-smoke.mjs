@@ -15,6 +15,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const apps = join(root, 'apps')
 const require = createRequire(join(apps, 'package.json'))
 const { chromium } = require('playwright-core')
+const lifecycle = process.argv.includes('--lifecycle')
 const live = process.argv.includes('--live')
 const upgrade = process.argv.includes('--upgrade')
 const staged = process.argv.includes('--staged')
@@ -34,7 +35,7 @@ function build(bin, args, extra) {
   const result = spawnSync(bin, args, { cwd: apps, windowsHide: true, stdio: 'inherit', env: { ...process.env, ...extra } })
   if (result.status !== 0) throw result.error ?? Error('Build failed: ' + bin)
 }
-build(process.execPath, [join(apps, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', dist, '--emptyOutDir', '--logLevel', 'warn'], { VITE_MSA_MODELS_HOST: '' })
+build(process.execPath, [join(apps, 'node_modules/vite/bin/vite.js'), 'build', '--mode', lifecycle ? 'production' : 'package-lab', '--outDir', dist, '--emptyOutDir', '--logLevel', 'warn'], { VITE_MSA_MODELS_HOST: '' })
 build('cargo.exe', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '--offline', '--bin', 'my-simple-ai',
   '--features', 'tauri/custom-protocol', '--target', 'x86_64-pc-windows-gnu'], { CARGO_TARGET_DIR: target, TAURI_CONFIG: JSON.stringify(cfg) })
 await mkdir(prefs, { recursive: false })
@@ -43,23 +44,49 @@ const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', re
 const close = server => new Promise(resolve => server.close(resolve))
 const sleep = n => new Promise(resolve => setTimeout(resolve, n))
 const requests = []
+const held = new Map()
+const fixtureKey = randomBytes(18).toString('hex')
+const authorized = []
 const model = createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json')
+  if (lifecycle) {
+    authorized.push(req.headers.authorization === 'Bearer ' + fixtureKey)
+    if (req.url.startsWith('/compat/')) {
+      if (!authorized.at(-1)) return res.writeHead(401).end('{}')
+      req.url = req.url.slice('/compat'.length)
+    }
+  }
   if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'smoke-local' }] }))
   if (req.url !== '/v1/chat/completions') return res.writeHead(404).end('{}')
   let body = ''
   for await (const chunk of req) body += chunk
-  const { messages } = JSON.parse(body)
+  const { messages, stream } = JSON.parse(body)
   requests.push(messages)
+  const prompt = messages.at(-1).content
+  if (lifecycle && typeof prompt === 'string' && prompt.startsWith('lifecycle-')) {
+    if (stream) {
+      res.setHeader('content-type', 'text/event-stream; charset=utf-8')
+      res.write('data: {"choices":[{"delta":{"reasoning_content":"Уточняю детали"}}]}\r\n\r\n')
+    }
+    held.set(prompt, res)
+    return
+  }
   if (Array.isArray(messages.at(-1)?.content)) return res.end(JSON.stringify({ choices:[{message:{content:'Изображение получено'}}] }))
   const extracting = messages[0]?.content.startsWith('Extract at most one')
+  if (lifecycle && extracting && prompt.includes('Меня зовут Павел')) {
+    const fact = { target: 'user', text: 'Меня зовут Павел', evidence: 'Меня зовут Павел' }
+    return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(fact) } }] }))
+  }
+  if (lifecycle && prompt === 'Меня зовут Павел') {
+    return res.end(JSON.stringify({ choices: [{ message: { content: 'Рад знакомству!', reasoning_content: 'Проверка профиля' } }] }))
+  }
   res.end(JSON.stringify({ choices: [{ message: { content: extracting ? '{"fact":null}' : 'Готово' } }] }))
 })
 await listen(model)
 const endpoint = 'http://127.0.0.1:' + model.address().port
 const executable = join(target, 'x86_64-pc-windows-gnu/debug/my-simple-ai.exe')
 const listings = JSON.parse(await readFile(join(root, 'plugins/listings.json'), 'utf8'))
-if (staged) {
+if (staged && !lifecycle) {
   const receipts = join(process.env.LOCALAPPDATA,id,'plugins','packages-v3')
   await mkdir(receipts,{recursive:true})
   const catalog = (await readFile(join(root,'plugins/catalog-desktop.signed.json'))).toString('base64')
@@ -110,13 +137,14 @@ async function start() {
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', msg => { if (msg.type() === 'error') console.error('WebView2:', msg.text()) })
   await page.waitForURL(u => u.hostname === 'tauri.localhost')
-  await page.getByRole('button', { name: 'Новая заметка' }).waitFor()
+  if (lifecycle) await page.getByRole('textbox', { name: 'Сообщение' }).waitFor()
+  else await page.getByRole('button', { name: 'Новая заметка' }).waitFor()
   assert.equal(await invoke('get_notes_root'), notes, 'Only the isolated notes directory may be used.')
 }
 async function stop() {
   if (app && app.exitCode === null && app.signalCode === null) {
     const exited = new Promise(resolve => app.once('exit', resolve))
-    if (page && !page.isClosed()) void invoke('plugin:window|close', { label: 'main' }).catch(() => { })
+    if (page && !page.isClosed()) void invoke('close_window', { quit: true }).catch(() => { })
     await Promise.race([exited, sleep(2000)])
     if (app.exitCode === null && app.signalCode === null) app.kill()
     await exited
@@ -156,6 +184,10 @@ async function install(id) {
   console.log(upgrade ? 'Updated' : 'Installed', id, live ? 'from catalog' : 'from package.json')
 }
 async function open(id, settingsOnly = false) {
+  if (lifecycle) {
+    await rail(listings[id][0]).click()
+    return page
+  }
   if (settingsOnly || ['models', 'memory'].includes(id)) {
     await settings()
     await tab(listings[id][0]).click()
@@ -174,6 +206,26 @@ async function open(id, settingsOnly = false) {
 
 async function run() {
   await start()
+  if (lifecycle) {
+    assert.deepEqual(await invoke('release_current'), [])
+    await button(page, 'Выбрать модель').click()
+    await page.getByRole('textbox', { name: 'Адрес сервера' }).fill(endpoint)
+    await button(page, 'Найти модели').click()
+    await button(page, 'Проверить ответ').click()
+    await page.getByText('Модель ответила: Готово').waitFor()
+    await button(page, 'Готово').click()
+    await checkCredentials()
+    await checkWorkspace()
+    const { checkLifecycle } = await import('./windows-lifecycle.mjs')
+    await checkLifecycle({ app, page, executable, held, requests, open, button, invoke, start, stop, sleep })
+    const turn = requests.find(messages => messages.at(-1).content === 'lifecycle-background')
+    const instructions = turn.find(m => m.role === 'system')?.content ?? ''
+    assert.match(instructions, /Меня зовут Павел/)
+    assert.match(instructions, /Тестовая среда Windows/)
+    assert.doesNotMatch(instructions, /Проверка профиля/)
+    assert.deepEqual(errors, [])
+    return
+  }
   await button(page, 'Новая заметка').click()
   const input = page.getByRole('textbox', { name: 'Имя заметки' })
   await input.fill('Проверка каталога')
@@ -335,6 +387,78 @@ async function detect(name) {
   await writeFile(join(target,name+'.json'),scan.stdout || scan.stderr)
   assert.ok(Array.isArray(JSON.parse(scan.stdout)),scan.stderr)
   console.log('Impeccable',name,JSON.parse(scan.stdout).length,'findings')
+}
+
+async function checkCredentials() {
+  const server = endpoint + '/compat/v1'
+  const hasKey = () => invoke('chat_key', { action:'exists', server })
+  try {
+    await button(page, 'smoke-local').click()
+    await button(page, 'OpenAI-совместимый').click()
+    await page.getByLabel('Адрес сервера', {exact:true}).fill(server)
+    await page.getByLabel('Имя модели', {exact:true}).fill('test-model')
+    await button(page, 'Проверить ответ').click()
+    await page.getByRole('alert').filter({hasText:'ключ API'}).waitFor()
+    await page.getByLabel('Ключ API', {exact:true}).fill(fixtureKey)
+    await button(page, 'Найти модели').click()
+    await page.locator('#available-models option[value="smoke-local"]').waitFor({state:'attached'})
+    assert.equal(await page.getByLabel('Имя модели', {exact:true}).inputValue(),'test-model')
+    await button(page, 'Проверить ответ').click()
+    await page.getByText('Модель ответила: Готово').waitFor()
+    await button(page,'Готово').click()
+    await button(page,'test-model').waitFor()
+    assert.equal(await hasKey(), true)
+    assert.equal(await invoke('chat_key', { action:'exists', server:endpoint + '/v1' }), false)
+    assert.equal(await page.evaluate(value => JSON.stringify(localStorage).includes(value),fixtureKey), false)
+    await stop()
+    await start()
+    await page.getByRole('textbox', {name:'Сообщение'}).fill('Проверка авторизации')
+    await button(page,'Отправить').click()
+    await page.locator('.answer').getByText('Готово',{exact:true}).waitFor()
+    assert.equal(authorized.at(-1),true)
+    await button(page,'test-model').click()
+    assert.equal(await page.getByLabel('Ключ API',{exact:true}).inputValue(),'')
+    await button(page,'Удалить ключ').click()
+    await button(page,'Готово').click()
+    await page.getByRole('dialog').waitFor({state:'hidden'})
+    assert.equal(await hasKey(),false)
+    await button(page,'test-model').click()
+    await button(page,'Ollama').click()
+    await page.getByLabel('Адрес сервера',{exact:true}).fill(endpoint)
+    await button(page,'Найти модели').click()
+    await button(page,'Готово').click()
+    await button(page,'smoke-local').waitFor()
+    assert.equal(authorized.at(-1), false)
+    await button(page,'Новый диалог').click()
+    console.log('Compatible API: manual model, authentication, Windows credential isolation, restart and removal passed.')
+  } finally {
+    if (page && !page.isClosed()) await invoke('chat_key', {action:'remove',server})
+  }
+}
+
+async function checkWorkspace() {
+  const icon = await readFile(join(apps, 'src-tauri/icons/icon.png'))
+  await page.locator('.chat-workspace input[type=file]').setInputFiles({ name: 'Пример.png', mimeType: 'image/png', buffer: icon })
+  await page.getByRole('img', { name: 'Пример.png' }).waitFor()
+  await button(page, 'Отправить').click()
+  await page.getByText('Изображение получено', { exact: true }).waitFor()
+  assert.ok(requests.some(turn => turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,' + icon.toString('base64')))
+  await button(page, 'Новый диалог').click()
+  await page.getByRole('textbox', { name: 'Сообщение' }).fill('Меня зовут Павел')
+  await button(page, 'Отправить').click()
+  await page.getByText('Рад знакомству!', { exact: true }).waitFor()
+  await page.getByText('Ход рассуждений').click()
+  await page.locator('.reasoning').getByText('Проверка профиля').waitFor()
+  await rail('Память').click()
+  await page.locator('.collection').getByText('Меня зовут Павел').waitFor()
+  await button(page, 'Добавить в «Память агента»').click()
+  await page.getByRole('textbox', { name: 'Запись' }).fill('Тестовая среда Windows')
+  await button(page, 'Сохранить').click()
+  await page.locator('.collection').getByText('Тестовая среда Windows').waitFor()
+  const files = join(process.env.LOCALAPPDATA, id, 'memories')
+  assert.equal(await readFile(join(files, 'USER.md'), 'utf8'), 'Меня зовут Павел')
+  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Тестовая среда Windows')
+  console.log('Built-in image upload, reasoning, automatic profile and editable memory files passed.')
 }
 
 async function checkChat() {

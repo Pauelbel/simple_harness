@@ -1,6 +1,6 @@
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
-import { catalogSigningContext, decodePackageCatalog, maxSignedCatalogPayload } from '../apps/src/lib/plugin-package.ts'
+import { catalogSigningContext, decodePackageCatalog, maxSignedCatalogPayload } from '../plugins/models/plugin-package.ts'
 
 const [inputFile, privateKeyFile, outputFile] = process.argv.slice(2)
 if (!inputFile || !privateKeyFile || !outputFile || process.argv.length !== 5) {

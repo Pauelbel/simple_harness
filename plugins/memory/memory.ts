@@ -254,3 +254,5 @@ export function memoryContext(endpoint: string, question: string, facts: MemoryF
   }
   return selected.length ? prefix + JSON.stringify(selected) : ''
 }
+
+export { clean as cleanFact, secret, directive, uncertain, fingerprintText }

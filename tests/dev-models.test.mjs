@@ -17,7 +17,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   })
   t.after(() => new Promise(resolve => provider.close(resolve)))
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
-  const vite = await createVite({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
+  const vite = await createVite({ mode: 'package-lab', server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   t.after(() => vite.close())
   await vite.listen()
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
@@ -67,7 +67,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   assert.equal(await models.count(), 0)
 })
 test('chat and memory have independent dev tabs and work without enabling Models', async t => {
-  const vite = await createVite({ server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
+  const vite = await createVite({ mode: 'package-lab', server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false } })
   t.after(() => vite.close())
   await vite.listen()
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
