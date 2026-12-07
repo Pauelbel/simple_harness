@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0', 'v1.5.1') {
+    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0', 'v1.5.1', 'v1.6.0') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -180,10 +180,10 @@ const [port, title, content, version, target] = process.argv.slice(2)
     await page.waitForURL(url => url.origin === 'http://tauri.localhost')
     const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
     const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
-    const builtInChat = ['1.4.0', '1.5.0', '1.5.1'].includes(version)
+    const builtInChat = ['1.4.0', '1.5.0', '1.5.1', '1.6.0'].includes(version)
     if (builtInChat) {
       await page.getByRole('textbox', {name: 'Сообщение', exact: true}).waitFor()
-      if (['1.5.0', '1.5.1'].includes(version)) {
+      if (['1.5.0', '1.5.1', '1.6.0'].includes(version)) {
         const temperature = page.getByRole('combobox', {name: 'Температура', exact: true})
         await temperature.waitFor()
         if (await temperature.locator('option:checked').textContent() !== 'Отключить') {
@@ -195,7 +195,7 @@ const [port, title, content, version, target] = process.argv.slice(2)
       for (const name of ['Чат', 'Навыки', 'Память']) {
         await rail.getByRole('button', {name, exact: true}).waitFor()
       }
-      if (target === '1.5.1') {
+      if (['1.5.1', '1.6.0'].includes(target)) {
         await rail.getByRole('button', {name: 'Память', exact: true}).click()
         for (const fact of ['Preferred language is Russian', 'Editor is Zed']) {
           await page.locator('.collection').getByText(fact, {exact: true}).waitFor()
@@ -249,8 +249,9 @@ const [port, title, content, version, target] = process.argv.slice(2)
 }
 
 $newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.5.1' = '1.5.0'; '1.5.0' = '1.4.0'; '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$oldVersion = @{ '1.6.0' = '1.5.1'; '1.5.1' = '1.5.0'; '1.5.0' = '1.4.0'; '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.5.1' = '9280e978ec198c6b150d3bb63c06066c30e0b8e95c08e815c170cc54bbd2843e'
     '1.5.0' = '5553bd448d7a8dab564e22379ad263c7d07076919a80b11bf4e05247893a7b14'
     '1.4.0' = '7a43ad6e7567c99e771d25ab2aa76e1e857fae7fe9a8e4bf4b4f8ebd83b6a00b'
     '1.3.2' = '2fbe89b9731a2169d437fd8d2335a7e700d19872b3fbc9122ec623056ff5e8c8'
@@ -294,7 +295,7 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
         [IO.File]::WriteAllText((Join-Path $receiptDir.FullName "$id.json"), $receipt)
     }
 }
-if ($newVersion -eq '1.5.1') {
+if ($newVersion -in '1.5.1', '1.6.0') {
     $memoryDir = New-Item -ItemType Directory -Path (Join-Path $local 'memories') -Force
     $fixtures = @{ 'USER.md' = 'Preferred language is Russian'; 'MEMORY.md' = 'Editor is Zed' }
     foreach ($file in $fixtures.Keys) {
@@ -326,7 +327,7 @@ if ([version]$newVersion -ge [version]'1.3.2') {
 if ($newExe -ne $oldExe -or (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json) -ne $notes -or
     (Get-FileHash -LiteralPath $note).Hash -ne $before) { throw 'Upgrade changed the install path, note directory or saved Markdown.' }
 Assert-NoteOpens $newExe $newVersion
-if ($newVersion -eq '1.5.1') {
+if ($newVersion -in '1.5.1', '1.6.0') {
     foreach ($file in $fixtures.Keys) {
         if ([IO.File]::ReadAllText((Join-Path $memoryDir.FullName $file)) -cne $fixtures[$file]) {
             throw "Upgrade changed $file."

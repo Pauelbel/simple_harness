@@ -4,7 +4,8 @@
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
   import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
-  import { imageRequest, type Profile } from '../lib/model'
+  import { imageRequest } from '../lib/model'
+  import { statusLabels, type ModelLibrary } from '../lib/model-library.svelte'
   import type { Memory } from '../lib/memory.svelte'
   import type { Skills } from '../lib/skills.svelte'
   import Models from './Models.svelte'
@@ -13,11 +14,13 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, profile, memory, skills, onProfile, onSkills, onMemory }: {
-    active: boolean; profile: Profile; memory: Memory; skills: Skills
-    onProfile: (profile: Profile) => void; onSkills: () => void; onMemory: () => void
+  let { active, library, memory, skills, onSkills, onMemory }: {
+    active: boolean; library: ModelLibrary; memory: Memory; skills: Skills
+    onSkills: () => void; onMemory: () => void
   } = $props()
-  const chat = untrack(() => createDialogues(memory, skills))
+  const chat = untrack(() => createDialogues(memory, skills, library))
+  const profile = $derived(library.selected)
+  const modelState = $derived(library.status(profile))
   const desktop = isTauri()
   const selected = $derived(chat.active)
   const temperature = $derived(temperatures.find(level => level.value === selected.temperature) ?? temperatures[0])
@@ -186,8 +189,12 @@
           }}></textarea>
         <div class="composer-actions">
           {#if desktop}<AttachmentMenu disabled={disabled} onFiles={addFiles}/>{/if}
-          <button class="model-picker" type="button" onclick={pickModel} title={profile.model || 'Выбрать модель'}>
-            <Icon name="models" size={16}/><span>{profile.model || 'Выбрать модель'}</span><Icon name="down" size={14}/>
+          {#if profile.model}<span hidden id="active-model-status">{profile.server} · {statusLabels[modelState]}</span>{/if}
+          <button class="model-picker" type="button" onclick={pickModel}
+            aria-describedby={profile.model ? 'active-model-status' : undefined}
+            title={profile.model ? profile.model + ' · ' + profile.server + ' · ' + statusLabels[modelState] : 'Выбрать модель'}>
+            {#if profile.model}<i class="model-dot" data-state={modelState} aria-hidden="true"></i>{:else}<Icon name="models" size={16}/>{/if}
+            <span>{profile.model || 'Выбрать модель'}</span><Icon name="down" size={14}/>
           </button>
           {#if skills.items.length}
             <select aria-label="Навык" title="Навык" value={skills.items.some(s => s.id === selected.skill) ? selected.skill : selected.skill === 'auto' ? 'auto' : ''}
@@ -224,8 +231,8 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
-  {#if picking}<Models {profile} onSave={onProfile} onClose={() => picker.close()}/>{/if}
+<dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
+  {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}
 </dialog>
 <dialog bind:this={dialog} aria-label="Удаление диалога">
   <h2>Удалить диалог?</h2>

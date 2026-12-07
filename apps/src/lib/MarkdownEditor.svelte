@@ -249,7 +249,7 @@
         blockConfirmButton: 'Вставить',
         blockCaptionPlaceholderText: 'Подпись к изображению',
       })
-      .addFeature(blockEdit)
+      .addFeature(blockEdit, { blockHandle: { getOffset: () => 4 } })
       .addFeature(placeholder, { text: 'Начните писать…', mode: 'block' })
       .addFeature(toolbar, {
         boldLabel: 'Полужирный',

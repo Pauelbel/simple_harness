@@ -211,9 +211,39 @@ async function open(id, settingsOnly = false) {
   return f
 }
 
+async function checkInterfaceZoom() {
+  const original = await page.evaluate(() => devicePixelRatio)
+  const match = scale => page.waitForFunction(expected =>
+    Math.abs(devicePixelRatio - expected) < 0.025, original * scale, {timeout:5000})
+  await page.getByRole('textbox', { name:'Сообщение' }).press('Control+-')
+  await match(0.9)
+  await rail('Заметки').click()
+  const heading = page.locator('.editor-shell .ProseMirror h1').first()
+  await heading.click()
+  await page.keyboard.press('Control+-')
+  await match(0.8)
+  await heading.hover({position:{x:12,y:10}})
+  const tools = page.locator('.milkdown-block-handle[data-show=true] .operation-item')
+  await tools.first().waitFor({timeout:5000})
+  assert.equal(await tools.count(),2)
+  assert.ok(await tools.evaluateAll(items => items.every(item => {
+    const box = item.getBoundingClientRect()
+    const edge = document.querySelector('.editor-shell').getBoundingClientRect().left
+    return box.left >= edge && item.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2))
+  })))
+  await stop()
+  await start()
+  await match(0.8)
+  await page.keyboard.press('Control+0')
+  await match(1)
+  console.log('Windows interface zoom, editor controls, restart and reset passed.')
+}
+
 async function run() {
+  if (lifecycle) await writeFile(join(notes,'zoom.md'), '# Zoom\n\nExample')
   await start()
   if (lifecycle) {
+    await checkInterfaceZoom()
     assert.deepEqual(await invoke('release_current'), [])
     await button(page, 'Выбрать модель').click()
     await page.getByRole('textbox', { name: 'Адрес сервера' }).fill(endpoint)
@@ -416,6 +446,7 @@ async function checkCredentials() {
     await page.getByText('Модель ответила: Готово').waitFor()
     await button(page,'Готово').click()
     await button(page,'test-model').waitFor()
+    assert.match(await button(page,'test-model').getAttribute('title'),/Отвечает/)
     assert.equal(await hasKey(), true)
     assert.equal(await invoke('chat_key', { action:'exists', server:endpoint + '/v1' }), false)
     assert.equal(await page.evaluate(value => JSON.stringify(localStorage).includes(value),fixtureKey), false)
@@ -428,6 +459,10 @@ async function checkCredentials() {
     assert.equal(authorized.at(-1),true)
     assert.equal(chatBodies.find(row => row.messages.at(-1).content === 'Проверка авторизации').temperature, 0.7)
     await button(page,'test-model').click()
+    const saved = page.getByRole('region',{name:'Сохранённые модели'})
+    assert.equal(await saved.locator('.saved-row').count(),2)
+    await saved.locator('.saved-row').filter({hasText:'test-model'}).getByText('Отвечает').waitFor()
+    await saved.locator('.saved-row').filter({hasText:'smoke-local'}).getByText('Не проверена').waitFor()
     assert.equal(await page.getByLabel('Ключ API',{exact:true}).inputValue(),'')
     await button(page,'Удалить ключ').click()
     await button(page,'Готово').click()

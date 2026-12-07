@@ -1,28 +1,11 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { modelDevRequest } from '../../../plugins/models/dev-model-client'
-import { modelPresets } from '../../../plugins/models/provider.mjs'
 import type { PluginUI } from '../../../plugins/plugin-ui'
 
 import type { Connection, Profile } from './model-server'
 export type { Profile } from './model-server'
 export type Message = { role: 'user' | 'assistant' | 'system'; content: string }
 export type Answer = { content: string; reasoning?: string }
-const key = 'simple-harness.model.v1'
-
-export function readProfile(): Profile {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
-    if (typeof saved?.server === 'string' && typeof saved.model === 'string') {
-      return { server:saved.server, model:saved.model,
-        ...(saved.compatible ? {compatible:{useSaved:saved.compatible.useSaved === true}} : {}) }
-    }
-  } catch { /* The model can be configured again. */ }
-  return { server: modelPresets.ollama, model: '' }
-}
-
-export function saveProfile(profile: Profile) {
-  localStorage.setItem(key, JSON.stringify(profile))
-}
 
 function credentials({ server, compatible }: Connection, apiKey?: string) {
   if (!compatible) return {server}
@@ -38,10 +21,12 @@ export function discover(connection: Connection, apiKey?: string) {
     : modelDevRequest<string[]>('list', connection.server)
 }
 
-export function probe({model, ...connection}: Profile, apiKey?: string) {
+export async function probe({model, ...connection}: Profile, apiKey?: string) {
   const options = credentials(connection, apiKey)
-  return isTauri() ? invoke<string>('chat_request', { action: 'probe', ...options, model })
-    : modelDevRequest<string>('probe', connection.server, model)
+  const result = isTauri() ? await invoke<string>('chat_request', { action: 'probe', ...options, model })
+    : await modelDevRequest<string>('probe', connection.server, model)
+  if (!result?.trim()) throw Error('Модель вернула пустой ответ.')
+  return result
 }
 
 // Some servers put the reasoning in a leading tag split across several chunks.

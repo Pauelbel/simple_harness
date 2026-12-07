@@ -87,7 +87,8 @@
 
 .editor-shell .milkdown .ProseMirror {
   min-height: 60vh;
-  padding: 12px clamp(12px, 2.4cqi, 20px) var(--editor-bottom-gutter, 24px);
+  /* Reserve the block tools, their offset and the panel splitter's hit area. */
+  padding: 12px clamp(12px, 2.4cqi, 20px) var(--editor-bottom-gutter, 24px) 56px;
   font-size: var(--note-font-size, 16px);
   line-height: 1.5;
   caret-color: var(--note-link);
@@ -326,6 +327,10 @@
   .link-icon, .link-edit > .button, .link-preview > .button, .image-icon) svg {
   width: 16px;
   height: 16px;
+}
+.editor-shell .milkdown .milkdown-block-handle { gap: 0; transition: opacity .12s; }
+.editor-shell .milkdown .milkdown-block-handle .operation-item {
+  display: grid; place-items: center; width: 22px; height: 24px; margin: 0; padding: 3px;
 }
 .editor-shell .milkdown .milkdown-top-bar .top-bar-item.active { background: var(--selected); }
 .editor-shell .milkdown :is(.top-bar-divider, .milkdown-toolbar .divider) {

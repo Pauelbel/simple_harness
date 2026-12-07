@@ -1,3 +1,4 @@
+import type { ModelLibrary } from './model-library.svelte'
 import { reply, type Answer, type Message, type Profile } from './model'
 import type { Memory } from './memory.svelte'
 import type { Skills } from './skills.svelte'
@@ -40,7 +41,7 @@ function context(chat: Dialogue, prompt: string, instruction: string, memory: st
   return result
 }
 
-export function createDialogues(memory: Memory, skills: Skills) {
+export function createDialogues(memory: Memory, skills: Skills, library: ModelLibrary) {
   const first = blank()
   let chats = $state<Dialogue[]>([first])
   let current = $state(first.id)
@@ -109,10 +110,10 @@ export function createDialogues(memory: Memory, skills: Skills) {
     error = ''
     try {
       const facts = await memory.snapshot()
-      const result = await reply(profile, context(chat, prompt, skill?.body ?? '', facts), {
+      const result = await library.track(profile, () => reply(profile, context(chat, prompt, skill?.body ?? '', facts), {
         images: images.map(item => item.id), temperature,
         onUpdate(part) { if (pending === turn) turn.preview = part },
-      })
+      }))
       const answer: Entry = { role: 'assistant', content: result.content, reasoning: result.reasoning,
         model: profile.model, skill: skill?.name }
       const observed = memory.observe(profile, prompt, chat.messages)

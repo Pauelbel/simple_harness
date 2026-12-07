@@ -58,12 +58,15 @@ export async function listModels(server) {
 
 export async function testReply(server, model) {
   if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель для проверки.')
-  const result = await request(server, '/chat/completions', {
-    model, stream: false, max_tokens: 96, messages: [{ role: 'user', content: 'Ответь одним словом: готово.' }],
+  const send = max_tokens => request(server, '/chat/completions', {
+    model, stream: false, max_tokens, messages: [{ role: 'user', content: 'Ответь одним словом: готово.' }],
   })
-  const content = result?.choices?.[0]?.message?.content
-  if (typeof content !== 'string' || !content.trim()) throw new Error('Модель не вернула текст ответа.')
-  return content.trim()
+  // Match the Windows probe for models that spend the initial budget on reasoning.
+  let choice = (await send(256))?.choices?.[0]
+  if (choice?.finish_reason === 'length' && !String(choice.message?.content ?? '').trim()) {
+    choice = (await send(1024))?.choices?.[0]
+  }
+  return parseAnswer(choice?.message, true).content.slice(0, 500)
 }
 export async function chatReply(server, model, input, detailed = false, temperature) {
   if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель в настройках.')
@@ -75,7 +78,10 @@ export async function chatReply(server, model, input, detailed = false, temperat
   if (temperature !== undefined && ![0.2, 0.7, 1].includes(temperature)) throw new Error('Выберите уровень температуры.')
   const messages = input.map(({ role, content }) => ({ role, content }))
   const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: detailed ? 4096 : 1024, messages, temperature })
-  const message = result?.choices?.[0]?.message
+  return parseAnswer(result?.choices?.[0]?.message, detailed)
+}
+
+function parseAnswer(message, detailed) {
   let content = message?.content
   let reasoning = [message?.reasoning_content, message?.reasoning, message?.thinking]
     .find(value => typeof value === 'string' && value.trim())

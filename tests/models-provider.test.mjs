@@ -85,3 +85,26 @@ test('chat requests require a user message and do not forward extra fields', asy
   }
   await assert.rejects(chatReply(url, 'swift', payload.messages, true, 12), /температур/i)
 })
+
+test('probe allows reasoning time but only a final answer is a successful check', async t => {
+  const limits = []
+  let answer = true
+  const server = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const { max_tokens } = JSON.parse(Buffer.concat(chunks).toString())
+    limits.push(max_tokens)
+    const complete = answer && limits.length === 2
+    res.end(JSON.stringify({choices:[{
+      finish_reason: complete ? 'stop' : 'length',
+      message: {content:complete ? '<think>...</think>Готово' : '', reasoning_content:'...'},
+    }]}))
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:' + server.address().port
+  assert.equal(await testReply(url,'slow'),'Готово')
+  answer = false
+  await assert.rejects(testReply(url,'slow'), /не вернула текст/)
+  assert.deepEqual(limits,[256,1024,256,1024])
+})

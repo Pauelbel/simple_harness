@@ -43,9 +43,12 @@
 .app-frame .rail-button.active { background: var(--selected); color: var(--accent); font-weight: 600; }
 .app-frame .topbar { padding: 0 20px; }
 .app-frame .title-block h1 { font-size: 16px; letter-spacing: -.02em; }
+.zoom-notice { position: fixed; z-index: 2000; right: 14px; top: 12px; pointer-events: none;
+  background: var(--raised); color: var(--text); border: 1px solid var(--field-border);
+  border-radius: 6px; padding: 5px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .app-frame .settings-nav { gap: 6px; padding: 10px 18px; }
 .app-frame .settings-nav button { padding: 0 14px; border-color: transparent; background: transparent; color: var(--muted); }
-.app-frame .settings-nav button.primary { background: var(--selected); color: var(--accent); font-weight: 600; }
+.app-frame .settings-nav button.primary, .app-frame .settings-nav button.primary:hover { background: var(--selected); color: var(--accent); font-weight: 600; }
 .app-frame .button { padding-inline: 12px; }
 .app-frame .button:disabled { opacity: .65; }
 .app-frame .hint, .collection small { color: var(--muted); font-size: 13px; line-height: 1.55; }
@@ -61,6 +64,7 @@
 .collection-row small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .app-frame dialog { padding: 24px; width: min(540px, 90vw); max-height: 90vh; border: 1px solid var(--field-border);
   border-radius: 18px; background: var(--surface); color: var(--text); box-shadow: 0 18px 65px #0003; }
+.app-frame dialog.model-dialog { padding: 16px 18px; border-radius: 12px; }
 .app-frame dialog::backdrop { background: rgb(7 13 24 / 45%); }
 /* Milkdown also assigns .editor to the editable document. */
 form.editor { display: grid; gap: 18px; min-width: 0; }
@@ -76,3 +80,9 @@ form.editor footer, .app-frame dialog footer { justify-content: flex-end; margin
   .app-frame { grid-template-columns: 64px minmax(0,1fr); }
   .app-frame .rail { padding-inline: 2px; }
 }
+
+.model-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.model-dot[data-state="unknown"] { background: transparent; border: 1px solid var(--muted); }
+.model-dot[data-state="pending"] { background: var(--accent); }
+.model-dot[data-state="online"] { background: var(--success); }
+.model-dot[data-state="offline"] { background: var(--danger); }

@@ -24,6 +24,12 @@
   let folderOrder = $derived(prefs.order)
   let noteFolderWidth = $state(176)
   let noteListWidth = $state(200)
+  let layoutWidth = $state(0)
+  // Keep at least 43% of the notebook for the document as the window or zoom changes.
+  const folderLimit = $derived(layoutWidth ? Math.max(134, Math.min(300, Math.floor(layoutWidth * .27))) : 300)
+  const listLimit = $derived(layoutWidth ? Math.max(176, Math.min(330, Math.floor(layoutWidth * .30))) : 330)
+  const folderSize = $derived(Math.min(noteFolderWidth, folderLimit))
+  const listSize = $derived(Math.min(noteListWidth, listLimit))
   let query = $state('')
   let searchOpen = $state(false)
   let searchInput: HTMLInputElement | undefined = $state()
@@ -378,12 +384,6 @@
         if (active && !updating) void persistLatest()
         return
       }
-      if (!active || !activeNote || updating) return
-      const increase = ['+', '='].includes(event.key) || ['Equal', 'NumpadAdd'].includes(event.code)
-      const decrease = event.key === '-' || ['Minus', 'NumpadSubtract'].includes(event.code)
-      if (!increase && !decrease) return
-      event.preventDefault()
-      changeNoteFontSize(increase)
     }
     window.addEventListener('keydown', shortcut, true)
     return () => {
@@ -397,7 +397,8 @@
   onpointercancel={drag.clear} onblur={drag.clear} />
 
 {#if active}
-  <div class="notes-layout" style:--note-folder-width={`${noteFolderWidth}px`} style:--note-list-width={`${noteListWidth}px`} inert={updating}>
+  <div class="notes-layout" bind:clientWidth={layoutWidth}
+    style:--note-folder-width={`${folderSize}px`} style:--note-list-width={`${listSize}px`} inert={updating}>
     <section class="folder-panel" aria-label="Папки">
       <div class="panel-heading">
         <strong>Папки</strong>
@@ -442,7 +443,8 @@
             {/if}              </div>
         {/each}
       </div>
-      <PanelDivider bind:width={noteFolderWidth} storageKey="my-simple-ai-note-folder-width" label="Ширина панели папок" minWidth={134} maxWidth={300} />
+      <PanelDivider bind:width={() => folderSize, value => noteFolderWidth = value}
+        storageKey="my-simple-ai-note-folder-width" label="Ширина панели папок" minWidth={134} maxWidth={folderLimit} />
     </section>
     <section class="library-panel" aria-label="Заметки">
       <div class="panel-heading">
@@ -484,7 +486,8 @@
           {/if}
         {/each}
       </div>
-      <PanelDivider bind:width={noteListWidth} storageKey="my-simple-ai-note-list-width" label="Ширина списка заметок" minWidth={176} maxWidth={330} />
+      <PanelDivider bind:width={() => listSize, value => noteListWidth = value}
+        storageKey="my-simple-ai-note-list-width" label="Ширина списка заметок" minWidth={176} maxWidth={listLimit} />
     </section>
     <DeleteDialog bind:this={noteDeleteDialog} heading={pendingDelete?.kind === 'folder' ? 'Удалить папку?' : 'Удалить заметку?'} onDelete={deleteSelectedEntry} />
     <section class="document-panel" aria-label="Документ">

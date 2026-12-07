@@ -7,8 +7,9 @@
   import Skills from './screens/Skills.svelte'
   import Memory from './screens/Memory.svelte'
   import { createMemory } from './lib/memory.svelte'
+  import { createZoom } from './lib/interface-zoom.svelte'
   import { createSkills } from './lib/skills.svelte'
-  import { readProfile, saveProfile, type Profile } from './lib/model'
+  import { createModelLibrary } from './lib/model-library.svelte'
   import Notebook from './screens/Notebook.svelte'
   import { createExtensions, desktopPackages, packageLab } from './extensions/manager.svelte'
   import { checkUpdate, downloadUpdate, installUpdate, updatesEnabled } from './lib/bridge'
@@ -23,13 +24,10 @@
   type Section = keyof typeof labels | `plugin:${string}`
   const pages: (keyof typeof labels)[] = packageLab ? ['notes'] : ['chat', 'notes', 'skills', 'memory']
   let section: Section = $state(packageLab ? 'notes' : 'chat')
+  const zoom = createZoom()
   const memory = createMemory()
   const skills = createSkills()
-  let profile = $state(readProfile())
-  function chooseProfile(next: Profile) {
-    saveProfile(next)
-    profile = next
-  }
+  const library = createModelLibrary()
   let settingsBusy = $state(false)
 
   let notebook: Notebook | undefined = $state()
@@ -227,6 +225,7 @@
     </nav>
   </aside>
 
+  {#if zoom.notice}<div class="zoom-notice" role="status">{zoom.notice}</div>{/if}
   <main class="workspace">
     <header class="topbar">
       <div class="title-block">
@@ -272,7 +271,7 @@
     </header>
 
     {#if !packageLab}
-      <Chat active={section === 'chat'} {profile} {skills} {memory} onProfile={chooseProfile}
+      <Chat active={section === 'chat'} {library} {skills} {memory}
         onSkills={() => changeSection('skills', true)} onMemory={() => changeSection('memory')}/>
     {/if}
     {#if section === 'skills'}
@@ -304,7 +303,7 @@
         {:else if settingsTab === 'notes'}
           <NotesSettings onChange={path => notebook!.updateNotesFolder(path)} disabled={updating} bind:busy={settingsBusy} />
         {:else if settingsTab === 'models' && !packageLab}
-          <div class="settings-content"><Models {profile} onSave={chooseProfile}/></div>
+          <div class="settings-content"><Models {library}/></div>
         {:else if packageLab && settingsTab === 'plugins'}
           <ExtensionSettings modules={extensions.modules} catalog={extensions.catalog}
             catalogStatus={extensions.status} checking={extensions.checking} disabled={updating || settingsBusy}
@@ -312,7 +311,7 @@
             onDisconnect={id => extensions.enable(id, false)} onDelete={extensions.remove}
             onApply={extensions.install} onRefresh={extensions.refresh} />
         {:else}
-          <GeneralSettings extensions={!packageLab && desktopPackages ? extensions : undefined} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
+          <GeneralSettings {zoom} extensions={!packageLab && desktopPackages ? extensions : undefined} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
         {/if}
       </div>
     {/if}

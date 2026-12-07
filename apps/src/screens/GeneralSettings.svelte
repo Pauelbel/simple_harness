@@ -1,13 +1,15 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte'
+  import { zoomLevels, type InterfaceZoom } from '../lib/interface-zoom.svelte'
   import { interfaceFonts } from '../lib/interface-fonts'
 
   import type { createExtensions } from '../extensions/manager.svelte'
   import ExtensionSwitches from './ExtensionSwitches.svelte'
-  let { dark, font, disabled, onToggleTheme, onFont, extensions }: {
+  let { dark, font, zoom, disabled, onToggleTheme, onFont, extensions }: {
     extensions?: ReturnType<typeof createExtensions>
     dark: boolean
     font: string
+    zoom: InterfaceZoom
     disabled: boolean
     onToggleTheme: () => void
     onFont: (font: string) => void
@@ -22,6 +24,12 @@
       <strong>Тёмная тема</strong>
       <span class="switch-track" class:enabled={dark} aria-hidden="true"></span>
     </button>
+    <label class="font-setting">
+      <span><strong>Масштаб интерфейса</strong><small>Ctrl+− уменьшает, Ctrl++ увеличивает, Ctrl+0 сбрасывает</small></span>
+      <select aria-label="Масштаб интерфейса" value={zoom.percent} {disabled} onchange={e => zoom.set(Number(e.currentTarget.value))}>
+        {#each zoomLevels as level}<option value={level}>{level} %</option>{/each}
+      </select>
+    </label>
     <label class="font-setting">
       <strong>Шрифт интерфейса</strong>
       <select value={font} {disabled} onchange={(event) => onFont(event.currentTarget.value)}>
@@ -42,6 +50,7 @@
   .switch-track.enabled::before { margin-left: auto; background: var(--accent); }
   .font-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
   select { min-width: 128px; height: var(--compact-control-height); font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--field-border); border-radius: var(--control-radius); }
+  .font-setting small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
   .font-preview { color: var(--muted); font-size: 13px; margin: 0; overflow-wrap: anywhere; }
   select:focus-visible { outline: 1px solid var(--accent); }
 </style>
