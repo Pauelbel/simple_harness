@@ -6,6 +6,8 @@ extern "C" {}
 
 #[cfg(all(windows, feature = "extensions"))]
 mod agent;
+#[cfg(all(windows, feature = "extensions"))]
+mod bot_files;
 #[cfg(feature = "extensions")]
 mod extensions;
 mod library;
@@ -58,7 +60,10 @@ pub fn run() {
             app.manage(models_host::ModelsHost::default());
             app.manage(settings::initialize(app.handle())?);
             #[cfg(all(windows, feature = "extensions"))]
-            app.manage(agent::Tasks::default());
+            {
+                app.manage(agent::Tasks::default());
+                app.manage(bot_files::Service::default());
+            }
             #[cfg(windows)]
             if let Err(error) = platform::install_tray(app.handle()) {
                 eprintln!("Tray unavailable: {error}");
@@ -90,6 +95,10 @@ pub fn run() {
                     extensions::actions::chat_request,
                     extensions::actions::chat_stream,
                     extensions::actions::chat_cancel,
+                    #[cfg(windows)] bot_files::chat_file_policy,
+                    #[cfg(windows)] bot_files::chat_choose_file_root,
+                    #[cfg(windows)] bot_files::chat_save_file_policy,
+                    #[cfg(windows)] bot_files::chat_decide_file_approval,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,

@@ -5,6 +5,7 @@ import sys
 
 from .agent_loop import run
 from .events import Event
+from .models import ToolCall
 from .permissions import Permissions
 from .sessions import Session
 from .tools import Registry
@@ -23,7 +24,11 @@ def send(frame_type, **fields):
 
 def complete(messages):
     send("model", messages=messages)
-    return receive()["content"]
+    response = receive()
+    if "call" in response:
+        call = response["call"]
+        return ToolCall(call["name"], call["arguments"], call["id"])
+    return response["content"]
 
 
 def publish(event: Event):
@@ -33,8 +38,16 @@ def publish(event: Event):
 def main():
     request = receive()
     session = Session(request["session"], request["messages"])
-    # The desktop grants inference only. Text from a model never becomes a tool call.
-    answer = run(session, complete, Registry(), Permissions(), publish)
+    allowed = frozenset(request.get("tools", []))
+    registry = Registry()
+    def broker(name):
+        def invoke(**arguments):
+            send("tool", name=name, arguments=arguments)
+            return receive()["result"]
+        return invoke
+    for name in allowed:
+        registry.register(name, broker(name))
+    answer = run(session, complete, registry, Permissions(allowed), publish)
     send("result", content=answer)
 
 

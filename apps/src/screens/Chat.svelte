@@ -6,6 +6,7 @@
   import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
   import { imageRequest } from '../lib/model'
   import { modelId, statusLabels, type ModelLibrary } from '../lib/model-library.svelte'
+  import type { BudgetTuning } from '../lib/context-budget'
   import type { BotFields } from '../lib/bot-history'
   import BotEditor from './BotEditor.svelte'
   import type { Skills } from '../lib/skills.svelte'
@@ -84,9 +85,9 @@
     chat.selectBot(id)
     recordSelection(previous)
   }
-  function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number) {
+  function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
     const previous = selected.id
-    chat.storeBot(fields, id, model, contextWindow, providerWindow)
+    chat.storeBot(fields, id, model, contextWindow, providerWindow,tuning)
     query = ''
     if (!id) recordSelection(previous)
   }
@@ -137,12 +138,17 @@
   }
 </script>
 
-{#snippet reasoning(text?: string)}
-  {#if text}
-    <details>
-      <summary>Ход рассуждений</summary>
-      <div class="reasoning">{text}</div>
+{#snippet author(model?:string, skill?:string)}
+  <span class="author"><Icon name="assistant" size={16} />{model || 'Ассистент'}{#if skill} · {skill}{/if}</span>
+{/snippet}
+{#snippet responseHeading(model?:string,skill?:string,thought?:string)}
+  {#if thought}
+    <details class="response-heading">
+      <summary>{@render author(model,skill)}<span>Ход рассуждений</span></summary>
+      <div class="reasoning">{thought}</div>
     </details>
+  {:else}
+    {@render author(model,skill)}
   {/if}
 {/snippet}
 
@@ -211,8 +217,7 @@
             <div class="question"><span class="question-author">Вы</span>{item.content}{@render photos(item.images)}</div>
           {:else}
             <article class="answer">
-              <div class="author"><Icon name="assistant" size={16} />{item.model || 'Ассистент'}{#if item.skill} · {item.skill}{/if}</div>
-              {@render reasoning(item.reasoning)}
+              {@render responseHeading(item.model,item.skill,item.reasoning)}
               <ChatMarkdown content={item.content}/>
             </article>
           {/if}
@@ -232,6 +237,14 @@
       </div>
     {/if}
     <div class="composer-wrap">
+      {#if selected.toolLog?.length}
+        <details class="partial-reply">
+          <summary>Действия с файлами</summary>
+          {#each selected.toolLog as item}
+            <p>{item.operation} · {item.status==='completed' ? 'Готово' : 'Не выполнено'}</p>
+          {/each}
+        </details>
+      {/if}
       {#if error || chat.error}<p class="error-banner" role="alert">{error || chat.error}</p>{/if}
       {#if selected.lastRun && selected.lastRun.status !== 'running'}
         <p class="error-banner" role="status">{selected.lastRun.status === 'interrupted' ? 'Ответ прерван при выходе. Запрос не повторён.'

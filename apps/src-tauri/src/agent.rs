@@ -3,13 +3,13 @@ use crate::models::{request_with_messages, ChatMessage, ModelAction, ModelReply}
 #[path = "agent_cancel.rs"]
 mod cancel;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json,Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap,HashSet},
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc,Mutex},
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -65,7 +65,8 @@ impl Drop for Turn<'_> {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Frame {
     Event { session: String, kind: String },
-    Model { messages: Vec<ChatMessage> },
+    Model { messages: Vec<Value> },
+    Tool { name:String, arguments:Value },
     Result { content: String },
 }
 
@@ -116,14 +117,27 @@ pub fn reply(
     drop(active);
 
     let session = turn.pid.to_string();
+    let options = stream.as_ref().and_then(|stream| stream.bot_id.as_deref().zip(stream.run_id.as_deref())
+        .zip(stream.max_input).map(|((bot,id),input)| (bot.to_owned(),id.to_owned(),input,stream.max_tokens.unwrap_or(4096))));
+    let schema = if let Some((bot,_,_,_)) = &options {
+        if server.endpoint().starts_with("http://") && images.is_empty() {
+            crate::bot_files::schema(&app,bot)?
+        } else {vec![]}
+    } else {vec![]};
+    let names:Vec<_> = schema.iter().filter_map(|tool|tool["function"]["name"].as_str()).collect();
     write_frame(
         &mut input,
-        &json!({"session": session, "messages": messages}),
+        &json!({"session": session, "messages": messages, "tools":names}),
     )?;
-    let mut provider = Some((server, model, images, stream));
+    let server = Arc::new(server);
+    let mut provider = Some((Arc::clone(&server), model.clone(), images, stream));
+    let mut model_steps = 0;
+    let mut tool_steps = 0;
+    let mut changed = HashSet::new();
     let mut requested = false;
     let mut reasoning = None;
     loop {
+        if run.as_ref().is_some_and(|run|run.stopped()){return Err("Запуск остановлен.".into());}
         let mut line = Vec::new();
         (&mut output)
             .take(MAX_FRAME)
@@ -140,7 +154,42 @@ pub fn reply(
                     json!({"session": id, "kind": kind}),
                 );
             }
+            Frame::Model { messages } if !schema.is_empty() && model_steps<9 => {
+                requested = true;
+                model_steps+=1;
+                let (_,_,maximum,reserve)=options.as_ref().ok_or(FAILED)?;
+                let (maximum,reserve)=(*maximum,*reserve);
+                let schemas=schema.clone();
+                let server=Arc::clone(&server);
+                let name=model.clone().ok_or("Сначала выберите модель.")?;
+                let handle=tauri::async_runtime::spawn(async move {
+                    crate::models::tool_requests::request(&server,&name,&messages,&schemas,reserve,maximum).await
+                });
+                let abort=handle.inner().abort_handle();
+                run.as_ref().ok_or(FAILED)?.set_abort(Box::new(move||abort.abort()));
+                let frame=tauri::async_runtime::block_on(handle).map_err(|_|"Запуск остановлен.".to_owned())??;
+                reasoning=frame["reasoning"].as_str().map(str::to_owned);
+                write_frame(&mut input,&frame)?;
+            }
+            Frame::Tool {name,arguments} if !schema.is_empty() && tool_steps<8 => {
+                tool_steps+=1;
+                let (bot,id,_,_)=options.as_ref().ok_or(FAILED)?;
+                let token=format!("{id}:{tool_steps}");
+                let call=json!({"name":name,"arguments":arguments});
+                let mutation=matches!(name.as_str(),"write_file"|"edit_file"|"create_directory");
+                let result=if mutation && !changed.insert(call.to_string()) {
+                    Err("То же изменение уже запрашивалось в этом запуске.".into())
+                } else {
+                    crate::bot_files::execute(&app,bot,&token,call,&||run.as_ref().is_some_and(|run|run.stopped()))
+                };
+                let status=if result.is_ok() {"completed"} else {"rejected"};
+                let _=app.emit_to("main","bot-file-result",json!({"runId":id,"operation":name,"status":status}));
+                let content=result.unwrap_or_else(|e|format!("Действие не выполнено: {e}"));
+                write_frame(&mut input,&json!({"result":content}))?;
+            }
             Frame::Model { messages } if !requested => {
+                let messages:Vec<ChatMessage> = messages.into_iter().map(serde_json::from_value)
+                    .collect::<Result<_,_>>().map_err(|_|FAILED)?;
                 requested = true;
                 let (server, model, images, stream) = provider.take().ok_or(FAILED)?;
                 let answer = if let Some(run) = &run {

@@ -126,3 +126,7 @@
 .context-meter { display:flex; gap:7px; align-items:center; padding:3px 4px 0; color:var(--muted); font-size:11px; }
 .context-meter progress { width:80px; height:6px; accent-color:var(--accent); }
 .context-meter.compressing { color:var(--accent); font-weight:600; }
+.answer .response-heading { margin-block:0; }
+.answer .response-heading summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.answer .response-heading summary > span:last-child::before { content:'▸ '; }
+.answer .response-heading[open] summary > span:last-child::before { content:'▾ '; }

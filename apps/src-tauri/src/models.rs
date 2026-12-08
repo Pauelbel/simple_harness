@@ -10,12 +10,17 @@ use server::Server;
 
 #[path = "model_stream.rs"]
 mod stream;
+#[cfg(windows)]
+#[path = "model_tools.rs"]
+pub(crate) mod tool_requests;
 pub type Progress = tauri::ipc::Channel<serde_json::Value>;
 
 pub(crate) struct ChatStream {
     pub progress: Progress,
     pub run_id: Option<String>,
     pub max_tokens: Option<usize>,
+    pub bot_id: Option<String>,
+    pub max_input: Option<usize>,
     pub temperature: Option<f64>,
 }
 

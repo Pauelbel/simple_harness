@@ -7,6 +7,7 @@
   import Skills from './screens/Skills.svelte'
   import Memory from './screens/Memory.svelte'
   import BotMemory from './screens/BotMemory.svelte'
+  import BotToolEvents from './screens/BotToolEvents.svelte'
   import { createBotMemory } from './lib/bot-memory.svelte'
   import { createDialogues } from './lib/dialogues.svelte'
   import { createMemory } from './lib/memory.svelte'
@@ -274,6 +275,7 @@
       </div>
 {/snippet}
 
+<BotToolEvents title={id=>chat.bots.find(b=>b.id===id)?.title ?? 'Бот'} record={chat.recordTool}/>
 <div class:light={!dark} class:chat-mode={section === 'chat'} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
   {#if section !== 'chat'}<aside class="rail" aria-label="Основное меню" inert={updating}>
     {@render navigation(false)}

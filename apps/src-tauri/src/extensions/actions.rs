@@ -231,6 +231,8 @@ pub async fn chat_stream(
     progress: crate::models::Progress,
     run_id: Option<String>,
     max_tokens: Option<usize>,
+    bot_id: Option<String>,
+    max_input: Option<usize>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
     if max_tokens.is_some_and(|n| !(64..=4096).contains(&n)) {
@@ -252,6 +254,8 @@ pub async fn chat_stream(
             progress,
             run_id,
             max_tokens,
+            bot_id,
+            max_input,
             temperature,
         }),
     )

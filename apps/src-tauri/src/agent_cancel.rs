@@ -56,6 +56,7 @@ impl Cancellations {
 
 pub struct Run<'a> { owner: &'a Cancellations, id: String }
 impl Run<'_> {
+    pub fn stopped(&self)->bool { !matches!(self.owner.0.lock().unwrap_or_else(|e|e.into_inner()).get(&self.id),Some(State::Running(_))) }
     pub fn set_abort(&self, abort: Abort) {
         let mut runs = self.owner.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(State::Running(slot)) = runs.get_mut(&self.id) {

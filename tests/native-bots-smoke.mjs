@@ -1,0 +1,137 @@
+// Isolated native acceptance with a deterministic local provider. Never opens a visible window.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, cp } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const root=fileURLToPath(new URL('../',import.meta.url))
+const apps=join(root,'apps')
+const require=createRequire(join(apps,'package.json'))
+const {chromium}=require('playwright-core')
+const target=process.env.CARGO_TARGET_DIR
+if(!target||process.platform!=='win32') throw Error('Run using check-bots-native.ps1 -Smoke on Windows.')
+const id='ai.mysimple.desktop.bot-verification-'+randomBytes(8).toString('hex')
+const candidate=process.argv.includes('-Candidate')
+const cfg=candidate
+  ? {identifier:'ai.mysimple.desktop.bots-next',app:{windows:[{label:'main',title:'Simple Harness [Bots Next]',width:1220,height:780,minWidth:900,minHeight:600}]}}
+  : {identifier:id,app:{windows:[{label:'main',title:'Hidden bot verification',visible:false,width:900,height:600}]}}
+const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.toml','--locked','--offline','--bin','my-simple-ai','--features','tauri/custom-protocol','--target','x86_64-pc-windows-gnu','-j','2'],
+  {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
+if(build.status!==0) throw build.error??Error('Native build failed')
+if(candidate){
+  const output=join(target,'..','bots-ready')
+  const built=join(target,'x86_64-pc-windows-gnu','debug')
+  await mkdir(output,{recursive:true})
+  await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
+  await cp(join(built,'agent-runtime'),join(output,'agent-runtime'),{recursive:true})
+  console.log('The separate preview was assembled without opening a window: '+output)
+  process.exit(0)
+}
+
+const fixture=await mkdtemp(join(target,'bot-smoke-'))
+const allowed=join(fixture,'allowed'),other=join(fixture,'outside')
+await mkdir(allowed); await mkdir(other)
+const note=join(allowed,'sample.txt'),outside=join(other,'secret.txt'),config=join(allowed,'settings.toml')
+await writeFile(note,'FIXTURE-ALPHA')
+await writeFile(config,'FIXTURE-ALPHA')
+await writeFile(outside,'OUTSIDE-MARKER')
+const requests=[]
+const server=createServer(async (req,res)=>{
+  res.setHeader('content-type','application/json')
+  let raw=''
+  for await(const chunk of req) raw+=chunk
+  const body=JSON.parse(raw||'{}')
+  requests.push(body)
+  const prior=body.messages?.findLast(m=>m.role==='user')?.content
+  const last=body.messages?.at(-1)
+  let message={content:'Terminal answer'}
+  if(last?.role==='tool') message={content:last.content}
+  else if(prior==='Read fixture') message={tool_calls:[{id:'read1',type:'function',function:{name:'read_file',
+    arguments:JSON.stringify({path:note,offset:0,count:50})}}]}
+  else if(prior==='Try outside') message={tool_calls:[{id:'read2',type:'function',function:{name:'read_file',
+    arguments:JSON.stringify({path:outside,offset:0,count:50})}}]}
+  else if(prior?.startsWith('Edit')) message={tool_calls:[{id:'edit1',type:'function',function:{name:'edit_file',
+    arguments:JSON.stringify({path:prior.includes('config')?config:note,old:prior.includes('revoke')?'FIXTURE-BETA':'FIXTURE-ALPHA',replacement:'FIXTURE-BETA'})}}]}
+  return res.end(JSON.stringify({choices:[{message}]}))
+})
+const listen=s=>new Promise(resolve=>s.listen(0,'127.0.0.1',resolve))
+const close=s=>new Promise(resolve=>s.close(resolve))
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+await listen(server)
+const reserve=createServer()
+await listen(reserve)
+const debug=reserve.address().port
+await close(reserve)
+const app=spawn(join(target,'x86_64-pc-windows-gnu/debug/my-simple-ai.exe'),[],{cwd:apps,windowsHide:true,stdio:'ignore',env:{
+  ...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port='+debug,
+}})
+let browser
+try {
+  const end=Date.now()+20000
+  while(!browser && Date.now()<end){
+    if(app.exitCode!==null)throw Error('Native app exited: '+app.exitCode)
+    try{browser=await chromium.connectOverCDP('http://127.0.0.1:'+debug,{timeout:800})}catch{await pause(150)}
+  }
+  assert.ok(browser,'WebView2 did not connect')
+  const context=browser.contexts()[0]
+  const page=context.pages()[0]??await context.waitForEvent('page',{timeout:5000})
+  await page.waitForURL(u=>u.hostname==='tauri.localhost')
+  page.setDefaultTimeout(5000)
+  const bot='00000000-0000-0000-0000-000000000001'
+  await page.evaluate(({bot,port})=>{
+    localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:'+port,model:'fixture'}))
+    localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots:[{id:bot,name:'qa',title:'QA bot',description:'Use tools.',memoryEnabled:false}],
+      chats:[{id:'chat',botId:bot,skill:'auto',images:[],draft:'',messages:[]}],current:'chat'}))
+  },{bot,port:server.address().port})
+  await page.reload()
+  const policy=(writable,ask)=>page.evaluate(({bot,allowed,writable,ask})=>window.__TAURI_INTERNALS__.invoke('chat_save_file_policy',
+    {bot,policy:{ask,roots:[{path:allowed,writable}]}}),{bot,allowed,writable,ask})
+  const button=(name)=>page.getByRole('button',{name,exact:true})
+  const send=async text=>{
+    await page.getByLabel('Сообщение',{exact:true}).fill(text)
+    await button('Отправить').click()
+  }
+  await policy(false,true)
+  await send('Read fixture')
+  await page.locator('.answer').getByText(/FIXTURE-ALPHA/).waitFor()
+  await send('Try outside')
+  await page.locator('.answer').getByText(/не разрешены/).waitFor()
+  assert.equal(await page.getByText('OUTSIDE-MARKER').count(),0)
+  await policy(true,true)
+  await send('Edit denied')
+  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await button('Отказать').click()
+  await page.locator('.answer').getByText(/не подтверждено/).waitFor()
+  assert.equal(await readFile(note,'utf8'),'FIXTURE-ALPHA')
+  await send('Edit allowed')
+  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await button('Разрешить один раз').click()
+  await page.locator('.answer').getByText(/Точная правка сохранена/).waitFor()
+  assert.equal(await readFile(note,'utf8'),'FIXTURE-BETA')
+  assert.ok(requests.some(r=>r.messages?.some(m=>m.role==='tool'&&m.tool_call_id==='read1')))
+  assert.ok(requests[0].tools.every(t=>!['edit_file','write_file'].includes(t.function.name)))
+  await policy(true,false)
+  await send('Edit config')
+  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await button('Отказать').click()
+  await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
+  assert.equal(await readFile(config,'utf8'),'FIXTURE-ALPHA')
+  await policy(true,true)
+  await send('Edit revoke')
+  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await policy(false,true)
+  await button('Разрешить один раз').click()
+  await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
+  assert.equal(await readFile(note,'utf8'),'FIXTURE-BETA')
+  assert.match(await page.locator('.answer').last().innerText(),/не разрешены/)
+  console.log('Native: scoped read, outside denial, edit decision, protected config and revocation passed.')
+} finally {
+  if(app.exitCode===null && app.signalCode===null)app.kill()
+  if(browser) await browser.close().catch(()=>{})
+  server.closeAllConnections()
+  await close(server)
+}

@@ -8,6 +8,8 @@ test('known provider window caps requested window; mandatory data is never trimm
   assert.equal(budget.window, 3072)
   assert.equal(budget.reserve, 384)
   assert.equal(budget.maximum, 2592)
+  assert.equal(budgetFor(4096,2048,{trigger:2048,target:1024}).trigger,1024)
+  assert.throws(()=>budgetFor(4096,undefined,{target:4000}),/диапазона/)
   await assert.rejects(prepareContext({history:[], prompt:'a'.repeat(4000), instructions:'system', budget, summarize:async()=>''}), /не помеща/)
 })
 test('compaction is cumulative, keeps turns intact, fits the actual input, and keeps originals', async () => {

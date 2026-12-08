@@ -2,6 +2,7 @@
 import type { Message } from './model'
 
 export type Summary = { covered:number; text:string }
+export type BudgetTuning = { trigger?:number; target?:number; reserve?:number; summaryLimit?:number; memoryLimit?:number }
 type Budget = ReturnType<typeof budgetFor>
 type Context = {
   history:readonly Message[]; instructions:string; prompt:string; summary?:Summary; memory?:string
@@ -13,15 +14,28 @@ export const estimate = (text:string) => encoder.encode(text).length
 export const inputUnits = (messages:readonly Message[], images = 0) =>
   32 + messages.reduce((sum, row) => sum + estimate(row.content) + 12, 0) + images * 2048
 
-export function budgetFor(requested = 32768, provider?:number) {
+export function budgetFor(requested = 32768, provider?:number, tuning?:BudgetTuning) {
   const valid = (value:number) => Number.isSafeInteger(value) && value >= 1024 && value <= 131072
   if (!valid(requested) || (provider !== undefined && !valid(provider))) throw Error('Укажите окно от 1 024 до 131 072 токенов.')
   const window = Math.min(requested, provider ?? requested)
-  const reserve = Math.min(4096, Math.floor(window / 8))
-  const maximum = window - reserve - Math.floor(window / 32)
-  return {window, reserve, maximum, trigger:Math.min(Math.floor(window * .75),maximum),
-    target:Math.floor(window / 2), summaryLimit:Math.min(2048, Math.floor(window / 16)),
-    memoryLimit:Math.min(2048, Math.floor(window / 16))}
+  const value = (v:number|undefined,fallback:number,min:number,max:number)=>{
+    if (v===undefined) return fallback
+    if (!Number.isSafeInteger(v)||v<min||v>max) throw Error('Лимит вне допустимого диапазона.')
+    return v
+  }
+  const scale=(n:number)=>Math.floor(n*window/requested)
+  const reserveBase=value(tuning?.reserve,Math.min(4096,Math.floor(requested/8)),64,4096)
+  const maximumBase=requested-reserveBase-Math.floor(requested/32)
+  if (maximumBase<256) throw Error('Оставьте место для входа модели.')
+  const triggerBase=value(tuning?.trigger,Math.min(Math.floor(requested*.75),maximumBase),128,maximumBase)
+  const targetBase=value(tuning?.target,Math.min(Math.floor(requested/2),triggerBase),64,triggerBase)
+  const reserve=Math.max(64,scale(reserveBase))
+  const maximum=window-reserve-Math.floor(window/32)
+  const trigger=Math.min(Math.max(128,scale(triggerBase)),maximum)
+  const target=Math.min(Math.max(64,scale(targetBase)),trigger)
+  return {window,reserve,maximum,trigger,target,
+    summaryLimit:Math.max(64,scale(value(tuning?.summaryLimit,Math.min(2048,Math.floor(requested/16)),64,2048))),
+    memoryLimit:Math.max(64,scale(value(tuning?.memoryLimit,Math.min(2048,Math.floor(requested/16)),64,2048)))}
 }
 function textRows(rows:readonly Message[]) {
   return rows.map(({role,content}) => ({role,content}))

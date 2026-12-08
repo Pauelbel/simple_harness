@@ -1,12 +1,16 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import { isTauri } from '@tauri-apps/api/core'
+  import BotFileSettings from './BotFileSettings.svelte'
+  import type { BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number)=>void; library:ModelLibrary} = $props()
+  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>void; library:ModelLibrary} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
   let contextWindow = $state<number|undefined>(32768)
   let providerWindow = $state<number|undefined>()
+  let tuning = $state<BudgetTuning>({})
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot) {
     editing = bot?.id
@@ -16,13 +20,14 @@
     model = bot?.modelId ?? ''
     contextWindow = bot?.contextWindow ?? 32768
     providerWindow = bot?.providerWindow
+    tuning = {...bot?.tuning}
     error = ''
     await tick()
     dialog.showModal()
   }
   function submit(e:SubmitEvent) {
     e.preventDefault()
-    try { save({ name, title, description }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined); dialog.close() }
+    try { save({ name, title, description }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined, editing ? $state.snapshot(tuning) : undefined); dialog.close() }
     catch (e) { error = e instanceof Error ? e.message : String(e) }
   }
 </script>
@@ -41,7 +46,17 @@
       </select></label>
       <label>Рабочее окно, токенов<input type="number" class="control-field" min="1024" max="131072" step="1" bind:value={contextWindow} required /></label>
       <label>Фактическое окно модели, если известно<input type="number" class="control-field" min="1024" max="131072" step="1" bind:value={providerWindow} placeholder="Например, 65536" /></label>
+      <details>
+        <summary>Порог и лимиты сжатия</summary>
+        <p class="hint">Пустое поле оставляет значение пресета. Единица измерения — токены.</p>
+        <label>Начать сжатие при<input type="number" class="control-field" min="128" bind:value={tuning.trigger} /></label>
+        <label>Цель после сжатия<input type="number" class="control-field" min="64" bind:value={tuning.target} /></label>
+        <label>Резерв ответа<input type="number" class="control-field" min="64" max="4096" bind:value={tuning.reserve} /></label>
+        <label>Лимит резюме<input type="number" class="control-field" min="64" max="2048" bind:value={tuning.summaryLimit} /></label>
+        <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="2048" bind:value={tuning.memoryLimit} /></label>
+      </details>
     {/if}
+    {#if editing && isTauri()}{#key editing}<BotFileSettings botId={editing}/>{/key}{/if}
     {#if error}<p role="alert">{error}</p>{/if}
     <footer><button type="button" class="button" onclick={() => dialog.close()}>Отмена</button>
       <button type="submit" class="button">{editing ? 'Сохранить бота' : 'Создать бота'}</button></footer>
@@ -49,7 +64,7 @@
 </dialog>
 
 <style>
-  .bot-editor { width:min(340px,75vw); display:grid; gap:9px; }
+  .bot-editor { width:min(360px,75vw); max-height:72vh; overflow:auto; display:grid; gap:9px; }
   .bot-editor h2 { margin:0 0 4px; }
   .bot-editor label { display:grid; gap:4px; font-size:13px; }
   .bot-editor textarea { resize:vertical; }

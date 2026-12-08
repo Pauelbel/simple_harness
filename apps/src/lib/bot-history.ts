@@ -1,8 +1,9 @@
 // Holds bot ownership and upgrades legacy history without overwriting the old storage key.
+import { budgetFor, type BudgetTuning } from './context-budget.ts'
 export const botHistoryKey = 'simple-harness.dialogues.v2'
 export const legacyHistoryKey = 'simple-harness.dialogues.v1'
 export type BotFields = { name: string; title: string; description: string }
-export type Bot = BotFields & { id: string; modelId?: string; contextWindow?:number; providerWindow?:number; memoryEnabled: boolean }
+export type Bot = BotFields & { id: string; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
 
 export function botFields(input: BotFields): BotFields {
   const name = input.name.trim(), title = input.title.trim(), description = input.description.trim()
@@ -30,6 +31,7 @@ export function readBotHistory(storage: Pick<Storage,'getItem'>): {bots:Bot[]; c
         (b.modelId !== undefined && typeof b.modelId !== 'string') || typeof b.memoryEnabled !== 'boolean' || [b.contextWindow,b.providerWindow].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 1024 || n > 131072))) ||
         new Set(bots.map(b => b.id)).size !== bots.length ||
         saved.chats.some((c:StoredChat) => !bots.some(b => b.id === c.botId))) throw Error('Повреждённые данные ботов')
+    for (const bot of bots) budgetFor(bot.contextWindow,bot.providerWindow,bot.tuning)
     return {bots, chats:saved.chats, current:typeof saved.current === 'string' ? saved.current : ''}
   }
   const legacy = storage.getItem(legacyHistoryKey)

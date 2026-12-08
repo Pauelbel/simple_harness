@@ -1,0 +1,10 @@
+@echo off
+setlocal
+set "APP=%~dp0apps\src-tauri\target\bots-ready\Simple Harness.exe"
+if not exist "%APP%" (
+  echo The separate Windows preview has not been built in this copy.
+  echo Run dev-tauri.bat to build and open it for development.
+  pause
+  exit /b 1
+)
+start "" "%APP%"

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 class ToolCall:
     name: str
     arguments: dict
+    call_id: str | None = None
 
 
 Model = Callable[[list[dict[str, str]]], str | ToolCall]
