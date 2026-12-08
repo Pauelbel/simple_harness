@@ -68,7 +68,7 @@ export async function testReply(server, model) {
   }
   return parseAnswer(choice?.message, true).content.slice(0, 500)
 }
-export async function chatReply(server, model, input, detailed = false, temperature) {
+export async function chatReply(server, model, input, detailed = false, temperature, maxTokens) {
   if (typeof model !== 'string' || !model.trim() || model.length > 160) throw new Error('Выбери модель в настройках.')
   if (!Array.isArray(input) || input.length === 0 || input.length > 36 ||
     !input.every(item => item && ['user', 'assistant', 'system'].includes(item.role) &&
@@ -76,8 +76,9 @@ export async function chatReply(server, model, input, detailed = false, temperat
     input.reduce((count, item) => count + item.content.length, 0) > 96_000 ||
     input.at(-1).role !== 'user') throw new Error('Нет сообщения пользователя или история слишком длинная.')
   if (temperature !== undefined && ![0.2, 0.7, 1].includes(temperature)) throw new Error('Выберите уровень температуры.')
+  if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 64 || maxTokens > 4096)) throw new Error('Некорректный лимит генерации.')
   const messages = input.map(({ role, content }) => ({ role, content }))
-  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: detailed ? 4096 : 1024, messages, temperature })
+  const result = await request(server, '/chat/completions', { model, stream: false, max_tokens: maxTokens ?? (detailed ? 4096 : 1024), messages, temperature })
   return parseAnswer(result?.choices?.[0]?.message, detailed)
 }
 

@@ -6,6 +6,9 @@
   import Models from './screens/Models.svelte'
   import Skills from './screens/Skills.svelte'
   import Memory from './screens/Memory.svelte'
+  import BotMemory from './screens/BotMemory.svelte'
+  import { createBotMemory } from './lib/bot-memory.svelte'
+  import { createDialogues } from './lib/dialogues.svelte'
   import { createMemory } from './lib/memory.svelte'
   import { createZoom } from './lib/interface-zoom.svelte'
   import { createSkills } from './lib/skills.svelte'
@@ -30,6 +33,13 @@
   const skills = createSkills()
   const systemPrompt = packageLab ? undefined : new SystemPrompt()
   const library = createModelLibrary()
+  const botMemory = createBotMemory()
+  const chat = createDialogues(skills,library,botMemory)
+  function openMemorySource(id:string) {
+    if (!chat.chats.some(c=>c.id===id && c.botId===chat.bot?.id)) return
+    chat.select(id)
+    changeSection('chat')
+  }
   let settingsBusy = $state(false)
 
   let notebook: Notebook | undefined = $state()
@@ -281,14 +291,17 @@
     </header>{/if}
 
     {#if systemPrompt}
-      <Chat active={section === 'chat'} {library} {skills} systemPrompt={systemPrompt.saved}
+      <Chat active={section === 'chat'} {library} {skills} {chat} systemPrompt={systemPrompt.saved}
         onSkills={() => changeSection('skills', true)}
         onSettings={() => changeSection('settings')} navigation={navigation} tools={topTools} {windowError} />
     {/if}
     {#if section === 'skills'}
       <Skills {skills} {createSkill}/>
     {:else if section === 'memory'}
-      <Memory {memory}/>
+      <div class="settings-content">
+        <BotMemory bot={chat.bot} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>
+        <Memory {memory}/>
+      </div>
     {:else if section === 'settings' || section.startsWith('plugin:')}
       <div class="settings-panel">
         {#if section === 'settings'}

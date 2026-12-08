@@ -47,10 +47,10 @@ function preview(onUpdate: (answer: Answer) => void) {
   return channel
 }
 
-type ReplyOptions = { images?: string[]; temperature?: number; onUpdate?: (answer: Answer) => void; runId?: string; signal?: AbortSignal }
+type ReplyOptions = { images?: string[]; temperature?: number; onUpdate?: (answer: Answer) => void; runId?: string; signal?: AbortSignal; maxTokens?: number }
 
 export async function reply(profile: Profile, messages: Message[], options: ReplyOptions = {}) {
-  const { images = [], temperature, onUpdate, runId, signal } = options
+  const { images = [], temperature, onUpdate, runId, signal, maxTokens } = options
   const stop = () => { if (runId) void invoke('chat_cancel', { runId }).catch(() => undefined) }
   signal?.throwIfAborted()
   let result: Answer
@@ -58,11 +58,11 @@ export async function reply(profile: Profile, messages: Message[], options: Repl
     signal?.addEventListener('abort', stop, {once:true})
     try {
       result = await invoke<Answer>(onUpdate ? 'chat_stream' : 'chat_request', {
-        ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate), temperature, runId } : { action: 'reply' }),
+        ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate), temperature, runId, maxTokens } : { action: 'reply' }),
       })
     } finally { signal?.removeEventListener('abort', stop) }
   } else {
-    result = await modelDevRequest<Answer>('reply', profile.server, profile.model, messages, signal, true, temperature)
+    result = await modelDevRequest<Answer>('reply', profile.server, profile.model, messages, signal, true, temperature, maxTokens)
   }
   signal?.throwIfAborted()
   if (!result?.content?.trim() || result.content.length > 24000) throw Error('Ответ пуст или слишком длинный.')

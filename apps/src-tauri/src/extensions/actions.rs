@@ -230,8 +230,12 @@ pub async fn chat_stream(
     images: Vec<String>,
     progress: crate::models::Progress,
     run_id: Option<String>,
+    max_tokens: Option<usize>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
+    if max_tokens.is_some_and(|n| !(64..=4096).contains(&n)) {
+        return Err("Некорректный лимит генерации.".into());
+    }
     if temperature.is_some_and(|value| ![0.2, 0.7, 1.0].contains(&value)) {
         return Err("Выберите уровень температуры.".into());
     }
@@ -247,6 +251,7 @@ pub async fn chat_stream(
         Some(ChatStream {
             progress,
             run_id,
+            max_tokens,
             temperature,
         }),
     )

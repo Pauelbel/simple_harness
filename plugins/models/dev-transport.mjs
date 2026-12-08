@@ -41,7 +41,7 @@ async function sendResponse(request, response) {
     if (typeof input?.server !== 'string' || input.server.length > 256) throw Error('Укажи адрес локального сервера.')
     if (input.action === 'list') return json(200, { data: await listModels(input.server) })
     if (input.action === 'probe') return json(200, { data: await testReply(input.server, input.model) })
-    if (input.action === 'reply') return json(200, { data: await chatReply(input.server, input.model, input.messages, input.detailed === true, input.temperature) })
+    if (input.action === 'reply') return json(200, { data: await chatReply(input.server, input.model, input.messages, input.detailed === true, input.temperature, input.maxTokens) })
     return json(400, { error: 'Неизвестная проверка.' })
   } catch (reason) {
     const message = reason instanceof SyntaxError ? 'Неверный формат запроса.' :

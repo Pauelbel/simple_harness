@@ -2,7 +2,7 @@
 export const botHistoryKey = 'simple-harness.dialogues.v2'
 export const legacyHistoryKey = 'simple-harness.dialogues.v1'
 export type BotFields = { name: string; title: string; description: string }
-export type Bot = BotFields & { id: string; modelId?: string; memoryEnabled: boolean }
+export type Bot = BotFields & { id: string; modelId?: string; contextWindow?:number; providerWindow?:number; memoryEnabled: boolean }
 
 export function botFields(input: BotFields): BotFields {
   const name = input.name.trim(), title = input.title.trim(), description = input.description.trim()
@@ -27,7 +27,7 @@ export function readBotHistory(storage: Pick<Storage,'getItem'>): {bots:Bot[]; c
     checkChats(saved.chats)
     if (!Array.isArray(bots) || bots.some(b => !b || typeof b.id !== 'string' || !b.id ||
         typeof b.name !== 'string' || typeof b.title !== 'string' || typeof b.description !== 'string' ||
-        (b.modelId !== undefined && typeof b.modelId !== 'string') || typeof b.memoryEnabled !== 'boolean') ||
+        (b.modelId !== undefined && typeof b.modelId !== 'string') || typeof b.memoryEnabled !== 'boolean' || [b.contextWindow,b.providerWindow].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 1024 || n > 131072))) ||
         new Set(bots.map(b => b.id)).size !== bots.length ||
         saved.chats.some((c:StoredChat) => !bots.some(b => b.id === c.botId))) throw Error('Повреждённые данные ботов')
     return {bots, chats:saved.chats, current:typeof saved.current === 'string' ? saved.current : ''}

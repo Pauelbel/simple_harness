@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack, type Snippet } from 'svelte'
+  import { tick, type Snippet } from 'svelte'
   import { isTauri } from '@tauri-apps/api/core'
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
@@ -16,12 +16,12 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, library, skills, systemPrompt, onSkills, onSettings, navigation, tools, windowError }: {
-    active: boolean; library: ModelLibrary; skills: Skills; systemPrompt: string
+  let { active, library, skills, chat, systemPrompt, onSkills, onSettings, navigation, tools, windowError }: {
+    active: boolean; library: ModelLibrary; skills: Skills; chat:ReturnType<typeof createDialogues>; systemPrompt: string
     onSkills: () => void; onSettings: () => void
     navigation: Snippet<[boolean]>; tools: Snippet; windowError: string
   } = $props()
-  const chat = untrack(() => createDialogues(skills, library))
+
   const bot = $derived(chat.bot)
   const profile = $derived(bot?.modelId
     ? library.saved.find(item => modelId(item) === bot.modelId) ?? {...library.selected, model:''}
@@ -35,6 +35,7 @@
   const temperatureHelp = $derived(temperature.value === undefined
     ? 'Температура не задана. Модель использует свои настройки.'
     : 'Температура ' + temperature.value.toLocaleString('ru-RU') + '. Чем выше уровень, тем разнообразнее ответы.')
+  const meter = $derived(chat.contextMeter(systemPrompt))
   const waiting = $derived(chat.pending?.id === selected.id)
   const empty = $derived(!selected.messages.length && !waiting)
   let tabIds = $state<string[]>([])
@@ -83,9 +84,9 @@
     chat.selectBot(id)
     recordSelection(previous)
   }
-  function storeBot(fields: BotFields, id?: string, model?: string) {
+  function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number) {
     const previous = selected.id
-    chat.storeBot(fields, id, model)
+    chat.storeBot(fields, id, model, contextWindow, providerWindow)
     query = ''
     if (!id) recordSelection(previous)
   }
@@ -298,6 +299,13 @@
           {/if}
         </div>
       </form>{/if}
+      {#if meter}
+        <div class="context-meter" class:compressing={meter.compressing} aria-live="polite"
+          title={'Оценка входа. Резерв ответа: ' + meter.budget.reserve + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
+          <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}: ≈{meter.units.toLocaleString('ru-RU')} / {meter.budget.window.toLocaleString('ru-RU')}</span>
+          <progress aria-label="Использование окна контекста" max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
+        </div>
+      {/if}
     </div>
   </div>
 </section>

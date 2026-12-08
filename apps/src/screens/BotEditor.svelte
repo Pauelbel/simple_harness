@@ -2,9 +2,11 @@
   import { tick } from 'svelte'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library}: {save:(fields:BotFields, id?:string, model?:string)=>void; library:ModelLibrary} = $props()
+  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number)=>void; library:ModelLibrary} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
+  let contextWindow = $state<number|undefined>(32768)
+  let providerWindow = $state<number|undefined>()
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot) {
     editing = bot?.id
@@ -12,13 +14,15 @@
     title = bot?.title ?? ''
     description = bot?.description ?? ''
     model = bot?.modelId ?? ''
+    contextWindow = bot?.contextWindow ?? 32768
+    providerWindow = bot?.providerWindow
     error = ''
     await tick()
     dialog.showModal()
   }
   function submit(e:SubmitEvent) {
     e.preventDefault()
-    try { save({ name, title, description }, editing, model || undefined); dialog.close() }
+    try { save({ name, title, description }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined); dialog.close() }
     catch (e) { error = e instanceof Error ? e.message : String(e) }
   }
 </script>
@@ -35,6 +39,8 @@
         {#if model && !library.saved.some(p => modelId(p) === model)}<option value={model}>Сохранённая модель недоступна</option>{/if}
         {#each library.saved as p (modelId(p))}<option value={modelId(p)}>{p.model} · {p.server}</option>{/each}
       </select></label>
+      <label>Рабочее окно, токенов<input type="number" class="control-field" min="1024" max="131072" step="1" bind:value={contextWindow} required /></label>
+      <label>Фактическое окно модели, если известно<input type="number" class="control-field" min="1024" max="131072" step="1" bind:value={providerWindow} placeholder="Например, 65536" /></label>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     <footer><button type="button" class="button" onclick={() => dialog.close()}>Отмена</button>

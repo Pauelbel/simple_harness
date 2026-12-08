@@ -5,8 +5,10 @@ import { reply, type Answer, type Message, type Profile } from './model'
 import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
 import { botFields, botHistoryKey, readBotHistory, type Bot, type BotFields } from './bot-history'
+import { budgetFor, displayedUnits, prepareContext, type Summary } from './context-budget'
+import type { BotMemory } from './bot-memory.svelte'
 
-type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string }
+type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
 export type Dialogue = {
   id: string
   botId: string
@@ -15,6 +17,7 @@ export type Dialogue = {
   images: ChatImage[]
   skill: string
   temperature?: number
+  summary?: Summary
   lastRun?: { status:'running'|'failed'|'stopped'|'interrupted'; detail?:string; partial?:string }
 }
 
@@ -28,36 +31,29 @@ const blank = (botId: string): Dialogue => ({ id: crypto.randomUUID(), botId, me
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || 'Новый диалог').replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function context(chat: Dialogue, prompt: string, systemPrompt: string, purpose: string, instruction: string) {
+function instructions(systemPrompt: string, purpose: string, instruction?: string) {
   const prefix = [systemPrompt, 'Назначение бота:\n' + purpose]
   if (instruction) prefix.push('Пользователь выбрал инструкцию для этой задачи.\n' + instruction)
-  const result: Message[] = []
-  let remaining = 48000
-  for (const {role, content} of chat.messages.slice(-30).reverse()) {
-    remaining -= content.length
-    if (remaining < 0) break
-    result.unshift({role, content})
-  }
-  result.unshift({role: 'system', content: prefix.join('\n\n')})
-  result.push({role: 'user', content: prompt || 'Опиши изображение.'})
-  return result
+  return prefix.join('\n\n')
 }
 
-export function createDialogues(skills: Skills, library: ModelLibrary) {
+export function createDialogues(skills: Skills, library: ModelLibrary, memory:BotMemory) {
   const placeholder = blank('')
   let bots = $state<Bot[]>([])
   let chats = $state<Dialogue[]>([])
   let current = $state('')
   let error = $state('')
   let readOnly = false
-  type Turn = { id:string; user:Entry; preview?:Answer; stopping?:boolean; controller:AbortController }
+  type Turn = { id:string; user:Entry; preview?:Answer; stopping?:boolean; compressing?:boolean; compacted?:boolean; units?:number; controller:AbortController }
   const running = new SvelteMap<string, Turn>()
+  const inputs = new SvelteMap<string, {units:number;compacted:boolean}>()
   restore()
   function restore() {
     try {
       const saved = readBotHistory(localStorage)
       for (const chat of saved.chats as Dialogue[]) {
         delete (chat as Dialogue & {memory?: unknown}).memory
+        if (chat.summary && (typeof chat.summary.text !== 'string' || !Number.isSafeInteger(chat.summary.covered) || !chat.summary.covered || chat.summary.covered > chat.messages.length || chat.summary.covered < 0)) delete chat.summary
         if (chat.lastRun?.status === 'running') chat.lastRun = {status:'interrupted'}
         if (!temperatures.some(level => level.value === chat.temperature)) delete chat.temperature
       }
@@ -99,13 +95,14 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
     chats.unshift(chat)
     select(chat.id)
   }
-  function storeBot(fields: BotFields, id?: string, modelId?: string) {
+  function storeBot(fields: BotFields, id?: string, modelId?: string, contextWindow?:number, providerWindow?:number) {
     if (readOnly) throw Error('Хранилище открыто только для чтения.')
     const next = botFields(fields)
+    budgetFor(contextWindow,providerWindow)
     const old = {bots:[...bots], chats:[...chats], current}
     if (id) {
       if (!bots.some(item => item.id === id)) throw Error('Бот не найден.')
-      bots = bots.map(item => item.id === id ? {...item, ...next, modelId} : item)
+      bots = bots.map(item => item.id === id ? {...item, ...next, modelId, contextWindow, providerWindow} : item)
     } else {
       const created = {id:crypto.randomUUID(), ...next, memoryEnabled:false}
       const first = blank(created.id)
@@ -120,6 +117,13 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
       throw Error(error)
     }
   }
+  function setMemory(id:string, enabled:boolean) {
+    if (readOnly || !bots.some(b=>b.id===id)) throw Error('Бот недоступен.')
+    const before=bots
+    bots=bots.map(b=>b.id===id?{...b,memoryEnabled:enabled}:b)
+    if (!save()) { bots=before; throw Error(error) }
+    memory.invalidate(id)
+  }
   function create() {
     if (!bot) return
     const owned = chats.filter(chat => chat.botId === bot.id)
@@ -132,6 +136,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
   }
   function remove(id: string) {
     if (running.has(id) || readOnly) return
+    inputs.delete(id)
     const removed = chats.find(chat => chat.id === id)
     if (!removed) return
     chats = chats.filter(chat => chat.id !== id)
@@ -154,17 +159,40 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
     const prompt = chat.draft.trim()
     if (running.has(chat.id) || readOnly || !owner || !profile.model || (!prompt && !chat.images.length)) return
     const images = chat.images.slice()
-    const user: Entry = { role: 'user', content: prompt, images }
+    const user: Entry = { role: 'user', content: prompt, images, turnId:crypto.randomUUID() }
     const skill = skills.resolve(chat.skill, prompt)
     const controller = new AbortController()
     const runId = crypto.randomUUID()
     chat.lastRun = {status:'running'}
     if (!save()) { delete chat.lastRun; return }
     running.set(chat.id, {id:chat.id,user,controller})
+    let completed = false
+    const history = chat.messages.slice()
     try {
-      const result = await library.track(profile, () => reply(profile, context(chat, prompt, systemPrompt,
-        owner.description, skill?.body ?? ''), {
-        runId, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
+      const budget = budgetFor(owner.contextWindow,owner.providerWindow)
+      const before = chat.summary
+      const prepared = await prepareContext({history:chat.messages, summary:before,
+        instructions:instructions(systemPrompt,owner.description,skill?.body), prompt, budget, images:images.length,
+        memory:memory.snapshot(owner,prompt,budget.memoryLimit),
+        summarize:async(messages,maxTokens) => {
+          const turn = running.get(chat.id)!
+          running.set(chat.id,{...turn,compressing:true})
+          controller.signal.throwIfAborted()
+          const answer = await reply(profile,messages,{maxTokens, signal:controller.signal,
+            runId:crypto.randomUUID(), onUpdate:()=>{}})
+          return answer.content
+        },
+      })
+      controller.signal.throwIfAborted()
+      const compacted = prepared.summary !== before && !!prepared.summary
+      if (compacted) {
+        chat.summary = prepared.summary
+        if (!save()) { chat.summary = before; throw Error('Не удалось сохранить выжимку. История не изменена.') }
+      }
+      inputs.set(chat.id,{units:prepared.units,compacted})
+      running.set(chat.id,{...running.get(chat.id)!,compressing:false,compacted,units:prepared.units})
+      const result = await library.track(profile, () => reply(profile, prepared.messages, {
+        runId, maxTokens:budget.reserve, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
         onUpdate(part) {
           const turn = running.get(chat.id)
           if (turn && !controller.signal.aborted) running.set(chat.id, {...turn, preview:part})
@@ -176,6 +204,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
       chat.draft = ''
       chat.images = []
       delete chat.lastRun
+      completed = true
     } catch (reason) {
       chat.lastRun = {
         status:controller.signal.aborted ? 'stopped' : 'failed',
@@ -184,7 +213,8 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
       }
     } finally {
       running.delete(chat.id)
-      save()
+      if (save() && completed) memory.observe(owner,{chat:chat.id,turn:user.turnId!},profile,prompt,history,
+        budgetFor(owner.contextWindow,owner.providerWindow).window,()=>!!bots.find(b=>b.id===owner.id)?.memoryEnabled)
     }
   }
 
@@ -194,9 +224,21 @@ export function createDialogues(skills: Skills, library: ModelLibrary) {
     get bots() { return bots },
     get chats() { return chats },
     get pending() { return running.get(active.id) },
+    contextMeter(systemPrompt:string) {
+      if (!bot) return
+      const budget = budgetFor(bot.contextWindow,bot.providerWindow)
+      const turn = running.get(active.id)
+      const last = inputs.get(active.id)
+      const skill = skills.resolve(active.skill,active.draft.trim())
+      const estimate = displayedUnits({history:active.messages, summary:active.summary,
+        instructions:instructions(systemPrompt,bot.description,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length})
+      return {budget, known:bot.providerWindow !== undefined,
+        units:turn?.units ?? (!active.draft && last ? last.units : estimate),
+        compressing:turn?.compressing, compacted:!active.draft && last?.compacted}
+    },
     isRunning: (id:string) => running.has(id),
     get error() { return error },
     get readOnly() { return readOnly },
-    save, select, selectBot, storeBot, create, remove, send, stop,
+    save, select, selectBot, storeBot, setMemory, create, remove, send, stop,
   }
 }

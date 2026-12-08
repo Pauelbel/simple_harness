@@ -1,0 +1,75 @@
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import type { Bot } from '../lib/bot-history'
+  import type { BotMemory } from '../lib/bot-memory.svelte'
+  import type { MemoryEntry } from '../lib/bot-memory-store'
+  let {bot, memory, toggle, openSource}:{
+    bot:Bot|undefined; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
+  }=$props()
+  let editing=$state<MemoryEntry>()
+  let text=$state('')
+  let error=$state('')
+  let dialog:HTMLDialogElement
+  const entries=$derived(memory.entries(bot))
+  $effect(()=>{ const owner = bot; if(owner?.memoryEnabled) untrack(()=>memory.load(owner)) })
+  function update(value:boolean) {
+    if (!bot) return
+    try { toggle(bot.id,value); error='' }
+    catch (e) { error=String(e) }
+  }
+  function edit(entry:MemoryEntry) {
+    editing=entry
+    text=entry.text
+    error=''
+    dialog.showModal()
+  }
+  function save(remove=false) {
+    if (!bot || !editing) return
+    try { memory.change(bot,editing.id,remove?undefined:text); dialog.close(); error='' }
+    catch (e) { error=String(e) }
+  }
+</script>
+
+<section class="settings-content" aria-label="Долговременная память бота">
+  {#if bot}
+    <h2>Память: {bot.title}</h2>
+    <label class="memory-toggle"><input type="checkbox" role="switch" checked={bot.memoryEnabled}
+      onchange={e=>update(e.currentTarget.checked)} /> Запоминать между чатами</label>
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if bot.memoryEnabled}
+      <p class="hint">Запоминаются устойчивые факты после ответа. История чатов хранится отдельно.</p>
+      {#if memory.error(bot)}<p role="alert">{memory.error(bot)}</p>{/if}
+      {#each entries as entry (entry.id)}
+        <div class="memory-entry">
+          <button type="button" class="collection-row" onclick={()=>edit(entry)}>{entry.text}</button>
+          <small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>
+          {#if entry.source}
+            {@const source=entry.source}
+            <button type="button" class="button" onclick={()=>openSource(source.chat)}>Открыть источник</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="hint">Записей пока нет.</p>
+      {/each}
+    {:else}
+      <p class="hint">Память выключена. Записи не добавляются в запрос и не обновляются.</p>
+    {/if}
+  {:else}
+    <p class="hint">Сначала создайте бота в чате.</p>
+  {/if}
+</section>
+<dialog bind:this={dialog} aria-label="Изменить факт бота">
+  <form onsubmit={e=>{e.preventDefault();save()}}>
+    <label>Факт<textarea class="control-field" rows="4" bind:value={text} maxlength="600" required></textarea></label>
+    {#if error}<p role="alert">{error}</p>{/if}
+    <footer><button type="button" class="button danger" onclick={()=>save(true)}>Удалить факт</button>
+      <button type="button" class="button" onclick={()=>dialog.close()}>Отмена</button>
+      <button type="submit" class="button">Сохранить факт</button></footer>
+  </form>
+</dialog>
+<style>
+  .memory-entry { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-block:7px; }
+  .memory-entry .collection-row { flex:1; min-width:140px; overflow-wrap:anywhere; }
+  .memory-toggle { display:flex; gap:6px; align-items:center; }
+  dialog textarea { display:block; min-width:min(310px,75vw); }
+</style>
