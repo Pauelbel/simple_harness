@@ -21,7 +21,7 @@
 
 <div class="settings-content">
   <div class="collection">
-    <p class="hint">Важные факты из разговора сохраняются автоматически. Общая память учитывается со следующего сообщения.</p>
+    <p class="hint">Здесь хранятся записи прежней общей памяти. Они не передаются ботам.</p>
     {#if memory.analyzing}<p class="hint" role="status">Проверяю, есть ли в разговоре новые факты…</p>{/if}
     {#if memory.error}
       <p role="alert">{memory.error}</p>

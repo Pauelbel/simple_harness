@@ -14,6 +14,7 @@ pub type Progress = tauri::ipc::Channel<serde_json::Value>;
 
 pub(crate) struct ChatStream {
     pub progress: Progress,
+    pub run_id: Option<String>,
     pub temperature: Option<f64>,
 }
 

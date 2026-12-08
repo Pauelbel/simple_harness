@@ -229,6 +229,7 @@ pub async fn chat_stream(
     messages: Vec<ChatMessage>,
     images: Vec<String>,
     progress: crate::models::Progress,
+    run_id: Option<String>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
     if temperature.is_some_and(|value| ![0.2, 0.7, 1.0].contains(&value)) {
@@ -245,10 +246,19 @@ pub async fn chat_stream(
         images,
         Some(ChatStream {
             progress,
+            run_id,
             temperature,
         }),
     )
     .await
+}
+
+#[tauri::command]
+pub fn chat_cancel(app: AppHandle, run_id: String) {
+    #[cfg(windows)]
+    app.state::<crate::agent::Tasks>().cancel(&run_id);
+    #[cfg(not(windows))]
+    let _ = (app, run_id);
 }
 
 async fn run_model(

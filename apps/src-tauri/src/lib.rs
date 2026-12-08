@@ -89,6 +89,7 @@ pub fn run() {
                     models::keys::chat_key,
                     extensions::actions::chat_request,
                     extensions::actions::chat_stream,
+                    extensions::actions::chat_cancel,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,

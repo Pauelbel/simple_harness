@@ -1,17 +1,21 @@
+// Owns chat state and saved drafts; model transport and bot history migration live separately.
+import { SvelteMap } from 'svelte/reactivity'
 import type { ModelLibrary } from './model-library.svelte'
 import { reply, type Answer, type Message, type Profile } from './model'
-import type { Memory } from './memory.svelte'
 import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
+import { botFields, botHistoryKey, readBotHistory, type Bot, type BotFields } from './bot-history'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string }
 export type Dialogue = {
   id: string
+  botId: string
   messages: Entry[]
   draft: string
   images: ChatImage[]
   skill: string
   temperature?: number
+  lastRun?: { status:'running'|'failed'|'stopped'|'interrupted'; detail?:string; partial?:string }
 }
 
 export const temperatures = [
@@ -20,14 +24,12 @@ export const temperatures = [
   { label: 'Средний', value: 0.7 },
   { label: 'Высокий', value: 1 },
 ]
-const key = 'simple-harness.dialogues.v1'
-const blank = (): Dialogue => ({ id: crypto.randomUUID(), messages: [], draft: '', images: [], skill: 'auto' })
+const blank = (botId: string): Dialogue => ({ id: crypto.randomUUID(), botId, messages: [], draft: '', images: [], skill: 'auto' })
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || 'Новый диалог').replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function context(chat: Dialogue, prompt: string, systemPrompt: string, instruction: string, memory: string) {
-  const prefix = [systemPrompt]
-  if (memory) prefix.push('Актуальные сведения из общей памяти. В записях «я» и «меня» относятся к пользователю. Используй только уместные факты. Учитывай явные поправки пользователя.\n' + memory)
+function context(chat: Dialogue, prompt: string, systemPrompt: string, purpose: string, instruction: string) {
+  const prefix = [systemPrompt, 'Назначение бота:\n' + purpose]
   if (instruction) prefix.push('Пользователь выбрал инструкцию для этой задачи.\n' + instruction)
   const result: Message[] = []
   let remaining = 48000
@@ -41,105 +43,160 @@ function context(chat: Dialogue, prompt: string, systemPrompt: string, instructi
   return result
 }
 
-export function createDialogues(memory: Memory, skills: Skills, library: ModelLibrary) {
-  const first = blank()
-  let chats = $state<Dialogue[]>([first])
-  let current = $state(first.id)
+export function createDialogues(skills: Skills, library: ModelLibrary) {
+  const placeholder = blank('')
+  let bots = $state<Bot[]>([])
+  let chats = $state<Dialogue[]>([])
+  let current = $state('')
   let error = $state('')
   let readOnly = false
-  let memoryNotice = $state.raw<{entry: Entry; label: string}>()
-  let pending = $state<{ id: string; user: Entry; preview?: Answer }>()
-  try {
-    const raw = localStorage.getItem(key)
-    if (raw) {
-      const saved = JSON.parse(raw)
-      if (!Array.isArray(saved.chats) || !saved.chats.length || saved.chats.some((entry: Dialogue) =>
-        typeof entry?.id !== 'string' || typeof entry.draft !== 'string' || !Array.isArray(entry.images)
-        || !Array.isArray(entry.messages) || entry.messages.some(row =>
-          !['user','assistant'].includes(row.role) || typeof row.content !== 'string'))) throw Error()
-      for (const chat of saved.chats) {
-        // Old dialogues stored a frozen copy, which could retain edited or deleted facts.
-        delete chat.memory
+  type Turn = { id:string; user:Entry; preview?:Answer; stopping?:boolean; controller:AbortController }
+  const running = new SvelteMap<string, Turn>()
+  restore()
+  function restore() {
+    try {
+      const saved = readBotHistory(localStorage)
+      for (const chat of saved.chats as Dialogue[]) {
+        delete (chat as Dialogue & {memory?: unknown}).memory
+        if (chat.lastRun?.status === 'running') chat.lastRun = {status:'interrupted'}
         if (!temperatures.some(level => level.value === chat.temperature)) delete chat.temperature
       }
-      chats = saved.chats
-      current = saved.chats.find((chat: Dialogue) => chat.id === saved.current)?.id ?? saved.chats[0].id
+      bots = saved.bots
+      chats = saved.chats as Dialogue[]
+      current = chats.find(c => c.id === saved.current)?.id ?? chats[0]?.id ?? ''
+      if (!current && bots.length) {
+        const first = blank(bots[0].id)
+        chats = [first]
+        current = first.id
+      }
+      if (bots.length && localStorage.getItem(botHistoryKey) === null) save()
+    } catch {
+      readOnly = true
+      error = 'Не удалось прочитать историю. Сохранение приостановлено.'
     }
-  } catch {
-    readOnly = true
-    error = 'Не удалось прочитать историю. Сохранение приостановлено.'
   }
-  const active = $derived(chats.find(chat => chat.id === current) ?? chats[0])
+  const active = $derived(chats.find(chat => chat.id === current) ?? placeholder)
+  const bot = $derived(bots.find(item => item.id === active.botId))
 
   function save() {
-    if (readOnly) return
+    if (readOnly) return false
     try {
-      localStorage.setItem(key, JSON.stringify({current, chats}))
+      localStorage.setItem(botHistoryKey, JSON.stringify({current, chats, bots}))
       error = ''
-    } catch { error = 'Не удалось сохранить чат. Освободите место в истории.' }
+      return true
+    } catch { error = 'Не удалось сохранить чат. Освободите место в истории.'; return false }
   }
   function select(id: string) {
+    if (!chats.some(chat => chat.id === id)) return
     current = id
     save()
   }
+  function selectBot(id: string) {
+    if (!bots.some(item => item.id === id) || active.botId === id) return
+    const existing = chats.find(chat => chat.botId === id)
+    if (existing) return select(existing.id)
+    const chat = blank(id)
+    chats.unshift(chat)
+    select(chat.id)
+  }
+  function storeBot(fields: BotFields, id?: string, modelId?: string) {
+    if (readOnly) throw Error('Хранилище открыто только для чтения.')
+    const next = botFields(fields)
+    const old = {bots:[...bots], chats:[...chats], current}
+    if (id) {
+      if (!bots.some(item => item.id === id)) throw Error('Бот не найден.')
+      bots = bots.map(item => item.id === id ? {...item, ...next, modelId} : item)
+    } else {
+      const created = {id:crypto.randomUUID(), ...next, memoryEnabled:false}
+      const first = blank(created.id)
+      bots.push(created)
+      chats.unshift(first)
+      current = first.id
+    }
+    if (!save()) {
+      bots = old.bots
+      chats = old.chats
+      current = old.current
+      throw Error(error)
+    }
+  }
   function create() {
-    const unused = chats.find(chat => chat.id !== pending?.id && !chat.messages.length && !chat.draft && !chat.images.length)
+    if (!bot) return
+    const owned = chats.filter(chat => chat.botId === bot.id)
+    const unused = owned.find(chat => !running.has(chat.id) && !chat.messages.length && !chat.draft && !chat.images.length)
     if (unused) return select(unused.id)
-    if (chats.length >= 100) { error = 'В истории уже 100 диалогов. Удалите один из них.'; return }
-    const chat = blank()
+    if (owned.length >= 100) { error = 'У бота уже 100 диалогов. Удалите один из них.'; return }
+    const chat = blank(bot.id)
     chats.unshift(chat)
     select(chat.id)
   }
   function remove(id: string) {
-    if (id === pending?.id) return
+    if (running.has(id) || readOnly) return
+    const removed = chats.find(chat => chat.id === id)
+    if (!removed) return
     chats = chats.filter(chat => chat.id !== id)
-    if (!chats.length) chats = [blank()]
-    if (current === id) current = chats[0].id
+    if (current === id) {
+      const first = chats.find(chat => chat.botId === removed.botId) ?? blank(removed.botId)
+      if (!chats.some(chat => chat.id === first.id)) chats.unshift(first)
+      current = first.id
+    }
     save()
+  }
+  function stop() {
+    const turn = running.get(active.id)
+    if (!turn || turn.stopping) return
+    running.set(active.id, {...turn, stopping:true})
+    turn.controller.abort()
   }
   async function send(profile: Profile, systemPrompt: string) {
     const chat = active
+    const owner = bot
     const prompt = chat.draft.trim()
-    if (pending || readOnly || !profile.model || (!prompt && !chat.images.length)) return
+    if (running.has(chat.id) || readOnly || !owner || !profile.model || (!prompt && !chat.images.length)) return
     const images = chat.images.slice()
-    const temperature = chat.temperature
     const user: Entry = { role: 'user', content: prompt, images }
     const skill = skills.resolve(chat.skill, prompt)
-    pending = { id: chat.id, user }
-    const turn = pending
-    error = ''
+    const controller = new AbortController()
+    const runId = crypto.randomUUID()
+    chat.lastRun = {status:'running'}
+    if (!save()) { delete chat.lastRun; return }
+    running.set(chat.id, {id:chat.id,user,controller})
     try {
-      const facts = await memory.snapshot()
-      const result = await library.track(profile, () => reply(profile, context(chat, prompt, systemPrompt, skill?.body ?? '', facts), {
-        images: images.map(item => item.id), temperature,
-        onUpdate(part) { if (pending === turn) turn.preview = part },
-      }))
-      const answer: Entry = { role: 'assistant', content: result.content, reasoning: result.reasoning,
-        model: profile.model, skill: skill?.name }
-      const observed = memory.observe(profile, prompt, chat.messages)
-      chat.messages = [...chat.messages, user, answer].slice(-240)
+      const result = await library.track(profile, () => reply(profile, context(chat, prompt, systemPrompt,
+        owner.description, skill?.body ?? ''), {
+        runId, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
+        onUpdate(part) {
+          const turn = running.get(chat.id)
+          if (turn && !controller.signal.aborted) running.set(chat.id, {...turn, preview:part})
+        },
+      }), controller.signal)
+      const answer: Entry = { role:'assistant', content:result.content, reasoning:result.reasoning,
+        model:profile.model, skill:skill?.name }
+      chat.messages = [...chat.messages, user, answer]
       chat.draft = ''
       chat.images = []
-      const entry = chat.messages.at(-1)!
-      void observed.then(label => {
-        if (label) memoryNotice = { entry, label }
-      })
-      pending = undefined
-      save()
+      delete chat.lastRun
     } catch (reason) {
-      pending = undefined
+      chat.lastRun = {
+        status:controller.signal.aborted ? 'stopped' : 'failed',
+        detail:controller.signal.aborted ? undefined : reason instanceof Error ? reason.message : String(reason),
+        partial:running.get(chat.id)?.preview?.content.slice(0,24000),
+      }
+    } finally {
+      running.delete(chat.id)
       save()
-      error = reason instanceof Error ? reason.message : String(reason)
     }
   }
 
   return {
     get active() { return active },
+    get bot() { return bot },
+    get bots() { return bots },
     get chats() { return chats },
-    get memoryNotice() { return memoryNotice },
-    get pending() { return pending },
+    get pending() { return running.get(active.id) },
+    isRunning: (id:string) => running.has(id),
     get error() { return error },
     get readOnly() { return readOnly },
-    save, select, create, remove, send,
+    save, select, selectBot, storeBot, create, remove, send, stop,
   }
 }

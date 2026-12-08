@@ -1,5 +1,5 @@
 {
-  "identifier": "ai.mysimple.desktop.notebook-preview",
+  "identifier": "ai.mysimple.desktop.bots-preview",
   "build": {
     "beforeDevCommand": "node node_modules/vite/bin/vite.js --host 127.0.0.1"
   },
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Simple Harness [Notebook DEV]",
+        "title": "Simple Harness [Bots DEV]",
         "width": 1220,
         "height": 780,
         "minWidth": 900,

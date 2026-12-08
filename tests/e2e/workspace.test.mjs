@@ -7,7 +7,17 @@ const require = createRequire(new URL('../../apps/package.json', import.meta.url
 const { chromium } = require('playwright-core')
 const { preview } = await import(pathToFileURL(require.resolve('vite')).href)
 
-test('built-in chat, skills, automatic shared memory and separate reasoning at 900×600', async t => {
+async function seedBot(page) {
+  await page.addInitScript(() => {
+    const key = 'simple-harness.dialogues.v1'
+    if (!localStorage.getItem(key) && !localStorage.getItem('simple-harness.dialogues.v2')) {
+      localStorage.setItem(key, JSON.stringify({current:'fixture',chats:[
+        {id:'fixture',draft:'Диалог для проверки',images:[],messages:[],skill:'auto'},
+      ]}))
+    }
+  })
+}
+test('built-in chat, skills, scoped conversation and separate reasoning at 900×600', async t => {
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
   t.after(() => server.close())
   const browser = await chromium.launch({ channel: 'msedge' })
@@ -47,6 +57,7 @@ test('built-in chat, skills, automatic shared memory and separate reasoning at 9
       return field && !field.readOnly && !field.value
     })
   }
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await input.waitFor()
   assert.equal(await page.getByText('Использовать память').count(), 0)
@@ -71,37 +82,14 @@ test('built-in chat, skills, automatic shared memory and separate reasoning at 9
   assert.equal(await details.evaluate(el => el.open), false)
   await page.getByText('Ход рассуждений', {exact:true}).click()
   await page.getByText('Проверка модели', {exact:true}).waitFor()
-  await button('Память').click()
-  await page.locator('.collection').getByText('Меня зовут Павел', {exact:true}).waitFor()
-  await button('Чат').click()
   await send('Продолжим')
   assert.equal(turns[1].some(row => row.content.includes('Проверка модели')), false)
-  assert.ok(turns[1].some(row => row.role === 'system' && row.content.includes('Меня зовут Павел')))
+  assert.ok(turns[1].some(row => row.role === 'user' && row.content === 'Меня зовут Павел'))
   assert.equal(await details.count(), 1)
   await button('Новый диалог').click()
   await send('Как меня зовут?')
-  assert.ok(turns[2].some(row => row.role === 'system' && row.content.includes('Меня зовут Павел')))
-  const showFacts = async () => {
-    await button('Память').click()
-    return page.locator('.collection-row')
-  }
-  await send('Отвечай кратко')
-  await (await showFacts()).filter({hasText:'Краткие ответы'}).waitFor()
-  await button('Чат').click()
-  await send('Теперь я предпочитаю детали')
-  await (await showFacts()).filter({hasText:'Подробные ответы'}).waitFor()
-  assert.equal(await page.getByText('Краткие ответы', {exact:true}).count(), 0)
-  await button('Чат').click()
-  await send('Забудь про подробные ответы')
-  await (await showFacts()).filter({hasText:'Подробные ответы'}).waitFor({state:'detached'})
-  await button('Чат').click()
-  await send('Мой пароль: sample123')
-  await send('Я люблю прогулки')
-  await button('Новый диалог').click()
-  await send('Продолжим')
-  assert.ok(!observations.some(text => text.includes('sample123')))
-  assert.ok(observations.includes('Я люблю прогулки'))
-  assert.ok(!turns.at(-1).some(row => /Ложная запись|подробные ответы|sample123/iu.test(row.content)))
+  assert.ok(turns[2].every(row => !row.content.includes('Меня зовут Павел')))
+  assert.deepEqual(observations, [])
   await send('Кратко перескажи текст о поездке')
   assert.ok(turns.at(-1).some(row => row.role === 'system' && row.content.includes('Сформулируй главную мысль')))
   await send('Исправь ошибки в этом предложении')
@@ -117,7 +105,7 @@ test('built-in chat, skills, automatic shared memory and separate reasoning at 9
   assert.deepEqual(errors, [])
 })
 
-test('the saved system prompt applies to all chats, alongside memory and skills, and can be restored', async t => {
+test('the saved system prompt applies to all chats alongside skills, but not legacy memory, and can be restored', async t => {
   const server = await preview({preview:{host:'127.0.0.1', port:0}})
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge'})
@@ -136,6 +124,7 @@ test('the saved system prompt applies to all chats, alongside memory and skills,
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'test'}))
     localStorage.setItem('simple-harness.memory.user', 'Люблю кофе')
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button', {name, exact:true})
   const editor = page.getByRole('textbox', {name:'Системный промпт', exact:true})
@@ -171,11 +160,11 @@ test('the saved system prompt applies to all chats, alongside memory and skills,
   assert.equal(edited.role, 'system')
   assert.ok(edited.content.startsWith(custom + '\n\n'))
   assert.ok(!edited.content.includes(original))
-  assert.match(edited.content, /Люблю кофе/)
+  assert.doesNotMatch(edited.content, /Люблю кофе/)
   assert.match(edited.content, /Исправь орфографию/)
   await button('Новый диалог').click()
   assert.ok((await send('Привет')).content.startsWith(custom))
-  assert.ok(analyses.length && analyses.every(messages => messages.every(m => !m.content.includes(custom))))
+  assert.deepEqual(analyses, [])
   await page.reload()
   await button('Настройки').click()
   assert.equal(await editor.inputValue(), custom)
@@ -215,6 +204,7 @@ test('example skills work on first run, respect user edits and fit beside a comp
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(4000)
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button', { name, exact:true })
   const rail = page.getByRole('navigation', { name:'Разделы приложения' })
@@ -227,7 +217,7 @@ test('example skills work on first run, respect user edits and fit beside a comp
       return { width: el.parentElement.offsetWidth, step: buttons[1].offsetTop - buttons[0].offsetTop,
         fits:buttons.every(b => b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight) }
     })
-    assert.ok(layout.width <= 68 && layout.step <= 50 && layout.fits, JSON.stringify(layout))
+    assert.ok(layout.width >= 170 && layout.width <= 230 && layout.step <= 33 && layout.fits, JSON.stringify(layout))
   }
   assert.deepEqual(await select.locator('option').allTextContents(), ['Навыки · Авто', 'Без навыка', 'Краткий итог', 'Правка текста'])
   await button('Навыки').click()
@@ -263,6 +253,7 @@ test('OpenAI-compatible configuration accepts a manual model, protects the key a
     requests.push(route.request().postDataJSON())
     return route.fulfill({json:{data:'Готово'}})
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await button('Выбрать модель').click()
   await button('OpenAI-совместимый').click()
@@ -312,6 +303,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
     else turns.push(body)
     return route.fulfill({json:{data:{content:extracting ? '{}' : 'Ответ'}}})
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await page.evaluate(() => {
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'long-model-name-'.repeat(7)}))
@@ -350,7 +342,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   await button('Новый диалог').click()
   assert.equal(await level(), 'Отключить')
   await send('Другой диалог')
-  assert.ok(memory.some(body => JSON.parse(body.messages.at(-1).content).message === 'Я люблю прогулки'))
+  assert.equal(memory.length, 0)
   assert.ok(memory.every(body => !Object.hasOwn(body,'temperature')))
   await button('Старый диалог').click()
   await page.reload()
@@ -366,129 +358,40 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   assert.equal(turns.length,6)
 })
 
-test('memory learns from context without trigger words, shows confirmed saves and survives reload', async t => {
-  const server = await preview({preview:{host:'127.0.0.1', port:0}})
-  t.after(() => server.close())
-  const browser = await chromium.launch({channel:'msedge'})
-  t.after(() => browser.close())
-  const page = await browser.newPage({viewport:{width:900,height:600}})
-  page.setDefaultTimeout(4000)
-  const turns = [], analyses = []
-  await page.route('**/__msa-dev/models', route => {
-    const {messages} = route.request().postDataJSON()
-    if (messages[0].content.startsWith('Extract ')) {
-      const data = JSON.parse(messages.at(-1).content)
-      analyses.push(data)
-      const knowsQuestion = data.context?.at(-1)?.content === 'Какой редактор используете?'
-      const facts = data.message === 'Neovim' && knowsQuestion ? [
-        {target:'memory',text:'Редактор кода — Neovim',evidence:'Neovim'},
-        {target:'user',text:'Работает в Лондоне',evidence:'Лондон'},
-      ] : data.message === 'Тёмная тема. Основной язык — Rust.' ? [
-        {target:'user',text:'Предпочитает тёмную тему',evidence:'Тёмная тема'},
-        {target:'memory',text:'Основной язык — Rust',evidence:'Основной язык — Rust'},
-      ] : []
-      return route.fulfill({json:{data:{content:JSON.stringify({facts})}}})
-    }
-    turns.push(messages)
-    const content = messages.at(-1).content === 'Обсудим инструменты' ? 'Какой редактор используете?' : 'Готово'
-    return route.fulfill({json:{data:{content,reasoning:'Скрытая часть ответа'}}})
-  })
-  await page.addInitScript(() => localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'test'})))
-  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
-  const button = name => page.getByRole('button', {name,exact:true})
-  const input = page.getByRole('textbox', {name:'Сообщение',exact:true})
-  const send = async text => {
-    await input.fill(text)
-    await input.press('Enter')
-    await page.waitForFunction(() => !document.querySelector('textarea[aria-label="Сообщение"]').value &&
-      !document.querySelector('.answer[aria-busy=true]'))
-  }
-  await send('Запомни, что меня зовут братишка.')
-  await button('Память обновлена').waitFor()
-  await send('Мой пароль: sample123')
-  await send('Обсудим инструменты')
-  await send('Neovim')
-  await send('Тёмная тема. Основной язык — Rust.')
-  await button('Новый диалог').click()
-  await send('Что ты обо мне знаешь?')
-  const system = turns.at(-1).find(item => item.role === 'system').content
-  for (const text of ['братишка', 'Neovim', 'тёмную тему', 'Rust']) assert.ok(system.includes(text), system)
-  assert.doesNotMatch(system, /Лондон|sample123|Скрытая часть/)
-  assert.doesNotMatch(JSON.stringify(analyses), /sample123|Скрытая часть/)
-  await page.reload()
-  await button('Память').click()
-  assert.equal(await page.locator('.collection-row').count(), 4)
-  await button('Чат').click()
-  await send('Меня зовут брат')
-  await button('Память обновлена').click()
-  await page.locator('.collection-row').filter({hasText:'Меня зовут брат'}).waitFor()
-  assert.equal(await page.locator('.collection-row').filter({hasText:'братишка'}).count(), 0)
-})
-
-test('a manual edit wins over pending extraction, deletion refreshes the current dialogue and save failures are visible', async t => {
+test('legacy memory stays editable without entering bot prompts or running extraction', async t => {
   const server = await preview({preview:{host:'127.0.0.1',port:0}})
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge'})
   t.after(() => browser.close())
-  const page = await browser.newPage({viewport:{width:900,height:600}})
-  page.setDefaultTimeout(4000)
+  const page = await browser.newPage()
   const turns = []
-  let release
-  const pending = new Promise(resolve => { release = resolve })
-  await page.route('**/__msa-dev/models', async route => {
-    const {messages} = route.request().postDataJSON()
-    let content = 'Хорошо'
-    if (messages[0].content.startsWith('Extract ')) {
-      const {message} = JSON.parse(messages.at(-1).content)
-      if (message === 'Теперь живу в Омске') {
-        await pending
-        content = JSON.stringify({target:'user', text:'Живу в Омске', previous:'Живу в Казани', evidence:message})
-      } else content = 'not-valid-json'
-    } else turns.push(messages)
-    await route.fulfill({json:{data:{content}}})
+  await page.route('**/__msa-dev/models', route => {
+    turns.push(route.request().postDataJSON().messages)
+    return route.fulfill({json:{data:{content:'Ответ'}}})
   })
   await page.addInitScript(() => {
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
-    localStorage.setItem('simple-harness.memory.user', 'Живу в Казани')
-    localStorage.setItem('simple-harness.dialogues.v1',JSON.stringify({current:'old',chats:[
-      {id:'old',draft:'',messages:[],images:[],skill:'auto',memory:'Устаревшая запись'},
-    ]}))
+    if (localStorage.getItem('simple-harness.memory.user') === null) localStorage.setItem('simple-harness.memory.user','Живу в Казани')
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
-  const button = name => page.getByRole('button', {name,exact:true})
-  const send = async text => {
-    const input = page.getByRole('textbox', {name:'Сообщение',exact:true})
-    await input.fill(text)
-    await input.press('Enter')
-    await page.waitForFunction(() => !document.querySelector('textarea[aria-label="Сообщение"]').value &&
-      !document.querySelector('.answer[aria-busy=true]'))
-  }
-  await send('Теперь живу в Омске')
-  assert.match(turns[0][0].content, /Живу в Казани/)
-  assert.doesNotMatch(turns[0][0].content, /Устаревшая запись/)
+  const button = name => page.getByRole('button',{name,exact:true})
   await button('Память').click()
-  await page.getByRole('status').filter({hasText:'Проверяю'}).waitFor()
   await button('Живу в Казани').click()
   await page.getByLabel('Запись',{exact:true}).fill('Живу в Туле')
   await button('Сохранить').click()
-  release()
-  await page.getByRole('status').filter({hasText:'Проверяю'}).waitFor({state:'detached'})
-  await button('Чат').click()
-  await send('Где живу?')
-  assert.match(turns[1][0].content,/Живу в Туле/)
-  assert.doesNotMatch(turns[1][0].content,/Казани|Омске/)
+  await page.reload()
   await button('Память').click()
-  await button('Живу в Туле').click()
-  await button('Удалить').click()
+  await button('Живу в Туле').waitFor()
   await button('Чат').click()
-  await send('Что помнишь?')
-  assert.doesNotMatch(turns[2][0].content,/Туле|Казани|Омске/)
-  await send('Обычно езжу поездом')
-  await button('Память не обновилась').click()
-  await page.getByRole('alert').filter({hasText:'разобрать ответ'}).waitFor()
-  await button('Чат').click()
-  await send('Остались записи?')
-  assert.equal(await page.locator('.answer').last().locator('.memory-notice').count(), 0)
+  await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('Теперь живу в Омске')
+  await button('Отправить').click()
+  await page.getByText('Ответ',{exact:true}).waitFor()
+  assert.equal(turns.length,1)
+  assert.doesNotMatch(turns[0][0].content,/Казани|Туле|Омске|Extract /)
+  await button('Память').click()
+  await button('Живу в Туле').waitFor()
+  assert.equal(await page.locator('.collection-row').count(),1)
 })
 
 test('saved models switch in chat and report only confirmed responses per server', async t => {
@@ -517,6 +420,7 @@ test('saved models switch in chat and report only confirmed responses per server
     const key = 'simple-harness.model.v1'
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({server:'http://localhost:11434',model:'same'}))
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await button('Настройки').click()
   await button('Модели').click()
@@ -593,6 +497,7 @@ test('reply progress starts closed, opens before the first token and resets on t
     if (messages[0].content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{}'}}})
     held.push(route)
   })
+  await seedBot(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
   const live = page.locator('.answer[aria-busy=true]')

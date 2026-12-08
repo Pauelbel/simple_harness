@@ -81,7 +81,7 @@ export function createModelLibrary() {
   }
 
   // Only a completed chat reply or explicit test proves the model can respond.
-  async function track<T>(profile: Profile, request: () => Promise<T>): Promise<T> {
+  async function track<T>(profile: Profile, request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const id = modelId(profile)
     const attempt = {status: 'pending' as Status}
     checks.set(id, attempt)
@@ -90,7 +90,10 @@ export function createModelLibrary() {
       if (checks.get(id) === attempt) record(id, 'online')
       return result
     } catch (error) {
-      if (checks.get(id) === attempt) record(id, 'offline')
+      if (checks.get(id) === attempt) {
+        if (signal?.aborted) checks.delete(id)
+        else record(id, 'offline')
+      }
       throw error
     }
   }

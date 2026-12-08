@@ -1,5 +1,7 @@
 //! One private child per turn. Rust owns network access and the process lifetime.
 use crate::models::{request_with_messages, ChatMessage, ModelAction, ModelReply};
+#[path = "agent_cancel.rs"]
+mod cancel;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -22,7 +24,7 @@ struct Active {
 }
 
 #[derive(Default)]
-pub struct Tasks(Mutex<Active>);
+pub struct Tasks(Mutex<Active>, cancel::Cancellations);
 
 fn stop(mut child: Child) {
     let _ = child.kill();
@@ -30,7 +32,10 @@ fn stop(mut child: Child) {
 }
 
 impl Tasks {
+    pub fn cancel(&self, id: &str) { self.1.cancel(id); }
+
     pub fn shutdown(&self) {
+        self.1.cancel_all();
         let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
         active.stopping = true;
         let children = std::mem::take(&mut active.children);
@@ -83,6 +88,8 @@ pub fn reply(
         .map_err(|_| FAILED)?
         .join("agent-runtime");
     let tasks = app.state::<Tasks>();
+    let run = stream.as_ref().and_then(|stream| stream.run_id.as_deref())
+        .map(|id| tasks.1.begin(id)).transpose()?;
     let mut active = tasks.0.lock().map_err(|_| STOPPED)?;
     if active.stopping {
         return Err(STOPPED.into());
@@ -113,6 +120,7 @@ pub fn reply(
         &mut input,
         &json!({"session": session, "messages": messages}),
     )?;
+    let mut provider = Some((server, model, images, stream));
     let mut requested = false;
     let mut reasoning = None;
     loop {
@@ -134,14 +142,24 @@ pub fn reply(
             }
             Frame::Model { messages } if !requested => {
                 requested = true;
-                let answer = tauri::async_runtime::block_on(request_with_messages(
-                    ModelAction::Reply,
-                    &server,
-                    model.as_deref(),
-                    Some(&messages),
-                    &images,
-                    stream.as_ref(),
-                ))?;
+                let (server, model, images, stream) = provider.take().ok_or(FAILED)?;
+                let answer = if let Some(run) = &run {
+                    let handle = tauri::async_runtime::spawn(async move {
+                        request_with_messages(
+                            ModelAction::Reply, &server, model.as_deref(), Some(&messages),
+                            &images, stream.as_ref(),
+                        ).await
+                    });
+                    let abort = handle.inner().abort_handle();
+                    run.set_abort(Box::new(move || abort.abort()));
+                    tauri::async_runtime::block_on(handle)
+                        .map_err(|_| "Запуск остановлен.".to_owned())??
+                } else {
+                    tauri::async_runtime::block_on(request_with_messages(
+                        ModelAction::Reply, &server, model.as_deref(), Some(&messages),
+                        &images, stream.as_ref(),
+                    ))?
+                };
                 let ModelReply::Answer {
                     content,
                     reasoning: details,

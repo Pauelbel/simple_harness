@@ -206,9 +206,8 @@
 
 <svelte:head><title>Simple Harness</title></svelte:head>
 
-<div class:light={!dark} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
-  <aside class="rail" aria-label="Основное меню" inert={updating}>
-    <nav class="nav-stack" aria-label="Разделы приложения">
+{#snippet navigation(compact: boolean)}
+    <nav class={compact ? 'chat-nav' : 'nav-stack'} aria-label="Разделы приложения">
       {#each pages as item}
         <button class:active={section === item} class="rail-button" title={labels[item]} aria-label={labels[item]}
           aria-current={section === item ? 'page' : undefined} onclick={() => changeSection(item)}>
@@ -219,22 +218,15 @@
         {@const route = `plugin:${manifest.id}` as const}
         <button class="rail-button plugin-shortcut" class:active={section === route}
           title={manifest.label} aria-label={manifest.label} aria-current={section === route ? 'page' : undefined}
-          onclick={() => changeSection(route)}>{@render pluginIcon(sidebar?.iconPath, 18)}</button>
+          onclick={() => changeSection(route)}>{@render pluginIcon(sidebar?.iconPath, 18)}{#if compact}<span>{manifest.label}</span>{/if}</button>
       {/each}
-      <button class:active={section === 'settings'} class="rail-button" title="Настройки" aria-label="Настройки"
+      {#if !compact}<button class:active={section === 'settings'} class="rail-button" title="Настройки" aria-label="Настройки"
         aria-current={section === 'settings' ? 'page' : undefined}
-        onclick={() => changeSection('settings')}><Icon name="settings" size={20} /><span>Настройки</span></button>
+        onclick={() => changeSection('settings')}><Icon name="settings" size={20} /><span>Настройки</span></button>{/if}
     </nav>
-  </aside>
+{/snippet}
 
-  {#if zoom.notice}<div class="zoom-notice" role="status">{zoom.notice}</div>{/if}
-  <main class="workspace">
-    <header class="topbar">
-      <div class="title-block">
-        <h1>{section in labels ? labels[section as keyof typeof labels] : selectedModule?.manifest.label}</h1>
-        {#if section === 'settings' && canUpdate && settingsTab === 'general'}<p aria-live="polite">{updateMessage}</p>{/if}
-        {#if windowError}<p role="alert">{windowError}</p>{/if}
-      </div>
+{#snippet topTools()}
       <div class="top-actions">
         {#if updateVersion || extensions.updates.length}
           <details class="updates-control">
@@ -270,11 +262,28 @@
           <div class:dirty={note.dirty} class="save-state"><i></i>{note.saving ? 'Сохранение…' : note.dirty ? 'Не сохранено' : 'Сохранено'}</div>
         {/if}
       </div>
-    </header>
+{/snippet}
+
+<div class:light={!dark} class:chat-mode={section === 'chat'} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
+  {#if section !== 'chat'}<aside class="rail" aria-label="Основное меню" inert={updating}>
+    {@render navigation(false)}
+  </aside>{/if}
+
+  {#if zoom.notice}<div class="zoom-notice" role="status">{zoom.notice}</div>{/if}
+  <main class="workspace">
+    {#if section !== 'chat'}<header class="topbar">
+      <div class="title-block">
+        <h1>{section in labels ? labels[section as keyof typeof labels] : selectedModule?.manifest.label}</h1>
+        {#if section === 'settings' && canUpdate && settingsTab === 'general'}<p aria-live="polite">{updateMessage}</p>{/if}
+        {#if windowError}<p role="alert">{windowError}</p>{/if}
+      </div>
+      {@render topTools()}
+    </header>{/if}
 
     {#if systemPrompt}
-      <Chat active={section === 'chat'} {library} {skills} {memory} systemPrompt={systemPrompt.saved}
-        onSkills={() => changeSection('skills', true)} onMemory={() => changeSection('memory')}/>
+      <Chat active={section === 'chat'} {library} {skills} systemPrompt={systemPrompt.saved}
+        onSkills={() => changeSection('skills', true)}
+        onSettings={() => changeSection('settings')} navigation={navigation} tools={topTools} {windowError} />
     {/if}
     {#if section === 'skills'}
       <Skills {skills} {createSkill}/>
