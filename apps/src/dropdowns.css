@@ -1,0 +1,83 @@
+/* Shared list picker. Keep native select semantics and a fallback on older WebViews. */
+@supports (appearance: base-select) {
+  .app-frame select:not([multiple]):not([size]),
+  .app-frame select:not([multiple]):not([size])::picker(select) {
+    appearance: base-select;
+  }
+
+  .app-frame select:not([multiple]):not([size]) {
+    min-width: 0;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+  .app-frame select:disabled { cursor: default; }
+  .app-frame select::picker-icon {
+    flex: none;
+    color: var(--muted);
+    font-size: 10px;
+    transition: transform 140ms ease;
+  }
+  .app-frame select:open::picker-icon { transform: rotate(180deg); }
+  .app-frame select:open { border-color: var(--accent); }
+
+  .app-frame select::picker(select) {
+    margin-block: 5px;
+    min-width: min(anchor-size(width), calc(100vw - 24px));
+    max-width: min(440px, calc(100vw - 24px));
+    max-height: min(280px, 48vh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--field-border);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--popover-shadow);
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 140ms ease, transform 140ms ease,
+      display 140ms allow-discrete, overlay 140ms allow-discrete;
+  }
+  .app-frame select:open::picker(select) { opacity: 1; transform: translateY(0); }
+  @starting-style {
+    .app-frame select:open::picker(select) { opacity: 0; transform: translateY(-4px); }
+  }
+  .app-frame select option {
+    align-items: center;
+    gap: 9px;
+    min-height: 33px;
+    padding: 6px 9px;
+    background: var(--surface);
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+    font: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .app-frame select option:last-child { border-bottom: 0; }
+  .app-frame select option:checked { background: var(--selected); }
+  .app-frame select option:is(:hover, :focus-visible):not(:disabled) { background: var(--hover); }
+  .app-frame select option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .app-frame select option:disabled { color: var(--muted); opacity: .55; }
+  .app-frame select option::checkmark { order: 1; margin-inline-start: auto; color: var(--accent); }
+
+  /* In the composer the old transparent select overlays a proxy label. */
+  .app-frame .composer-actions > select { height: 34px; padding-block: 2px; }
+  .app-frame .temperature { padding-block: 3px; }
+  .app-frame .composer-actions .temperature select {
+    position: static;
+    inset: auto;
+    width: auto;
+    height: 24px;
+    opacity: 1;
+    max-width: 110px;
+    padding: 1px 2px;
+  }
+  .app-frame .temperature > span:not(.temperature-name),
+  .app-frame .temperature > svg:last-of-type { display: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app-frame select::picker(select),
+    .app-frame select::picker-icon { transition: none; }
+  }
+}

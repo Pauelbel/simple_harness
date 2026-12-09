@@ -23,7 +23,7 @@ const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.to
   {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
 if(build.status!==0) throw build.error??Error('Native build failed')
 if(candidate){
-  const output=join(target,'..','bots-ready-v3')
+  const output=join(target,'..','bots-ready-v4')
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
@@ -97,6 +97,12 @@ try {
       chats:[{id:'chat',botId:bot,skill:'auto',images:[],draft:'',messages:[]}],current:'chat'}))
   },{bot,port:server.address().port})
   await page.reload()
+  const botPicker=page.getByRole('combobox',{name:'Бот',exact:true})
+  await botPicker.click()
+  const openPicker=await botPicker.evaluate(el=>({open:el.matches(':open'),radius:getComputedStyle(el,'::picker(select)').borderRadius}))
+  assert.deepEqual(openPicker,{open:true,radius:'9px'})
+  await page.keyboard.press('Escape')
+  assert.equal(await botPicker.evaluate(el=>el.matches(':open')),false)
   const policy=(writable,ask)=>page.evaluate(({bot,allowed,writable,ask})=>window.__TAURI_INTERNALS__.invoke('chat_save_file_policy',
     {bot,policy:{ask,roots:[{path:allowed,writable}]}}),{bot,allowed,writable,ask})
   const button=(name)=>page.getByRole('button',{name,exact:true})
