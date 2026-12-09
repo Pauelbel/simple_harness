@@ -186,7 +186,9 @@ async function install(id) {
 }
 async function open(id, settingsOnly = false) {
   if (lifecycle) {
-    await rail(listings[id][0]).click()
+    if (id !== 'chat' || !await page.getByRole('textbox', {name:'Сообщение', exact:true}).isVisible()) {
+      await rail(listings[id][0]).click()
+    }
     return page
   }
   if (settingsOnly || ['models', 'memory'].includes(id)) {
@@ -260,7 +262,7 @@ async function run() {
     assert.ok(instructions.startsWith(systemPrompt + '\n\n'), 'Saved system prompt missing after restart')
     assert.ok(chatBodies.filter(body => !body.stream).every(body => !body.messages[0].content.includes(systemPrompt)))
     assert.match(instructions, /Меня зовут Павел/)
-    assert.match(instructions, /Тестовая среда Windows/)
+    assert.doesNotMatch(instructions, /Тестовая среда Windows/)
     assert.match(instructions, /Редактор кода — Zed/)
     assert.doesNotMatch(instructions, /Проверка профиля/)
     assert.deepEqual(errors, [])
@@ -476,7 +478,7 @@ async function checkCredentials() {
     await button(page,'Готово').click()
     await button(page,'smoke-local').waitFor()
     assert.equal(authorized.at(-1), false)
-    await button(page,'Новый диалог').click()
+    await button(page,'Новый сеанс').click()
     console.log('Compatible API: manual model, authentication, Windows credential isolation, restart and removal passed.')
   } finally {
     if (page && !page.isClosed()) await invoke('chat_key', {action:'remove',server})
@@ -499,7 +501,7 @@ async function checkTemperature() {
     assert.equal(body.temperature, expected)
   }
   assert.ok(chatBodies.filter(body => !body.stream).every(body => !Object.hasOwn(body,'temperature')))
-  await button(page,'Новый диалог').click()
+  await button(page,'Новый сеанс').click()
   console.log('Windows chat temperature verified for all presets, provider defaults and authenticated requests.')
 }
 
@@ -510,14 +512,25 @@ async function checkWorkspace() {
   await button(page, 'Отправить').click()
   await page.getByText('Изображение получено', { exact: true }).waitFor()
   assert.ok(requests.some(turn => turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,' + icon.toString('base64')))
-  await button(page, 'Новый диалог').click()
+  await button(page, 'Боты').click()
+  await button(page, 'Создать бота').click()
+  const editor = page.getByRole('dialog', {name:'Новый бот'})
+  await editor.getByLabel('Имя', {exact:true}).fill('test')
+  await editor.getByLabel('Заголовок', {exact:true}).fill('Тест памяти')
+  await editor.getByLabel('Описание', {exact:true}).fill('Помогай тестировать приложение.')
+  await button(editor, 'Создать бота').click()
+  await rail('Память').click()
+  await page.getByRole('switch', {name:'Запоминать между чатами'}).check()
+  await rail('Чат').click()
   await page.getByLabel('Температура',{exact:true}).selectOption({label:'Высокий'})
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Меня зовут Павел')
   await button(page, 'Отправить').click()
   await page.getByText('Рад знакомству!', { exact: true }).waitFor()
   await page.getByText('Ход рассуждений').click()
   await page.locator('.reasoning').getByText('Проверка профиля').waitFor()
-  await button(page, 'Память обновлена').waitFor()
+  await rail('Память').click()
+  await button(page,'Меня зовут Павел').waitFor()
+  await rail('Чат').click()
   assert.equal(chatBodies.at(-1).temperature, 1)
   for (const prompt of ['Давай про редактор', 'Zed']) {
     await page.getByRole('textbox', { name: 'Сообщение' }).fill(prompt)
@@ -525,9 +538,9 @@ async function checkWorkspace() {
     await page.waitForFunction(() => !document.querySelector('.answer[aria-busy=true]') &&
       !document.querySelector('textarea[aria-label="Сообщение"]').value)
   }
-  await page.locator('.answer').last().getByRole('button', {name:'Память обновлена'}).click()
-  await page.locator('.collection').getByText('Меня зовут Павел').waitFor()
-  await page.locator('.collection').getByText('Редактор кода — Zed').waitFor()
+  await rail('Память').click()
+  await button(page,'Меня зовут Павел').waitFor()
+  await button(page,'Редактор кода — Zed').waitFor()
   assert.equal(chatBodies.at(-2).temperature, 1)
   assert.ok(!Object.hasOwn(chatBodies.at(-1),'temperature'))
   await button(page, 'Добавить в «Память агента»').click()
@@ -535,12 +548,15 @@ async function checkWorkspace() {
   await button(page, 'Сохранить').click()
   await page.locator('.collection').getByText('Тестовая среда Windows').waitFor()
   const files = join(process.env.LOCALAPPDATA, id, 'memories')
-  assert.equal(await readFile(join(files, 'USER.md'), 'utf8'), 'Меня зовут Павел')
-  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Редактор кода — Zed\n§\nТестовая среда Windows')
+  assert.doesNotMatch(await readFile(join(files, 'USER.md'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  }), /Павел/)
+  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Тестовая среда Windows')
   await stop()
   await start()
   await rail('Память').click()
-  await page.locator('.collection').getByText('Редактор кода — Zed').waitFor()
+  await button(page,'Редактор кода — Zed').waitFor()
   console.log('Built-in image upload, reasoning, automatic profile and editable memory files passed.')
 }
 
@@ -548,7 +564,7 @@ async function checkChat() {
   let chat=await open('chat')
   await button(chat,'Новый диалог').click()
   await button(chat,'Добавить вложение').click()
-  await button(chat,'Прикрепить изображение').waitFor()
+  await button(chat,'Добавить файл').waitFor()
   const icon=await readFile(join(apps,'src-tauri/icons/icon.png'))
   const files=chat.locator('input[type=file]')
   await files.setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from('bad')})

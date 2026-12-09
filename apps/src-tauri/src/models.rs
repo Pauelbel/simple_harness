@@ -155,7 +155,10 @@ pub(crate) async fn request_with_messages(
             let (dialogue, tokens) = if matches!(action, ModelAction::Reply) {
                 let dialogue = messages.unwrap_or_default();
                 check_messages(dialogue)?;
-                (dialogue, stream.and_then(|stream| stream.max_tokens).unwrap_or(4096))
+                (
+                    dialogue,
+                    stream.and_then(|stream| stream.max_tokens).unwrap_or(4096),
+                )
             } else {
                 (probe.as_slice(), 256)
             };

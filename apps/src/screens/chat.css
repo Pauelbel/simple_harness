@@ -11,7 +11,7 @@
   display: flex; flex-direction: column; position: relative; gap: 7px; min-height: 0; min-width: 0;
   padding: 11px 9px; background: var(--surface); border-right: 1px solid var(--border);
 }
-.new-chat, .history-search, .open-chat, .history-item, .composer-actions, .model-picker, .skill-link, .author, .photos {
+.new-chat, .history-search, .open-chat, .history-item, .author, .photos {
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .new-chat {
@@ -28,7 +28,7 @@
 .history-item.current { background: var(--selected); color: var(--text); font-weight: 600; }
 .open-chat { flex: 1; padding: 10px; background: transparent; border: 0; font-size: 13px; text-align: left; }
 .open-chat svg, .composer-actions svg { flex: none; }
-.open-chat span, .model-picker span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.open-chat span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .history-item:not(:hover, :focus-within) .list-delete { opacity: 0; }
 .conversation { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0 clamp(10px, 1.4vw, 24px) 10px; }
 .conversation.is-empty { justify-content: center; padding-bottom: clamp(26px, 8vh, 100px); }
@@ -54,38 +54,34 @@
 .answer table { border-collapse: collapse; }
 .answer :is(td,th) { padding: 6px 9px; border: 1px solid var(--border); }
 .composer-wrap { flex: none; container-type: inline-size; }
-.composer:has(> .composer-attachment) { grid-template-columns: auto minmax(0, 1fr); }
+.composer { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px;
+  padding: 4px 6px; background: var(--surface); border: 1px solid var(--field-border); border-radius: 8px; }
+.composer:has(> .composer-attachment) { grid-template-columns: auto minmax(0, 1fr) auto; }
 .composer-attachment { align-self: center; border-right: 1px solid var(--border); padding-inline-end: 5px; }
-.composer > .composer-actions { grid-column: 1 / -1; }
-.composer { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px 6px; padding: 4px 6px; background: var(--surface);
-  border: 1px solid var(--field-border); border-radius: 8px; }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { font: inherit; font-size: 15px; line-height: 1.55; resize: none; width: 100%; min-width: 0;
-  field-sizing: content; min-height: 29px; max-height: 24vh; background: transparent; color: var(--text); border: 0; outline: none; padding: 2px 5px; }
+  field-sizing: content; min-height: 34px; max-height: 24vh; background: transparent; color: var(--text);
+  border: 0; outline: none; padding: 5px 5px 2px; }
 .composer textarea::placeholder, .history-search input::placeholder { color: var(--muted); }
-.composer-actions { container-type: inline-size; gap: 4px; font-size: 12px; color: var(--muted); }
-.composer-actions :is(.model-picker, select, .skill-link) {
-  background: transparent; color: inherit; border: 0; border-radius: 8px; padding: 7px 8px; gap: 6px; font: inherit; cursor: pointer; max-width: 39%;
+.composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px;
+  padding: 3px 0 0; font-size: 12px; color: var(--muted); }
+.composer-actions > :is(.model-picker, .skill-control, .skill-link, .temperature) {
+  position: relative; display: flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0;
+  min-height: 32px; padding: 4px 7px; border: 0; border-radius: 7px; background: transparent;
+  font: inherit; color: inherit; text-align: left;
 }
+.composer-actions :is(.model-picker, .skill-control, .temperature) > span { min-width: 0; overflow-wrap: anywhere; }
 .composer-actions .model-picker { color: var(--text); font-weight: 500; }
-.composer-actions > select { min-width: 0; text-overflow: ellipsis; }
-.composer-actions .skill-link { white-space: nowrap; }
-.skill-control { display:flex; align-items:center; gap:3px; padding-inline-start:4px; min-width:0; }
-.composer-actions .skill-picker { min-width:0; height:32px; padding:2px 4px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:115px; }
-.composer-actions .skill-picker option { white-space:normal; }
-.temperature { position: relative; display: flex; flex: none; align-items: center; gap: 4px; padding: 7px 6px;
-  border-radius: 8px; white-space: nowrap; }
-.temperature:hover:has(select:enabled) { background: var(--hover); }
-.temperature:has(:focus-visible) { outline: 1px solid var(--accent); }
-.composer-actions .temperature select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; }
-@container (max-width: 510px) {
-  .temperature-name { display: none; }
+.composer-actions :is(.skill-control, .temperature):hover:has(select:enabled) { background: var(--hover); }
+.composer-actions :is(.skill-control, .temperature):has(:focus-visible) { outline: 1px solid var(--accent); }
+.composer-actions :is(.skill-control, .temperature) select {
+  position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
 }
-.composer-actions option { background: var(--surface); color: var(--text); }
-.composer-actions .send { display: grid; place-items: center; flex: none; margin-left: auto;
-  width: 34px; height: 34px; border: none; border-radius: 6px; background: var(--primary); color: white; }
-.composer-actions .send:hover:enabled { background: var(--primary-hover); }
-.composer-actions .send:disabled { background: var(--border); color: var(--muted); }
+.composer-actions option { background: var(--surface); color: var(--text); white-space: normal; }
+.composer .send { display: grid; place-items: center; width: 34px; height: 34px; border: none;
+  border-radius: 6px; background: var(--primary); color: white; }
+.composer .send:hover:enabled { background: var(--primary-hover); }
+.composer .send:disabled { background: var(--border); color: var(--muted); }
 .photos { overflow: auto; padding-block: 4px; }
 
 .app-frame.chat-mode { grid-template-columns: minmax(0, 1fr); }
@@ -120,21 +116,22 @@
 .chat-workspace .open-chat { padding-block: 7px; }
 .question-author { display: block; color: var(--muted); font-size: 11px; font-weight: 600; }
 .composer > .photos { grid-column: 1 / -1; }
-@container (min-width: 610px) {
-  .composer { grid-template-columns: minmax(0, 1fr) minmax(330px, auto); align-items: end; }
-  .composer:has(> .composer-attachment) { grid-template-columns: auto minmax(0, 1fr) minmax(330px, auto); }
-  .composer > .composer-actions { grid-column: auto; }
-  .composer textarea { align-self: stretch; padding-block: 5px 2px; }
-  .composer-actions .model-picker { max-width: 135px; }
-}
-.bot-picker { display:flex; align-items:center; gap:3px; min-width:0; }
-.bot-picker select { flex:1; min-width:0; width:0; }
-.chat-tab-select small { color:var(--muted); font-size:11px; }
+.chat-scopes { display:grid; grid-template-columns:1fr 1fr; gap:3px; border-bottom:1px solid var(--border); }
+.chat-scopes button { min-width:0; border:0; padding:6px 2px; border-radius:5px 5px 0 0; background:transparent; color:var(--muted); font:inherit; font-size:12px; }
+.chat-scopes button:hover { background:var(--hover); }
+.chat-scopes button[aria-pressed=true] { color:var(--text); background:var(--selected); box-shadow:inset 0 -2px var(--accent); }
+.bot-row .chat-tool { color:var(--muted); margin-inline-end:2px; }
+.chat-tab-select { display:flex; align-items:center; gap:5px; }
+.chat-tab-select > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+
+
 .partial-reply { max-height:23vh; overflow:auto; margin:4px 0; padding:6px; color:var(--muted); font-size:12px; }
-.context-meter { display:flex; gap:7px; align-items:center; justify-content:flex-end; padding:4px 4px 0; color:var(--muted); font-size:11px; white-space:nowrap; }
+.context-meter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 7px;
+  margin-inline-start: auto; min-width: 0; max-width: 100%; padding-block: 4px;
+  color: var(--muted); font-size: 11px; white-space: nowrap; }
 .context-meter .context-images { padding-inline-start:7px; border-inline-start:1px solid var(--border); }
 .context-percent { font-variant-numeric:tabular-nums; }
-.context-meter progress { width:80px; height:6px; accent-color:var(--accent); }
+.context-meter progress { flex: 0 1 80px; width: 80px; min-width: 24px; height: 6px; accent-color: var(--accent); }
 .context-meter.compressing { color:var(--accent); font-weight:600; }
 .answer .response-heading { margin-block:0; }
 .answer .response-heading summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }

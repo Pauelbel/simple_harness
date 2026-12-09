@@ -19,7 +19,7 @@ test('open pickers are themed in both modes and preserve native keyboard selecti
       chats:[{id:'a',botId:'a',images:[],draft:'',skill:'auto',messages:[]}]}))
   })
   await page.goto('http://127.0.0.1:'+server.httpServer.address().port)
-  const bot=page.getByRole('combobox',{name:'Бот',exact:true})
+  const skill=page.getByRole('combobox',{name:'Навык',exact:true})
   const picker = el => {
     const style=getComputedStyle(el,'::picker(select)')
     return {appearance:style.appearance,radius:style.borderRadius,background:style.backgroundColor,
@@ -31,8 +31,8 @@ test('open pickers are themed in both modes and preserve native keyboard selecti
       await page.getByRole('switch',{name:'Тёмная тема',exact:true}).click()
       await page.getByRole('button',{name:'Чат',exact:true}).click()
     }
-    await bot.click()
-    const shown=await bot.evaluate(picker)
+    await skill.click()
+    const shown=await skill.evaluate(picker)
     assert.equal(shown.appearance,'base-select')
     assert.equal(shown.radius,'9px')
     assert.equal(shown.open,true)
@@ -42,14 +42,14 @@ test('open pickers are themed in both modes and preserve native keyboard selecti
       await page.screenshot({path:process.env.HARNESS_DROPDOWN_SCREENSHOT,clip:{x:0,y:60,width:295,height:440}})
     }
     await page.keyboard.press('Escape')
-    assert.equal((await bot.evaluate(picker)).open,false)
+    assert.equal((await skill.evaluate(picker)).open,false)
   }
-  await bot.focus()
+  await skill.focus()
   await page.keyboard.press('Space')
-  assert.equal((await bot.evaluate(picker)).open,true)
+  assert.equal((await skill.evaluate(picker)).open,true)
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
-  assert.equal(await bot.inputValue(),'b')
+  assert.equal(await skill.inputValue(),'')
   const temperature=page.getByRole('combobox',{name:'Температура',exact:true})
   await temperature.click()
   assert.equal((await temperature.evaluate(picker)).open,true)

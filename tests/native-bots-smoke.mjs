@@ -17,14 +17,15 @@ const target=process.env.CARGO_TARGET_DIR
 if(!target||process.platform!=='win32') throw Error('Run using check-bots-native.ps1 -Smoke on Windows.')
 const id='ai.mysimple.desktop.bot-verification-'+randomBytes(8).toString('hex')
 const candidate=process.argv.includes('-Candidate')
+const wide=process.argv.includes('-Wide')
 const cfg=candidate
   ? {identifier:'ai.mysimple.desktop.bots-next',app:{windows:[{label:'main',title:'Simple Harness [Bots Next]',width:1220,height:780,minWidth:900,minHeight:600}]}}
-  : {identifier:id,app:{windows:[{label:'main',title:'Hidden bot verification',visible:false,width:900,height:600}]}}
+  : {identifier:id,app:{windows:[{label:'main',title:'Hidden bot verification',visible:false,width:wide?1220:900,height:wide?780:600}]}}
 const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.toml','--locked','--offline','--bin','my-simple-ai','--features','tauri/custom-protocol','--target','x86_64-pc-windows-gnu','-j','2'],
   {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
 if(build.status!==0) throw build.error??Error('Native build failed')
 if(candidate){
-  const output=join(target,'..','bots-ready-v5')
+  const output=join(target,'..','bots-ready-v11')
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
@@ -59,6 +60,11 @@ const server=createServer(async (req,res)=>{
     arguments:JSON.stringify({path:outside,offset:0,count:50})}}]}
   else if(prior?.startsWith('Edit')) message={tool_calls:[{id:'edit1',type:'function',function:{name:'edit_file',
     arguments:JSON.stringify({path:prior.includes('config')?config:note,old:prior.includes('revoke')?'FIXTURE-BETA':'FIXTURE-ALPHA',replacement:'FIXTURE-BETA'})}}]}
+  if (body.stream && !body.tools?.length) {
+    res.setHeader('content-type','text/event-stream')
+    const chunk=JSON.stringify({choices:[{delta:{content:'Ответ обычного сеанса'}}]})
+    return res.end('data: '+chunk+'\n\ndata: [DONE]\n\n')
+  }
   return res.end(JSON.stringify({choices:[{message}]}))
 })
 const listen=s=>new Promise(resolve=>s.listen(0,'127.0.0.1',resolve))
@@ -83,6 +89,8 @@ try {
   const context=browser.contexts()[0]
   const page=context.pages()[0]??await context.waitForEvent('page',{timeout:5000})
   await page.waitForURL(u=>u.hostname==='tauri.localhost')
+  const notesRoot = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('get_notes_root'))
+  assert.equal(notesRoot, join(process.env.APPDATA, id, 'preview-notes'))
   page.setDefaultTimeout(5000)
   await page.getByRole('button',{name:'Настройки',exact:true}).click()
   assert.equal(await page.getByRole('button',{name:'Подключить из файла',exact:true}).count(),0)
@@ -95,16 +103,68 @@ try {
   const bot='00000000-0000-0000-0000-000000000001'
   await page.evaluate(({bot,port})=>{
     localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:'+port,model:'fixture'}))
+    localStorage.setItem('simple-harness.skills.v1',JSON.stringify({items:[{id:'long',name:'Проверка длинного сценария с подробным названием',description:'',body:'Check.'}]}))
     localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots:[{id:bot,name:'qa',title:'QA bot',description:'Use tools.',memoryEnabled:false}],
       chats:[{id:'chat',botId:bot,skill:'auto',images:[],draft:'',messages:[]}],current:'chat'}))
   },{bot,port:server.address().port})
   await page.reload()
-  const botPicker=page.getByRole('combobox',{name:'Бот',exact:true})
-  await botPicker.click()
-  const openPicker=await botPicker.evaluate(el=>({open:el.matches(':open'),radius:getComputedStyle(el,'::picker(select)').borderRadius}))
-  assert.deepEqual(openPicker,{open:true,radius:'9px'})
-  await page.keyboard.press('Escape')
-  assert.equal(await botPicker.evaluate(el=>el.matches(':open')),false)
+  const botRow=page.getByRole('button',{name:'QA bot',exact:true})
+  await botRow.waitFor()
+  await page.getByRole('button',{name:'Настройки бота: QA bot',exact:true}).click()
+  const editor=page.getByRole('dialog',{name:'Настройки бота',exact:true})
+  assert.equal(await editor.evaluate(el=>el.querySelector('textarea').rows===13 && el.scrollHeight<=el.clientHeight+1 && getComputedStyle(el.querySelector('form')).overflowY==='visible'),true)
+  await editor.getByText('Дополнительные настройки',{exact:true}).click()
+  await editor.getByText('Файлы и разрешения',{exact:true}).waitFor()
+  await editor.getByText('Дополнительные настройки',{exact:true}).click()
+  await editor.getByRole('button',{name:'Планета',exact:true}).click()
+  await editor.getByRole('button',{name:'Розовый',exact:true}).click()
+  if(process.env.HARNESS_AVATAR_SCREENSHOT) await editor.screenshot({path:process.env.HARNESS_AVATAR_SCREENSHOT})
+  await editor.getByRole('button',{name:'Сохранить бота',exact:true}).click()
+  assert.equal(await botRow.locator('svg[data-avatar-shape="planet"][data-avatar-color="pink"]').count(),1)
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.emulateMedia({reducedMotion:'reduce'})
+  const shot=async name=>{
+    if (process.env.HARNESS_SCREENSHOTS) await page.screenshot({path:join(process.env.HARNESS_SCREENSHOTS, name+'-'+(wide?'1220':'900')+'.png')})
+  }
+  for (const theme of ['light','dark']) {
+    await page.getByRole('button',{name:'Настройки',exact:true}).click()
+    const toggle=page.getByRole('switch',{name:'Тёмная тема',exact:true})
+    if (await toggle.isChecked() !== (theme==='dark')) await toggle.click()
+    await page.getByRole('button',{name:'Чат',exact:true}).click()
+    await page.getByRole('button',{name:'Настройки бота: QA bot',exact:true}).click()
+    for (const group of ['Форма аватара','Цвет аватара']) {
+      const choices=editor.getByRole('group',{name:group}).getByRole('button')
+      assert.equal(await choices.count(),10)
+      for (const choice of await choices.all()) {
+        await choice.click()
+        assert.equal(await choice.getAttribute('aria-pressed'),'true')
+      }
+    }
+    await page.keyboard.press('Tab')
+    assert.ok(await editor.locator(':focus-visible').count())
+    await shot('editor-'+theme)
+    await editor.getByRole('button',{name:'Отмена',exact:true}).click()
+    assert.equal(await botRow.locator('svg[data-avatar-shape="planet"][data-avatar-color="pink"]').count(),1)
+    await shot('chat-'+theme)
+  }
+  assert.deepEqual(errors,[])
+  const skillPicker=page.getByRole('combobox',{name:'Навык',exact:true})
+  assert.equal(await page.locator('.skill-control > span').evaluate(el=>el.textContent==='Авто'&&el.scrollWidth<=el.clientWidth),true)
+  assert.equal(await page.locator('.composer-actions').evaluate(bar=>bar.getBoundingClientRect().top>=bar.previousElementSibling.getBoundingClientRect().bottom),true)
+  assert.equal(await page.locator('.composer-actions').evaluate(bar=>{
+    const meter=bar.querySelector('.context-meter')?.getBoundingClientRect()
+    const model=bar.querySelector('.model-picker').getBoundingClientRect()
+    return !!meter && meter.top<model.bottom && meter.bottom>model.top && Math.abs(meter.right-bar.getBoundingClientRect().right)<2
+  }),true)
+  if(process.env.HARNESS_AUTO_SCREENSHOT) await page.screenshot({path:process.env.HARNESS_AUTO_SCREENSHOT})
+  await skillPicker.click()
+  assert.equal(await skillPicker.evaluate(el=>el.matches(':open')),true)
+  await page.getByRole('option',{name:'Проверка длинного сценария с подробным названием',exact:true}).waitFor()
+  if(process.env.HARNESS_SKILL_SCREENSHOT) await page.screenshot({path:process.env.HARNESS_SKILL_SCREENSHOT})
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  assert.equal(await skillPicker.inputValue(),'')
   const policy=(writable,ask)=>page.evaluate(({bot,allowed,writable,ask})=>window.__TAURI_INTERNALS__.invoke('chat_save_file_policy',
     {bot,policy:{ask,roots:[{path:allowed,writable}]}}),{bot,allowed,writable,ask})
   const button=(name)=>page.getByRole('button',{name,exact:true})
@@ -159,6 +219,16 @@ try {
   await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
   assert.equal(await readFile(note,'utf8'),'FIXTURE-BETA')
   assert.match(await page.locator('.answer').last().innerText(),/не разрешены/)
+  await button('Сеансы').click()
+  await button('Новый сеанс').click()
+  await send('Обычный диалог')
+  await page.locator('.answer').getByText('Ответ обычного сеанса',{exact:true}).waitFor()
+  const ordinary=requests.find(r=>r.messages?.some(m=>m.content==='Обычный диалог'))
+  assert.ok(ordinary && !ordinary.tools?.length)
+  assert.doesNotMatch(JSON.stringify(ordinary.messages),/Use tools/)
+  await button('Боты').click()
+  await botRow.click()
+  await page.getByRole('button',{name:'Вкладка: Read fixture',exact:true}).waitFor()
   console.log('Native: scoped read, outside denial, edit decision, protected config and revocation passed.')
 } finally {
   if(app.exitCode===null && app.signalCode===null)app.kill()

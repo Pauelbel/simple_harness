@@ -99,6 +99,10 @@ jobs:
           $setup = @(Get-ChildItem ./release-packages -File -Filter "*_$($env:RELEASE_TAG.Substring(1))_windows-x86_64-setup.exe")
           if ($setup.Count -ne 1) { throw 'Expected exactly one staged Windows installer.' }
           ../release-verification/tests/installer-upgrade.ps1 -Installer $setup[0].FullName
+      - name: Verify clean installation, chat migration and restart for 1.7.0
+        if: env.RELEASE_TAG == 'v1.7.0' || (env.RELEASE_TAG == '' && hashFiles('apps/release-packages/Simple-Harness_1.7.0_windows-x86_64-setup.exe') != '')
+        shell: pwsh
+        run: ../tests/installer-upgrade.ps1 -Installer ./release-packages/Simple-Harness_1.7.0_windows-x86_64-setup.exe -VerifyTag v1.7.0
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PLATFORM }}

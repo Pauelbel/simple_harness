@@ -1,8 +1,8 @@
 # Run from apps after staging the signed installer on a fresh GitHub-hosted runner.
-param([Parameter(Mandatory)][string]$Installer)
+param([Parameter(Mandatory)][string]$Installer, [string]$VerifyTag = $env:RELEASE_TAG)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RELEASE_TAG -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0', 'v1.5.1', 'v1.6.0', 'v1.6.1') {
+    $env:RUNNER_OS -ne 'Windows' -or $VerifyTag -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0', 'v1.5.1', 'v1.6.0', 'v1.6.1', 'v1.7.0') {
     throw 'This installation test requires the disposable GitHub-hosted Windows release runner.'
 }
 $candidate = (Resolve-Path -LiteralPath $Installer).Path
@@ -42,11 +42,11 @@ function Initialize-WebView {
     Write-Host "Evergreen WebView2 Runtime $version"
 }
 
-function Install-Version([string]$Setup, [string]$Expected) {
+function Install-Version([string]$Setup, [string]$Expected, [switch]$Clean) {
     # The renamed updater must rediscover the existing, non-default install path without /D.
     $renamed = [version]$Expected -ge [version]'1.3.1'
     $product = if ($renamed) { 'Simple Harness' } else { 'My Simple AI' }
-    $options = if ($renamed -and $Expected -eq $newVersion) { '/S /UPDATE' } else { "/S /D=$destination" }
+    $options = if (!$Clean -and $renamed -and $Expected -eq $newVersion) { '/S /UPDATE' } else { "/S /D=$destination" }
     $process = Start-Process -FilePath $Setup -ArgumentList $options -PassThru -WindowStyle Hidden
     if (-not $process.WaitForExit(120000)) { $process.Kill($true); throw "Installer timed out: $Expected" }
     if ($process.ExitCode -ne 0) { throw "Installer $Expected failed with exit code $($process.ExitCode)" }
@@ -137,6 +137,7 @@ function Assert-NoteOpens([string]$Exe, [string]$Expected) {
                 $required = switch ($Expected) {
                     '1.1.1' { 'Модели', 'Чат и навыки', 'Память', 'Автотесты' }
                     '1.2.0' { 'Чат и навыки', 'Автотесты' }
+                    '1.7.0' { 'Сеансы', 'Боты', 'Заметки', 'Навыки', 'Память', 'Настройки'; break }
                     { $builtInChat } { 'Чат', 'Заметки', 'Навыки', 'Память', 'Настройки' }
                     default { 'Чат' }
                 }
@@ -180,10 +181,10 @@ const [port, title, content, version, target] = process.argv.slice(2)
     await page.waitForURL(url => url.origin === 'http://tauri.localhost')
     const rail = page.getByRole('navigation', {name: 'Разделы приложения'})
     const nav = page.getByRole('navigation', {name: 'Разделы настроек'})
-    const builtInChat = ['1.4.0', '1.5.0', '1.5.1', '1.6.0', '1.6.1'].includes(version)
+    const builtInChat = ['1.4.0', '1.5.0', '1.5.1', '1.6.0', '1.6.1', '1.7.0'].includes(version)
     if (builtInChat) {
       await page.getByRole('textbox', {name: 'Сообщение', exact: true}).waitFor()
-      if (['1.5.0', '1.5.1', '1.6.0', '1.6.1'].includes(version)) {
+      if (['1.5.0', '1.5.1', '1.6.0', '1.6.1', '1.7.0'].includes(version)) {
         const temperature = page.getByRole('combobox', {name: 'Температура', exact: true})
         await temperature.waitFor()
         if (await temperature.locator('option:checked').textContent() !== 'Отключить') {
@@ -192,10 +193,10 @@ const [port, title, content, version, target] = process.argv.slice(2)
         await temperature.selectOption({label: 'Средний'})
         await temperature.selectOption({label: 'Отключить'})
       }
-      for (const name of ['Чат', 'Навыки', 'Память']) {
+      for (const name of (version === '1.7.0' ? ['Навыки', 'Память'] : ['Чат', 'Навыки', 'Память'])) {
         await rail.getByRole('button', {name, exact: true}).waitFor()
       }
-      if (['1.5.1', '1.6.0', '1.6.1'].includes(target)) {
+      if (['1.5.1', '1.6.0', '1.6.1', '1.7.0'].includes(target)) {
         await rail.getByRole('button', {name: 'Память', exact: true}).click()
         for (const fact of ['Preferred language is Russian', 'Editor is Zed']) {
           await page.locator('.collection').getByText(fact, {exact: true}).waitFor()
@@ -248,9 +249,10 @@ const [port, title, content, version, target] = process.argv.slice(2)
     }
 }
 
-$newVersion = $env:RELEASE_TAG.Substring(1)
-$oldVersion = @{ '1.6.1' = '1.6.0'; '1.6.0' = '1.5.1'; '1.5.1' = '1.5.0'; '1.5.0' = '1.4.0'; '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
+$newVersion = $VerifyTag.Substring(1)
+$oldVersion = @{ '1.7.0' = '1.6.1'; '1.6.1' = '1.6.0'; '1.6.0' = '1.5.1'; '1.5.1' = '1.5.0'; '1.5.0' = '1.4.0'; '1.4.0' = '1.3.2'; '1.3.2' = '1.3.1'; '1.3.1' = '1.3.0'; '1.3.0' = '1.2.0'; '1.2.0' = '1.1.1'; '1.1.1' = '1.1.0'; '1.1.0' = '1.0.0' }[$newVersion]
 $baselineHashes = @{
+    '1.6.1' = '64a6975cb62b1dd5ad8fc9e6ae6bd639d167d0101b00de6e03402aa4769ff6f7'
     '1.6.0' = 'd9ab88efa8c6fc74fb079f555200cca9b8d036f15488d0e170f0e37115740f76'
     '1.5.1' = '9280e978ec198c6b150d3bb63c06066c30e0b8e95c08e815c170cc54bbd2843e'
     '1.5.0' = '5553bd448d7a8dab564e22379ad263c7d07076919a80b11bf4e05247893a7b14'
@@ -271,8 +273,21 @@ Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
     throw "The downloaded $oldVersion installer differs from the published baseline."
 }
+function Test-InstalledChat([string]$Phase, [string]$Exe) {
+    & node "$PSScriptRoot/installer-dialogues.mjs" $Phase $Exe $work.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Installed chat verification failed during $Phase." }
+}
+if ($newVersion -eq '1.7.0') {
+    $cleanExe = Install-Version $candidate $newVersion -Clean
+    Test-InstalledChat clean $cleanExe
+    $uninstaller = Join-Path $destination 'uninstall.exe'
+    $remove = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$destination" -WindowStyle Hidden -PassThru
+    if (!$remove.WaitForExit(120000) -or $remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $cleanExe)) {
+        throw 'Clean installation was not removed from the disposable runner.'
+    }
+}
 $oldExe = Install-Version $previous $oldVersion
-New-Item -ItemType Directory -Path $prefs, $notes | Out-Null
+New-Item -ItemType Directory -Path $prefs, $notes -Force | Out-Null
 $note = Join-Path $notes 'upgrade.md'
 $settings = Join-Path $prefs 'notes-root.json'
 [IO.File]::WriteAllText($note, "# $title`n`n$content`n")
@@ -296,12 +311,16 @@ if ($oldVersion -in '1.1.0', '1.1.1', '1.2.0', '1.3.0', '1.3.1', '1.3.2') {
         [IO.File]::WriteAllText((Join-Path $receiptDir.FullName "$id.json"), $receipt)
     }
 }
-if ($newVersion -in '1.5.1', '1.6.0', '1.6.1') {
+if ($newVersion -in '1.5.1', '1.6.0', '1.6.1', '1.7.0') {
     $memoryDir = New-Item -ItemType Directory -Path (Join-Path $local 'memories') -Force
     $fixtures = @{ 'USER.md' = 'Preferred language is Russian'; 'MEMORY.md' = 'Editor is Zed' }
     foreach ($file in $fixtures.Keys) {
         [IO.File]::WriteAllText((Join-Path $memoryDir.FullName $file), $fixtures[$file])
     }
+}
+if ($newVersion -eq '1.7.0') {
+    Test-InstalledChat seed $oldExe
+    Test-InstalledChat before $oldExe
 }
 Assert-NoteOpens $oldExe $oldVersion
 $before = (Get-FileHash -LiteralPath $note).Hash
@@ -327,8 +346,12 @@ if ([version]$newVersion -ge [version]'1.3.2') {
 }
 if ($newExe -ne $oldExe -or (Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json) -ne $notes -or
     (Get-FileHash -LiteralPath $note).Hash -ne $before) { throw 'Upgrade changed the install path, note directory or saved Markdown.' }
+if ($newVersion -eq '1.7.0') {
+    Test-InstalledChat upgrade $newExe
+    Test-InstalledChat relaunch $newExe
+}
 Assert-NoteOpens $newExe $newVersion
-if ($newVersion -in '1.5.1', '1.6.0', '1.6.1') {
+if ($newVersion -in '1.5.1', '1.6.0', '1.6.1', '1.7.0') {
     foreach ($file in $fixtures.Keys) {
         if ([IO.File]::ReadAllText((Join-Path $memoryDir.FullName $file)) -cne $fixtures[$file]) {
             throw "Upgrade changed $file."

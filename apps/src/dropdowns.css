@@ -61,21 +61,6 @@
   .app-frame select option:disabled { color: var(--muted); opacity: .55; }
   .app-frame select option::checkmark { order: 1; margin-inline-start: auto; color: var(--accent); }
 
-  /* In the composer the old transparent select overlays a proxy label. */
-  .app-frame .composer-actions > select { height: 34px; padding-block: 2px; }
-  .app-frame .temperature { padding-block: 3px; }
-  .app-frame .composer-actions .temperature select {
-    position: static;
-    inset: auto;
-    width: auto;
-    height: 24px;
-    opacity: 1;
-    max-width: 110px;
-    padding: 1px 2px;
-  }
-  .app-frame .temperature > span:not(.temperature-name),
-  .app-frame .temperature > svg:last-of-type { display: none; }
-
   @media (prefers-reduced-motion: reduce) {
     .app-frame select::picker(select),
     .app-frame select::picker-icon { transition: none; }

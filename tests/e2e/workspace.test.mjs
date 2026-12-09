@@ -86,7 +86,7 @@ test('built-in chat, skills, scoped conversation and separate reasoning at 900×
   assert.equal(turns[1].some(row => row.content.includes('Проверка модели')), false)
   assert.ok(turns[1].some(row => row.role === 'user' && row.content === 'Меня зовут Павел'))
   assert.equal(await details.count(), 1)
-  await button('Новый диалог').click()
+  await button('Новый сеанс').click()
   await send('Как меня зовут?')
   assert.ok(turns[2].every(row => !row.content.includes('Меня зовут Павел')))
   assert.deepEqual(observations, [])
@@ -133,7 +133,7 @@ test('the saved system prompt applies to all chats alongside skills, but not leg
     assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight))
   }
   const send = async text => {
-    await button('Чат').click()
+    if (await button('Чат').isVisible()) await button('Чат').click()
     await page.getByLabel('Сообщение', {exact:true}).fill(text)
     await button('Отправить').click()
     await page.waitForFunction(() => {
@@ -162,7 +162,7 @@ test('the saved system prompt applies to all chats alongside skills, but not leg
   assert.ok(!edited.content.includes(original))
   assert.doesNotMatch(edited.content, /Люблю кофе/)
   assert.match(edited.content, /Исправь орфографию/)
-  await button('Новый диалог').click()
+  await button('Новый сеанс').click()
   assert.ok((await send('Привет')).content.startsWith(custom))
   assert.deepEqual(analyses, [])
   await page.reload()
@@ -209,7 +209,7 @@ test('example skills work on first run, respect user edits and fit beside a comp
   const button = name => page.getByRole('button', { name, exact:true })
   const rail = page.getByRole('navigation', { name:'Разделы приложения' })
   const select = page.getByLabel('Навык', {exact:true})
-  await button('Чат').waitFor()
+  await button('Сеансы').waitFor()
   for (const width of [900, 1220]) {
     await page.setViewportSize({width, height:600})
     const layout = await rail.evaluate(el => {
@@ -320,8 +320,8 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   const level = () => selector.locator('option:checked').textContent()
   assert.equal(await level(), 'Отключить')
   const fits = async () => assert.ok(await page.locator('.composer-actions').evaluate(el => {
-    const send = el.querySelector('.send')
-    return el.scrollWidth <= el.clientWidth && el.clientHeight <= send.offsetHeight + 2
+    const form = el.previousElementSibling
+    return el.scrollWidth <= el.clientWidth && !!form?.querySelector(".send") && el.getBoundingClientRect().top >= form.getBoundingClientRect().bottom
   }))
   await fits()
   async function send(text, expected) {
@@ -339,7 +339,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   await send('Ещё один пример', 0.7)
   await selector.selectOption({label:'Высокий'})
   await send('Я люблю прогулки', 1)
-  await button('Новый диалог').click()
+  await button('Новый сеанс').click()
   assert.equal(await level(), 'Отключить')
   await send('Другой диалог')
   assert.equal(memory.length, 0)

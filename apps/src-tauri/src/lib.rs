@@ -95,10 +95,14 @@ pub fn run() {
                     extensions::actions::chat_request,
                     extensions::actions::chat_stream,
                     extensions::actions::chat_cancel,
-                    #[cfg(windows)] bot_files::chat_file_policy,
-                    #[cfg(windows)] bot_files::chat_choose_file_root,
-                    #[cfg(windows)] bot_files::chat_save_file_policy,
-                    #[cfg(windows)] bot_files::chat_decide_file_approval,
+                    #[cfg(windows)]
+                    bot_files::chat_file_policy,
+                    #[cfg(windows)]
+                    bot_files::chat_choose_file_root,
+                    #[cfg(windows)]
+                    bot_files::chat_save_file_policy,
+                    #[cfg(windows)]
+                    bot_files::chat_decide_file_approval,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,

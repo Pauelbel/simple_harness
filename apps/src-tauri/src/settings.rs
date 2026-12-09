@@ -110,7 +110,7 @@ pub(crate) fn default_library(documents: &Path) -> io::Result<PathBuf> {
 pub(super) fn initialize(app: &tauri::AppHandle) -> tauri::Result<AppState> {
     let root = if let Some(saved) = stored_notes_root(&notes_settings_file(app)?) {
         saved
-    } else if app.config().identifier == "ai.mysimple.desktop.notebook-preview" {
+    } else if app.config().identifier.starts_with("ai.mysimple.desktop.") {
         let preview = app.path().app_data_dir()?.join("preview-notes");
         fs::create_dir_all(&preview)?;
         preview

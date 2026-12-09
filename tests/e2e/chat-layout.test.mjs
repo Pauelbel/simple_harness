@@ -69,7 +69,7 @@ test('wide chat layout, tab switching and drafts remain usable at desktop and co
   await button('Закрыть вкладку «Чек-лист регрессии»').click()
   assert.equal(await button('Вкладка: Чек-лист регрессии').count(), 0)
   await button('Чек-лист регрессии').waitFor()
-  await button('Открыть новый диалог').click()
+  await button('Открыть новый сеанс').click()
   assert.equal(await input.inputValue(), '')
   await button('Вкладка: Собери план прогона автотестов').click()
   await page.setViewportSize({width:900,height:600})
@@ -79,4 +79,61 @@ test('wide chat layout, tab switching and drafts remain usable at desktop and co
   await page.getByRole('heading', {name:'Настройки', exact:true}).waitFor()
   await button('Чат').click()
   assert.equal(await input.inputValue(), 'Черновик первого чата')
+})
+
+test('compact composer keeps every action visible and the skill menu shows full names', async t => {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(()=>server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(()=>browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}, reducedMotion:'reduce'})
+  const skill = 'Проверка длинного сценария с очень подробным названием'
+  const model = 'qwen4:35b-a3b-q4_K_M-with-a-long-local-alias'
+  await page.addInitScript(({skill,model})=>{
+    localStorage.setItem('simple-harness.skills.v1',JSON.stringify({items:[{id:'long',name:skill,description:'',body:'Check.'}]}))
+    localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:11434',model}))
+    localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots:[{id:'a',name:'QA',title:'QA',description:'QA',memoryEnabled:false}],
+      current:'a',chats:[{id:'a',botId:'a',images:[],draft:'Тест',skill:'auto',messages:[]}]}))
+  },{skill,model})
+  await page.goto('http://127.0.0.1:'+server.httpServer.address().port)
+  const picker = page.getByRole('combobox',{name:'Навык',exact:true})
+  await picker.waitFor()
+  const fits = async (width, label) => {
+    await page.locator('.composer-wrap').evaluate((el,w)=>el.style.width=w+'px',width)
+    const layout = await page.locator('.composer-wrap').evaluate((root, expected)=>{
+      const bounds=root.getBoundingClientRect()
+      const form=root.querySelector('form.composer').getBoundingClientRect()
+      const bar=root.querySelector('.composer-actions')
+      const controls=[...bar.querySelectorAll('.model-picker, .skill-control, .temperature')]
+      const labels=controls.map(el=>el.querySelector(':scope > span'))
+      return {below:controls.length===3 && bar.getBoundingClientRect().top>=form.bottom,
+        buttonsFit:controls.every(el=>el.getBoundingClientRect().right<=bounds.right),
+        sendInside:!!root.querySelector('form.composer > .send'),
+        labelsFit:labels.length===3 && labels.every((el,i)=>el?.textContent===expected[i] && el.scrollWidth<=el.clientWidth+1)}
+    },[model,label,'Отключить'])
+    assert.ok(Object.values(layout).every(Boolean), JSON.stringify({width,...layout}))
+  }
+  for (const width of [900,350,200]) {
+    await fits(width,'Авто')
+    const meterLayout = await page.locator('.composer-wrap').evaluate(el=>{
+      const model=el.querySelector('.model-picker').getBoundingClientRect()
+      const meter=el.querySelector('.context-meter').getBoundingClientRect()
+      const bar=el.querySelector('.composer-actions')
+      return {inBar:bar.contains(el.querySelector('.context-meter')),
+        sameRow:meter.top<model.bottom && meter.bottom>model.top,
+        rightAligned:Math.abs(meter.right-el.getBoundingClientRect().right)<2,
+        fits:el.scrollWidth<=el.clientWidth}
+    })
+    assert.deepEqual(meterLayout,{inBar:true,sameRow:width===900,rightAligned:true,fits:true},JSON.stringify({width,...meterLayout}))
+  }
+  assert.equal(await picker.getAttribute('title'),'Навыки: Авто')
+  await picker.click()
+  assert.equal(await picker.evaluate(el=>el.matches(':open')),true)
+  await page.getByRole('option',{name:skill,exact:true}).click()
+  assert.equal(await picker.inputValue(),'long')
+  assert.equal(await picker.getAttribute('title'),'Навыки: '+skill)
+  for (const width of [650,350,200]) await fits(width,skill)
+  await picker.click()
+  await page.getByRole('option',{name:'Авто',exact:true}).click()
+  assert.equal(await picker.getAttribute('title'),'Навыки: Авто')
 })

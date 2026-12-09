@@ -55,7 +55,7 @@
   .choose { flex: 1; display: flex; min-width: 0; align-items: center; text-align: left; gap: 10px;
     border: 0; background: none; font-size: 13px; padding: 3px 10px; cursor: pointer; border-radius: 7px; }
   .identity { flex: 1; display: grid; min-width: 0; gap: 1px; }
-  .identity > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .identity > * { overflow-wrap: anywhere; }
   .selected .identity span { font-weight: 600; }
   small, .state { color: var(--muted); font-size: 12px; }
   .state[data-state="online"] { color: var(--success); }

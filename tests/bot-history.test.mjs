@@ -10,9 +10,8 @@ test('new profile has no principal bot; legacy data is imported once without los
   const raw = JSON.stringify({current:'two', chats:[chat('one','черновик'), chat('two')]})
   const migrated = readBotHistory(storage(raw))
   assert.equal(migrated.current, 'two')
-  assert.equal(migrated.bots[0].title, 'Импорт')
-  assert.equal(migrated.bots[0].memoryEnabled,false)
-  assert.ok(migrated.chats.every(c => c.botId === migrated.bots[0].id))
+  assert.equal(migrated.bots.length,0)
+  assert.ok(migrated.chats.every(c => c.botId === ''))
   assert.equal(migrated.chats[0].draft,'черновик')
   const persisted = JSON.stringify({bots:[],chats:[],current:''})
   assert.deepEqual(readBotHistory(storage(raw,persisted)).bots, [])
@@ -20,5 +19,6 @@ test('new profile has no principal bot; legacy data is imported once without los
 test('broken storage cannot be silently replaced and orphaned chats cannot load', () => {
   assert.throws(() => readBotHistory(storage(null,'{')))
   assert.throws(() => readBotHistory(storage(null,JSON.stringify({bots:[],chats:[chat('one')]}))))
+  assert.equal(readBotHistory(storage(null,JSON.stringify({bots:[],chats:[{...chat('ordinary'),botId:''}]}))).chats[0].botId,'')
   assert.throws(() => botFields({name:' ',title:'Test',description:'Work'}))
 })

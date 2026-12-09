@@ -219,7 +219,7 @@
 
 {#snippet navigation(compact: boolean)}
     <nav class={compact ? 'chat-nav' : 'nav-stack'} aria-label="Разделы приложения">
-      {#each pages as item}
+      {#each (compact ? pages.filter(item=>item!=='chat') : pages) as item}
         <button class:active={section === item} class="rail-button" title={labels[item]} aria-label={labels[item]}
           aria-current={section === item ? 'page' : undefined} onclick={() => changeSection(item)}>
           <Icon name={item === 'notes' ? 'note' : item} size={20}/><span>{labels[item]}</span>

@@ -28,7 +28,7 @@ export async function verifyPortablePreview(root,target,chromium){
   const debug='http://127.0.0.1:'+port
   const system32=join(process.env.SystemRoot,'System32')
   const run=(command,extra={},quiet=false)=>spawnSync(join(system32,'WindowsPowerShell','v1.0','powershell.exe'),
-    ['-NoProfile','-NonInteractive','-Command',command],{cwd:system32,windowsHide:true,encoding:'utf8',timeout:7000,stdio:quiet?'ignore':'pipe',
+    ['-NoProfile','-NonInteractive','-Command',command],{cwd:system32,windowsHide:true,encoding:'utf8',timeout:20000,stdio:quiet?'ignore':'pipe',
       env:{...process.env,HARNESS_STAGE_LAUNCHER:starter,HARNESS_STAGE_EXE:exe,...extra}})
   const pid=()=>Number(run("(Get-Process -Name 'Simple Harness' -ErrorAction SilentlyContinue | Where-Object Path -eq $env:HARNESS_STAGE_EXE | Select-Object -First 1).Id").stdout?.trim()||0)
   let previous=0
@@ -37,7 +37,7 @@ export async function verifyPortablePreview(root,target,chromium){
       const boot=run('& $env:HARNESS_STAGE_LAUNCHER',{
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port='+port,
       },true)
-      assert.equal(boot.status,0,boot.stderr)
+      assert.equal(boot.status,0,boot.error?.message ?? boot.stderr ?? 'BAT did not return normally')
       let browser
       const until=Date.now()+15000
       while(!browser&&Date.now()<until){
@@ -46,7 +46,7 @@ export async function verifyPortablePreview(root,target,chromium){
       assert.ok(browser,'The staged BAT did not start a WebView2 window')
       const context=browser.contexts()[0]
       const page=context.pages()[0]??await context.waitForEvent('page',{timeout:5000})
-      await page.getByRole('button',{name:'Новый бот',exact:true}).waitFor({timeout:5000})
+      await page.getByRole('button',{name:'Новый сеанс',exact:true}).waitFor({timeout:5000})
       const current=pid()
       assert.ok(current>0&&current!==previous,'The staged executable did not start a new process')
       previous=current

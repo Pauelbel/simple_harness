@@ -4,7 +4,7 @@ import type { ModelLibrary } from './model-library.svelte'
 import { reply, type Answer, type Message, type Profile } from './model'
 import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
-import { botFields, botHistoryKey, readBotHistory, type Bot, type BotFields } from './bot-history'
+import { botFields, botHistoryKey, legacyHistoryKey, readBotHistory, type Bot, type BotFields } from './bot-history'
 import { budgetFor, displayedUnits, prepareContext, type Summary, type BudgetTuning } from './context-budget'
 import type { BotMemory } from './bot-memory.svelte'
 
@@ -30,10 +30,11 @@ export const temperatures = [
 ]
 const blank = (botId: string): Dialogue => ({ id: crypto.randomUUID(), botId, messages: [], draft: '', images: [], skill: 'auto' })
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
-  chat.draft || chat.images[0]?.name || 'Новый диалог').replace(/\s+/gu, ' ').trim().slice(0, 68)
+  chat.draft || chat.images[0]?.name || (chat.botId ? 'Новый диалог' : 'Новый сеанс')).replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function instructions(systemPrompt: string, purpose: string, instruction?: string) {
-  const prefix = [systemPrompt, 'Назначение бота:\n' + purpose]
+function instructions(systemPrompt: string, purpose?: string, instruction?: string) {
+  const prefix = [systemPrompt]
+  if (purpose) prefix.push('Назначение бота:\n' + purpose)
   if (instruction) prefix.push('Пользователь выбрал инструкцию для этой задачи.\n' + instruction)
   return prefix.join('\n\n')
 }
@@ -61,12 +62,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       bots = saved.bots
       chats = saved.chats as Dialogue[]
       current = chats.find(c => c.id === saved.current)?.id ?? chats[0]?.id ?? ''
-      if (!current && bots.length) {
-        const first = blank(bots[0].id)
+      if (!current) {
+        const first = blank('')
         chats = [first]
         current = first.id
       }
-      if (bots.length && localStorage.getItem(botHistoryKey) === null) save()
+      if (localStorage.getItem(botHistoryKey) === null && localStorage.getItem(legacyHistoryKey) !== null) save()
     } catch {
       readOnly = true
       error = 'Не удалось прочитать историю. Сохранение приостановлено.'
@@ -125,13 +126,13 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     if (!save()) { bots=before; throw Error(error) }
     memory.invalidate(id)
   }
-  function create() {
-    if (!bot) return
-    const owned = chats.filter(chat => chat.botId === bot.id)
-    const unused = owned.find(chat => !running.has(chat.id) && !chat.messages.length && !chat.draft && !chat.images.length)
+  function create(botId = active.botId, exclude?:string) {
+    if (readOnly || (botId && !bots.some(item=>item.id===botId))) return
+    const owned = chats.filter(chat => chat.botId === botId)
+    const unused = owned.find(chat => chat.id!==exclude && !running.has(chat.id) && !chat.messages.length && !chat.draft && !chat.images.length && !chat.lastRun && chat.temperature===undefined && chat.skill==='auto')
     if (unused) return select(unused.id)
-    if (owned.length >= 100) { error = 'У бота уже 100 диалогов. Удалите один из них.'; return }
-    const chat = blank(bot.id)
+    if (owned.length >= 100) { error = 'Уже 100 диалогов. Удалите один из них.'; return }
+    const chat = blank(botId)
     chats.unshift(chat)
     select(chat.id)
   }
@@ -165,7 +166,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const chat = active
     const owner = bot
     const prompt = chat.draft.trim()
-    if (running.has(chat.id) || readOnly || !owner || !profile.model || (!prompt && !chat.images.length)) return
+    if (running.has(chat.id) || readOnly || !current || !profile.model || (!prompt && !chat.images.length)) return
     const images = chat.images.slice()
     const user: Entry = { role: 'user', content: prompt, images, turnId:crypto.randomUUID() }
     const skill = skills.resolve(chat.skill, prompt)
@@ -177,11 +178,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     let completed = false
     const history = chat.messages.slice()
     try {
-      const budget = budgetFor(owner.contextWindow,owner.providerWindow,owner.tuning)
+      const budget = budgetFor(owner?.contextWindow,owner?.providerWindow,owner?.tuning)
       const before = chat.summary
       const prepared = await prepareContext({history:chat.messages, summary:before,
-        instructions:instructions(systemPrompt,owner.description,skill?.body), prompt, budget, images:images.length,
-        memory:memory.snapshot(owner,prompt,budget.memoryLimit),
+        instructions:instructions(systemPrompt,owner?.description,skill?.body), prompt, budget, images:images.length,
+        memory:owner ? memory.snapshot(owner,prompt,budget.memoryLimit) : undefined,
         summarize:async(messages,maxTokens) => {
           const turn = running.get(chat.id)!
           running.set(chat.id,{...turn,compressing:true})
@@ -200,7 +201,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       inputs.set(chat.id,{units:prepared.units,compacted})
       running.set(chat.id,{...running.get(chat.id)!,compressing:false,compacted,units:prepared.units})
       const result = await library.track(profile, () => reply(profile, prepared.messages, {
-        runId, maxTokens:budget.reserve, maxInput:budget.maximum, botId:owner.id, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
+        runId, maxTokens:budget.reserve, maxInput:budget.maximum, botId:owner?.id, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
         onUpdate(part) {
           const turn = running.get(chat.id)
           if (turn && !controller.signal.aborted) running.set(chat.id, {...turn, preview:part})
@@ -221,8 +222,8 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       }
     } finally {
       running.delete(chat.id)
-      if (save() && completed) memory.observe(owner,{chat:chat.id,turn:user.turnId!},profile,prompt,history,
-        budgetFor(owner.contextWindow,owner.providerWindow,owner.tuning).window,()=>!!bots.find(b=>b.id===owner.id)?.memoryEnabled)
+      if (save() && completed && owner) memory.observe(owner,{chat:chat.id,turn:user.turnId!},profile,prompt,history,
+        budgetFor(owner?.contextWindow,owner?.providerWindow,owner?.tuning).window,()=>!!bots.find(b=>b.id===owner.id)?.memoryEnabled)
     }
   }
 
@@ -232,16 +233,17 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     get bots() { return bots },
     get chats() { return chats },
     get pending() { return running.get(active.id) },
+    get hasActive() { return !!current },
     contextMeter(systemPrompt:string) {
-      if (!bot) return
-      const budget = budgetFor(bot.contextWindow,bot.providerWindow,bot.tuning)
+      if (!current) return
+      const budget = budgetFor(bot?.contextWindow,bot?.providerWindow,bot?.tuning)
       const turn = running.get(active.id)
       const last = inputs.get(active.id)
       const skill = skills.resolve(active.skill,active.draft.trim())
       const estimate = displayedUnits({history:active.messages, summary:active.summary,
-        instructions:instructions(systemPrompt,bot.description,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length})
+        instructions:instructions(systemPrompt,bot?.description,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length})
       const hasDraft = !!active.draft || active.images.length > 0
-      return {budget, known:bot.providerWindow !== undefined, attachments:active.images.length,
+      return {budget, known:bot?.providerWindow !== undefined, attachments:active.images.length,
         units:turn?.units ?? (!hasDraft && last ? last.units : estimate),
         compressing:turn?.compressing, compacted:!hasDraft && last?.compacted}
     },

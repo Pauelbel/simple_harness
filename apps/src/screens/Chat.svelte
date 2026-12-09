@@ -9,11 +9,12 @@
   import type { BudgetTuning } from '../lib/context-budget'
   import type { BotFields } from '../lib/bot-history'
   import BotEditor from './BotEditor.svelte'
+  import BotAvatar from './BotAvatar.svelte'
   import type { Skills } from '../lib/skills.svelte'
   import Models from './Models.svelte'
   import ReplyProgress from './ReplyProgress.svelte'
   import ChatMarkdown from '../../../plugins/chat/ChatMarkdown.svelte'
-  import AttachmentMenu from '../../../plugins/chat/AttachmentMenu.svelte'
+  import AttachmentMenu from './ComposerAttachmentMenu.svelte'
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
@@ -28,10 +29,22 @@
     ? library.saved.find(item => modelId(item) === bot.modelId) ?? {...library.selected, model:''}
     : library.selected)
   let botEditor: BotEditor
-  const botTitle = (id: string) => chat.bots.find(item => item.id === id)?.title ?? ''
+  const findBot = (id: string) => chat.bots.find(item => item.id === id)
+  const initialScope = () => chat.bot ? 'bots' as const : 'sessions' as const
+  const tabsKey = 'simple-harness.chat-tabs.v1'
+  function initialTabs(): string[] {
+    try {
+      const saved = JSON.parse(localStorage.getItem(tabsKey) ?? 'null')
+      if (Array.isArray(saved)) return [...new Set<string>(saved.filter(id => chat.chats.some(c => c.id === id)))]
+    } catch { /* Use the active chat when preferences cannot be read. */ }
+    return chat.bot ? chat.chats.filter(c => c.botId === chat.bot?.id).map(c => c.id).reverse() : []
+  }
+  let scope = $state<'sessions'|'bots'>(initialScope())
   const modelState = $derived(library.status(profile))
   const desktop = isTauri()
   const selected = $derived(chat.active)
+  const chosenSkill = $derived(skills.items.find(s => s.id === selected.skill))
+  const skillLabel = $derived(chosenSkill?.name ?? (selected.skill === 'auto' ? 'Авто' : 'Без навыка'))
   const temperature = $derived(temperatures.find(level => level.value === selected.temperature) ?? temperatures[0])
   const temperatureHelp = $derived(temperature.value === undefined
     ? 'Температура не задана. Модель использует свои настройки.'
@@ -39,7 +52,12 @@
   const meter = $derived(chat.contextMeter(systemPrompt))
   const waiting = $derived(chat.pending?.id === selected.id)
   const empty = $derived(!selected.messages.length && !waiting)
-  let tabIds = $state<string[]>([])
+  let tabIds = $state<string[]>(initialTabs())
+  $effect(() => {
+    if (!chat.readOnly) {
+      try { localStorage.setItem(tabsKey, JSON.stringify(tabIds)) } catch { /* Keep this window's tabs available. */ }
+    }
+  })
   const tabs = $derived(chat.chats
     .filter(c => c.id === selected.id || tabIds.includes(c.id))
     .sort((a, b) => tabIds.indexOf(a.id) - tabIds.indexOf(b.id)))
@@ -54,13 +72,12 @@
   let input = $state<HTMLTextAreaElement>()
   let log: HTMLDivElement
   const visible = $derived(chat.chats.filter(c => {
-    if (c.botId !== bot?.id) return false
-    if (!c.messages.length && !c.draft && !c.images.length) return false
+    if (c.botId) return false
     return !query || (title(c) + ' ' + c.messages.map(m => m.content).join(' '))
       .toLowerCase().includes(query.trim().toLowerCase())
   }))
   const disabled = $derived(chat.readOnly || adding || !!chat.pending)
-  const canSend = $derived(!disabled && !!bot && !!profile.model && (!!selected.draft.trim() || !!selected.images.length))
+  const canSend = $derived(!disabled && chat.hasActive && !!profile.model && (!!selected.draft.trim() || !!selected.images.length))
 
   $effect(() => {
     if (!active || !log) return
@@ -73,41 +90,54 @@
       void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
     }
   }
-  function recordSelection(previous: string) {
+  function recordSelection(previous: string, related:string[] = []) {
     const next = chat.active.id
-    const ids = [...new Set([...tabIds, previous, next])]
-    tabIds = ids.filter(id => chat.chats.some(c => c.id === id)).slice(-8)
+    const ids = [...new Set([...tabIds, previous, ...related, next])]
+    tabIds = ids.filter(id => chat.chats.some(c => c.id === id))
     void tick().then(() => input?.focus())
   }
   function selectBot(id: string) {
     error = query = ''
     const previous = selected.id
     chat.selectBot(id)
-    recordSelection(previous)
+    scope = 'bots'
+    recordSelection(previous,chat.chats.filter(c=>c.botId===id).map(c=>c.id).reverse())
   }
   function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
     const previous = selected.id
     chat.storeBot(fields, id, model, contextWindow, providerWindow,tuning)
     query = ''
-    if (!id) recordSelection(previous)
+    if (!id) { scope = 'bots'; recordSelection(previous) }
   }
-  function choose(id?: string) {
+  function choose(id: string) {
     error = query = ''
     const previous = selected.id
-    if (id) chat.select(id)
-    else chat.create()
+    chat.select(id)
+    scope = chat.bot ? 'bots' : 'sessions'
     recordSelection(previous)
+  }
+  function newChat(botId = '') {
+    error = query = ''
+    const previous = selected.id
+    chat.create(botId)
+    recordSelection(previous)
+  }
+  function newFromHeader() {
+    if (scope==='bots' && !bot) return botEditor.open()
+    newChat(scope==='bots' ? bot?.id : '')
   }
   function closeTab(id: string) {
     tabIds = tabIds.filter(key => key !== id)
     if (id !== selected.id) return
     const fallback = tabIds.at(-1)
-    if (fallback) chat.select(fallback)
-    else chat.create()
+    if (fallback) {
+      chat.select(fallback)
+      scope = chat.bot ? 'bots' : 'sessions'
+    } else chat.create(selected.botId,id)
     void tick().then(() => input?.focus())
   }
   async function pickModel() {
-    if (bot?.modelId) return botEditor.open(bot)
+    if (bot?.modelId) return botEditor.open(bot,true)
     picking = true
     await tick()
     picker.showModal()
@@ -157,9 +187,10 @@
   <header class="chat-toolbar">
     <nav class="chat-tabs" aria-label="Открытые диалоги">
       {#each tabs as item (item.id)}
+        {@const owner = findBot(item.botId)}
         <div class="chat-tab" class:current={item.id === selected.id}>
-          <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)} title={botTitle(item.botId) + ' · ' + title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
-            onclick={() => choose(item.id)}><small>{botTitle(item.botId)}</small> {title(item)}</button>
+          <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)} title={owner ? owner.title + ' · ' + title(item) : title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
+            onclick={() => choose(item.id)}>{#if owner}<BotAvatar avatar={owner.avatar} size={18}/>{/if}<span>{title(item)}</span></button>
           {#if item.id !== selected.id || tabs.length > 1}
             <button type="button" class="chat-tab-close" title="Закрыть вкладку" aria-label={'Закрыть вкладку «' + title(item) + '»'}
               onclick={() => closeTab(item.id)}>×</button>
@@ -167,28 +198,23 @@
         </div>
       {/each}
     </nav>
-    <button class="chat-tool" type="button" aria-label="Открыть новый диалог" title="Новый диалог"
-      disabled={chat.readOnly || adding || !bot} onclick={() => choose()}><Icon name="plus" size={17} /></button>
+    <button class="chat-tool" type="button" aria-label={scope==='bots' ? (bot ? 'Новый чат бота' : 'Добавить бота') : 'Открыть новый сеанс'}
+      title={scope==='bots' ? (bot ? 'Новый чат бота' : 'Добавить бота') : 'Открыть новый сеанс'}
+      disabled={chat.readOnly || adding} onclick={newFromHeader}><Icon name="plus" size={17} /></button>
     {@render tools()}
     <button class="chat-tool chat-settings" type="button" title="Настройки" aria-label="Настройки"
       onclick={onSettings}><Icon name="settings" size={18}/></button>
   </header>
   <aside class="history" aria-label="Список чатов">
-    <button class="new-chat" aria-label="Новый диалог" disabled={chat.readOnly || adding || !bot} onclick={() => choose()}>
-      <Icon name="plus" size={18} />Новый диалог
+    <button class="new-chat" type="button" disabled={chat.readOnly || adding} onclick={() => scope==='bots' ? botEditor.open() : newChat()}>
+      <Icon name="plus" size={18} />{scope==='bots' ? 'Создать бота' : 'Новый сеанс'}
     </button>
     {@render navigation(true)}
-    <div class="bot-picker">
-      <select class="control-field" aria-label="Бот" value={bot?.id ?? ''} onchange={event => selectBot(event.currentTarget.value)}>
-        {#if !bot}<option value="">Нет ботов</option>{/if}
-        {#each chat.bots as item (item.id)}<option value={item.id}>{item.title}</option>{/each}
-      </select>
-      <button class="chat-tool" type="button" aria-label="Настройки бота" title="Настройки бота"
-        disabled={!bot || chat.readOnly} onclick={() => botEditor.open(bot)}><Icon name="settings" size={16}/></button>
-      <button class="chat-tool" type="button" aria-label="Новый бот" title="Новый бот"
-        disabled={chat.readOnly} onclick={() => botEditor.open()}><Icon name="plus" size={16}/></button>
+    <div class="chat-scopes" role="group" aria-label="Тип переписки">
+      <button type="button" aria-pressed={scope==='sessions'} onclick={()=>{ scope='sessions'; query='' }}>Сеансы</button>
+      <button type="button" aria-pressed={scope==='bots'} onclick={()=>{ scope='bots'; query='' }}>Боты</button>
     </div>
-    <h2 class="history-title">История</h2>
+    {#if scope==='sessions'}
     <label class="history-search"><Icon name="search" size={15}/>
       <input type="search" placeholder="Поиск по чатам" aria-label="Поиск по чатам" bind:value={query} />
     </label>
@@ -196,7 +222,7 @@
       {#each visible as item (item.id)}
         {@const label = title(item)}
         <div class="history-item" class:current={item.id === selected.id}>
-          <button class="open-chat" aria-label={label === 'Новый диалог' ? 'Пустой диалог' : label} title={label}
+          <button class="open-chat" aria-label={label === 'Новый сеанс' ? 'Пустой сеанс' : label} title={label}
             aria-current={item.id === selected.id ? 'page' : undefined} onclick={() => choose(item.id)}>
             <Icon name="chat" size={15} /><span>{label}</span>
           </button>
@@ -205,6 +231,22 @@
         </div>
       {:else}{#if query}<p class="hint">Диалогов не найдено</p>{/if}{/each}
     </div>
+    {:else}
+      <div class="history-list" aria-label="Список ботов">
+        {#each chat.bots as item (item.id)}
+          <div class="history-item bot-row" class:current={item.id===bot?.id}>
+            <button type="button" class="open-chat" aria-label={item.title} title={item.title}
+              aria-current={item.id===bot?.id ? 'page' : undefined} onclick={()=>selectBot(item.id)}>
+              <BotAvatar avatar={item.avatar} size={23}/><span>{item.title}</span>
+            </button>
+            <button type="button" class="chat-tool" aria-label={'Настройки бота: '+item.title} title="Настройки бота"
+              disabled={chat.readOnly} onclick={()=>botEditor.open(item)}><Icon name="settings" size={15}/></button>
+          </div>
+        {:else}
+          <p class="hint">Ботов пока нет.</p>
+        {/each}
+      </div>
+    {/if}
     <PanelDivider bind:width minWidth={170} maxWidth={320} label="Ширина списка чатов" />
   </aside>
 
@@ -233,7 +275,7 @@
     {#if empty}
       <div class="greeting">
         <Icon name="assistant" size={32} />
-        <h2>{bot ? 'Чем помочь?' : 'Создайте первого бота'}</h2>
+        <h2>Чем помочь?</h2>
       </div>
     {/if}
     <div class="composer-wrap">
@@ -253,7 +295,7 @@
           <summary>Неполный ответ</summary><ChatMarkdown content={selected.lastRun.partial}/>
         </details>{/if}
       {/if}
-      {#if bot}<form class="composer" onsubmit={send}>
+      {#if chat.hasActive}<form class="composer" onsubmit={send}>
         {#if !waiting && selected.images.length}
           <div class="photos">
             {#each selected.images as image (image.id)}
@@ -263,7 +305,7 @@
             {/each}
           </div>
         {/if}
-        {#if desktop}<div class="composer-attachment"><AttachmentMenu composer disabled={disabled} onFiles={addFiles}/></div>{/if}
+        {#if desktop}<div class="composer-attachment"><AttachmentMenu disabled={disabled} onFiles={addFiles}/></div>{/if}
         <textarea aria-label="Сообщение" rows="1" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
           placeholder={selected.images.length ? 'Подпись к изображению…' : 'Напишите сообщение…'}
           value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => { selected.draft = e.currentTarget.value; chat.save() }}
@@ -274,7 +316,14 @@
               else e.currentTarget.form?.requestSubmit()
             }
           }}></textarea>
-        <div class="composer-actions">
+        {#if waiting}
+          <button type="button" class="send" aria-label="Остановить ответ" title="Остановить ответ"
+            onclick={() => chat.stop()} disabled={chat.pending?.stopping}>■</button>
+        {:else}
+          <button type="submit" class="send" disabled={!canSend} title="Отправить" aria-label="Отправить"><Icon name="send" size={19}/></button>
+        {/if}
+      </form>
+        <div class="composer-actions" role="group" aria-label="Параметры и контекст сообщения">
           {#if profile.model}<span hidden id="active-model-status">{profile.server} · {statusLabels[modelState]}</span>{/if}
           <button class="model-picker" type="button" onclick={pickModel}
             aria-describedby={profile.model ? 'active-model-status' : undefined}
@@ -283,19 +332,21 @@
             <span>{profile.model || 'Выбрать модель'}</span><Icon name="down" size={14}/>
           </button>
           {#if skills.items.length}
-            <div class="skill-control"><Icon name="book" size={16}/>
-            <select class="skill-picker" aria-label="Навык" title={skills.items.find(s => s.id === selected.skill)?.name ?? 'Навыки'} value={skills.items.some(s => s.id === selected.skill) ? selected.skill : selected.skill === 'auto' ? 'auto' : ''}
-              onchange={e => { selected.skill = e.currentTarget.value; chat.save() }}>
-              <option value="auto">Авто</option><option value="">Без навыка</option>
-              {#each skills.items as skill}<option value={skill.id}>{skill.name}</option>{/each}
-            </select></div>
+            <label class="skill-control">
+              <Icon name="book" size={16}/><span aria-hidden="true">{skillLabel}</span><Icon name="down" size={12}/>
+              <select class="skill-picker" aria-label="Навык" title={'Навыки: ' + skillLabel}
+                value={chosenSkill?.id ?? (selected.skill === 'auto' ? 'auto' : '')}
+                onchange={e => { selected.skill = e.currentTarget.value; chat.save() }}>
+                <option value="auto">Авто</option><option value="">Без навыка</option>
+                {#each skills.items as skill}<option value={skill.id}>{skill.name}</option>{/each}
+              </select>
+            </label>
           {:else}
             <button type="button" class="skill-link" title="Создать навык" aria-label="Создать навык" onclick={onSkills}><Icon name="book" size={16}/></button>
           {/if}
           <label class="temperature">
             <Icon name="temperature" size={16}/>
-            <span class="temperature-name">Температура · </span>
-            <span>{temperature.value === undefined ? 'Выкл.' : temperature.label}</span>
+            <span aria-hidden="true">{temperature.label}</span>
             <Icon name="down" size={14}/>
             <select aria-label="Температура" title={temperatureHelp} disabled={chat.readOnly}
               value={temperature.value ?? ''} onchange={e => {
@@ -305,21 +356,15 @@
               {#each temperatures as level}<option value={level.value ?? ''}>{level.label}</option>{/each}
             </select>
           </label>
-          {#if waiting}
-            <button type="button" class="send" aria-label="Остановить ответ" title="Остановить ответ"
-              onclick={() => chat.stop()} disabled={chat.pending?.stopping}>■</button>
-          {:else}
-            <button type="submit" class="send" disabled={!canSend} title="Отправить" aria-label="Отправить"><Icon name="send" size={19}/></button>
+          {#if meter}
+            <div class="context-meter" class:compressing={meter.compressing} aria-live="polite"
+              title={'Оценка входа. Резерв ответа: ' + meter.budget.reserve + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
+              <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}: ≈{meter.units.toLocaleString('ru-RU')} / {meter.budget.window.toLocaleString('ru-RU')}</span>
+              <progress aria-label="Использование окна контекста" max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
+              <span class="context-percent">{Math.round(100 * meter.units / meter.budget.window)}%</span>
+              {#if meter.attachments}<span class="context-images" title="Изображения учтены приблизительно">Вложения: {meter.attachments}</span>{/if}
+            </div>
           {/if}
-        </div>
-      </form>{/if}
-      {#if meter}
-        <div class="context-meter" class:compressing={meter.compressing} aria-live="polite"
-          title={'Оценка входа. Резерв ответа: ' + meter.budget.reserve + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
-          <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}: ≈{meter.units.toLocaleString('ru-RU')} / {meter.budget.window.toLocaleString('ru-RU')}</span>
-          <progress aria-label="Использование окна контекста" max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
-          <span class="context-percent">{Math.round(100 * meter.units / meter.budget.window)}%</span>
-          {#if meter.attachments}<span class="context-images" title="Изображения учтены приблизительно">Вложения: {meter.attachments}</span>{/if}
         </div>
       {/if}
     </div>

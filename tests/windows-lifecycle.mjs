@@ -21,7 +21,7 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
     })
   })
   const chat = await open('chat')
-  await button(chat, 'Новый диалог').click()
+  await button(chat, 'Новый чат бота').click()
   const visible = () => invoke('plugin:window|is_visible', { label: 'main' })
   const show = () => invoke('plugin:window|show', { label: 'main' })
   await show()
@@ -59,7 +59,7 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
   await until(async () => !(await visible()), 'Closing should hide the main window')
   assert.equal(app.exitCode, null)
   stream.end('data: {"choices":[{"delta":{"content":"ответ"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
-  await until(() => page.evaluate(() => localStorage.getItem('simple-harness.dialogues.v1')?.includes('Фоновый ответ')),
+  await until(() => page.evaluate(() => localStorage.getItem('simple-harness.dialogues.v2')?.includes('Фоновый ответ')),
     'The hidden window lost the result')
   assert.throws(() => process.kill(first, 0), { code: 'ESRCH' })
   const secondInstance = spawn(executable, [], { cwd: process.cwd(), windowsHide: true, stdio: 'ignore' })

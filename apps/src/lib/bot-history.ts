@@ -1,8 +1,9 @@
 // Holds bot ownership and upgrades legacy history without overwriting the old storage key.
 import { budgetFor, type BudgetTuning } from './context-budget.ts'
+import { validAvatar, type BotAvatar } from './bot-avatar.ts'
 export const botHistoryKey = 'simple-harness.dialogues.v2'
 export const legacyHistoryKey = 'simple-harness.dialogues.v1'
-export type BotFields = { name: string; title: string; description: string }
+export type BotFields = { name: string; title: string; description: string; avatar?:BotAvatar }
 export type Bot = BotFields & { id: string; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
 
 export function botFields(input: BotFields): BotFields {
@@ -10,7 +11,7 @@ export function botFields(input: BotFields): BotFields {
   if (!name || !title || !description || name.length > 64 || title.length > 80 || description.length > 4000) {
     throw Error('Заполните имя (до 64), заголовок (до 80) и описание (до 4000 символов).')
   }
-  return {name, title, description}
+  return {name, title, description, ...(input.avatar ? {avatar:validAvatar(input.avatar)} : {})}
 }
 
 type StoredChat = {id:string; botId:string; draft:string; images:unknown[]; messages:{role:string;content:string}[]}
@@ -30,9 +31,9 @@ export function readBotHistory(storage: Pick<Storage,'getItem'>): {bots:Bot[]; c
         typeof b.name !== 'string' || typeof b.title !== 'string' || typeof b.description !== 'string' ||
         (b.modelId !== undefined && typeof b.modelId !== 'string') || typeof b.memoryEnabled !== 'boolean' || [b.contextWindow,b.providerWindow].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 1024 || n > 131072))) ||
         new Set(bots.map(b => b.id)).size !== bots.length ||
-        saved.chats.some((c:StoredChat) => !bots.some(b => b.id === c.botId))) throw Error('Повреждённые данные ботов')
+        saved.chats.some((c:StoredChat) => c.botId !== '' && !bots.some(b => b.id === c.botId))) throw Error('Повреждённые данные ботов')
     for (const bot of bots) budgetFor(bot.contextWindow,bot.providerWindow,bot.tuning)
-    return {bots, chats:saved.chats, current:typeof saved.current === 'string' ? saved.current : ''}
+    return {bots:bots.map(bot=>({...bot, avatar:validAvatar(bot.avatar)})), chats:saved.chats, current:typeof saved.current === 'string' ? saved.current : ''}
   }
   const legacy = storage.getItem(legacyHistoryKey)
   if (legacy === null) return {bots:[],chats:[],current:''}
@@ -40,6 +41,5 @@ export function readBotHistory(storage: Pick<Storage,'getItem'>): {bots:Bot[]; c
   checkChats(saved.chats)
   const chats = saved.chats
   if (!chats.some((c:StoredChat & {skill?:string;temperature?:number}) => c.draft || c.images.length || c.messages.length || c.temperature !== undefined || (c.skill && c.skill !== 'auto'))) return {bots:[],chats:[],current:''}
-  const bot = {id:crypto.randomUUID(), name:'Импорт', title:'Импорт', description:'Диалоги из предыдущей версии.', memoryEnabled:false}
-  return {bots:[bot], chats:chats.map((c:StoredChat) => ({...c,botId:bot.id})), current:saved.current}
+  return {bots:[], chats:chats.map((c:StoredChat) => ({...c,botId:''})), current:saved.current}
 }
