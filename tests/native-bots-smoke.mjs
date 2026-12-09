@@ -27,6 +27,7 @@ if(candidate){
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
+  await copyFile(join(built,'WebView2Loader.dll'),join(output,'WebView2Loader.dll'))
   await cp(join(built,'agent-runtime'),join(output,'agent-runtime'),{recursive:true})
   console.log('The separate preview was assembled without opening a window: '+output)
   process.exit(0)

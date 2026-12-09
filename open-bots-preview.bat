@@ -7,4 +7,4 @@ if not exist "%APP%" (
   pause
   exit /b 1
 )
-start "" "%APP%"
+for %%I in ("%APP%") do start "" /D "%%~dpI." "%APP%"
