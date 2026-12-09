@@ -285,6 +285,8 @@ function Test-InstalledChat([string]$Phase, [string]$Exe) {
 if ($newVersion -eq '1.7.0') {
     $cleanExe = Install-Version $candidate $newVersion -Clean
     Test-InstalledChat clean $cleanExe
+    # Reopen the same clean installation and its dedicated WebView profile.
+    Test-InstalledChat clean $cleanExe
     $uninstaller = Join-Path $destination 'uninstall.exe'
     $remove = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$destination" -WindowStyle Hidden -PassThru
     if (!$remove.WaitForExit(120000) -or $remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $cleanExe)) {

@@ -28,6 +28,37 @@ public static class DesktopInput {
         },IntPtr.Zero);
         return owner != IntPtr.Zero && PostMessage(owner,6002,IntPtr.Zero,(IntPtr)0x0205);
     }
+    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int left,top,right,bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int x,y; }
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetMenuString(IntPtr menu,uint position,System.Text.StringBuilder text,int size,uint flags);
+    [DllImport("user32.dll")] private static extern bool GetMenuItemRect(IntPtr owner,IntPtr menu,uint position,out Rect rect);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    public static bool ClickMenuItem(uint processId,string label) {
+        bool clicked=false;
+        EnumWindows((hwnd,_)=>{
+            uint pid; GetWindowThreadProcessId(hwnd,out pid);
+            var name=new System.Text.StringBuilder(100);
+            if(pid!=processId || GetClassName(hwnd,name,100)==0 || name.ToString()!="#32768") return true;
+            IntPtr menu=SendMessage(hwnd,0x01E1,IntPtr.Zero,IntPtr.Zero); // MN_GETHMENU
+            for(uint i=0; i<GetMenuItemCount(menu); i++) {
+                var text=new System.Text.StringBuilder(256);
+                GetMenuString(menu,i,text,text.Capacity,0x400); // MF_BYPOSITION
+                if(text.ToString().Replace("&","")!=label) continue;
+                Rect rect;
+                if(!GetMenuItemRect(IntPtr.Zero,menu,i,out rect)) continue;
+                Point point=new Point{x=(rect.left+rect.right)/2,y=(rect.top+rect.bottom)/2};
+                if (WindowFromPoint(point)!=hwnd || !SetCursorPos(point.x,point.y) || WindowFromPoint(point)!=hwnd) continue;
+                mouse_event(2,0,0,0,UIntPtr.Zero);
+                mouse_event(4,0,0,0,UIntPtr.Zero);
+                clicked=true;
+                return false;
+            }
+            return true;
+        },IntPtr.Zero);
+        return clicked;
+    }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
@@ -96,6 +127,13 @@ function Shell-Icon {
         }
     }
 }
+function Click-TrayExit {
+    for ($i=0; $i -lt 25; $i++) {
+        if ([DesktopInput]::ClickMenuItem($app.Id,'Выйти')) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
 function Quit-FromTray {
     $app.Refresh()
     if (!$app.CloseMainWindow()) { throw 'Could not close the installed application window.' }
@@ -113,22 +151,21 @@ function Quit-FromTray {
         }
         for ($i=0; $i -lt 25 -and !$icon; $i++) { Start-Sleep -Milliseconds 120; $icon=Shell-Icon }
     }
-    $quit = $null
+    $clicked = $false
     if ($icon) {
         try {
             $point=$icon.GetClickablePoint()
             [void][DesktopInput]::SetCursorPos([int]$point.X,[int]$point.Y)
             [DesktopInput]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
             [DesktopInput]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
-            $quit = Control 'Выйти' $type::MenuItem 3
+            $clicked = Click-TrayExit
         } catch { Write-Host 'Shell did not expose a clickable notification icon.' }
     }
-    if (!$quit) {
+    if (!$clicked) {
         if (![DesktopInput]::OpenNotificationMenu($app.Id)) { throw 'The installed app has no notification window.' }
-        $quit = Control 'Выйти' $type::MenuItem
+        if (!(Click-TrayExit)) { throw 'Could not click the Exit command in the installed notification menu.' }
         Write-Host 'Opened the installed notification menu through the shell callback.'
     }
-    Press $quit
     if (!$app.WaitForExit(15000)) { throw 'Full exit from the tray did not succeed.' }
 }
 $question = 'История проверки обновления'
