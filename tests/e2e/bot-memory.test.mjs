@@ -12,9 +12,11 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge',args:['--disable-gpu']})
   t.after(() => browser.close())
-  const page = await browser.newPage()
+  const page = await browser.newPage({viewport:{width:900,height:600}})
   page.setDefaultTimeout(5000)
   const turns=[]
+  const template=['Порядок ревью','1. Цель','2. Изменения','3. Проверки', 'Примечание: ' + 'детали '.repeat(95)].join('\n').trim()
+  const recall='Сохрани для будущих ревью тот порядок, о котором мы говорили'
   let markDelayed
   const delayedReady = new Promise(resolve=>{markDelayed=resolve})
   await page.addInitScript(() => {
@@ -27,7 +29,29 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   })
   await page.route('**/__msa-dev/models',route=>{
     const {messages}=route.request().postDataJSON()
+    if(messages[0].content.startsWith('Select relevant memory IDs')) {
+      const {query,candidates}=JSON.parse(messages[1].content)
+      const ids=['Подготовь замечания к патчу','Как оформить ревью?','Оформи дефект'].includes(query)
+        ? candidates.map(e=>e.id) : []
+      return route.fulfill({json:{data:{content:JSON.stringify({ids})}}})
+    }
     if(messages[0].content.startsWith('Extract ')) {
+      const payload=JSON.parse(messages.at(-1).content)
+      if (payload.message==='Начнём отчёт с поля «Среда».') {
+        return route.fulfill({json:{data:{content:JSON.stringify({copies:[{source:'current',start:'Среда',end:'Среда',evidence:'Начнём отчёт'}]})}}})
+      }
+      if (payload.message==='Следом идут «Шаги».') {
+        const old=payload.saved.find(row=>row.text==='Среда')
+        const parts=[{saved:old?.id},{source:'current',start:'Шаги',end:'Шаги'}]
+        return route.fulfill({json:{data:{content:JSON.stringify({copies:[{evidence:'Следом идут',replaces:old?.id,parts}]})}}})
+      }
+      if(payload.message===recall) {
+        const source=payload.context.findIndex(row=>row.role==='user' && row.content===template)
+        return route.fulfill({json:{data:{content:JSON.stringify({copies:[{source,evidence:'для будущих ревью'}]})}}})
+      }
+      if(payload.message==='Теперь в ревью нужны только выводы') {
+        return route.fulfill({json:{data:{content:JSON.stringify({facts:[{target:'memory',text:'В ревью нужны только выводы',evidence:'нужны только выводы',replaces:payload.saved?.find(e=>e.text.startsWith('Порядок ревью'))?.id}]})}}})
+      }
       if(messages.at(-1).content.includes('Основной язык Rust')) { markDelayed(route); return }
       if(JSON.parse(messages.at(-1).content).message==='Я каждый день работаю в Emacs') {
         return route.fulfill({json:{data:{content:JSON.stringify({facts:[{target:'memory',text:'Работаю в Emacs',evidence:'Emacs'}]})}}})
@@ -49,7 +73,8 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   const send=async text=>{
     await input.fill(text)
     await button('Отправить').click()
-    await page.waitForFunction(()=>document.querySelector('textarea[aria-label="Сообщение"]')?.value==='')
+    await page.waitForFunction(()=>document.querySelector('textarea[aria-label="Сообщение"]')?.value==='' &&
+      !!document.querySelector('button[aria-label="Отправить"]'))
   }
   await memory()
   assert.equal(await toggle.isChecked(),false)
@@ -84,6 +109,53 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   await send('Я каждый день работаю в Emacs')
   await memory()
   await button('Работаю в Emacs').click()
+  await button('Удалить факт').click()
+  await chat()
+  await send(template)
+  await send('Проверь одну опечатку в этом сообщении')
+  await send(recall)
+  await button('Новый чат бота').click()
+  await send('Подготовь замечания к патчу')
+  assert.ok(turns.at(-1)[0].content.includes(template))
+  await button('Новый чат бота').click()
+  await send('Сколько минут в часе?')
+  assert.ok(!turns.at(-1)[0].content.includes(template))
+  await memory()
+  await page.getByRole('button',{name:/^Порядок ревью/}).click()
+  const field=page.getByLabel('Факт',{exact:true})
+  assert.equal(await field.inputValue(),template)
+  assert.equal(await field.evaluate(el=>getComputedStyle(el).resize),'none')
+  await field.fill('Строка шаблона\n'.repeat(600))
+  assert.ok(await field.evaluate(el=>el.scrollHeight>el.clientHeight && el.clientHeight>=150 && el.clientWidth>=400))
+  assert.ok(await button('Сохранить факт').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
+  assert.ok(await page.getByRole('dialog').evaluate(el=>el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1))
+  await button('Отмена').click()
+  await button('Настройки').click()
+  await page.getByRole('switch',{name:'Тёмная тема'}).click()
+  await memory()
+  await page.getByRole('button',{name:/^Порядок ревью/}).click()
+  assert.equal(await field.inputValue(),template)
+  await field.fill('Длинная строка '.repeat(600))
+  assert.ok(await field.evaluate(el=>el.scrollHeight>el.clientHeight && el.scrollWidth<=el.clientWidth+1))
+  assert.ok(await button('Сохранить факт').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
+  await button('Отмена').click()
+  await chat()
+  await send('Теперь в ревью нужны только выводы')
+  await button('Новый чат бота').click()
+  await send('Как оформить ревью?')
+  assert.match(turns.at(-1)[0].content,/В ревью нужны только выводы/)
+  assert.ok(!turns.at(-1)[0].content.includes(template))
+  await memory()
+  await button('В ревью нужны только выводы').click()
+  await button('Удалить факт').click()
+  await chat()
+  await send('Начнём отчёт с поля «Среда».')
+  await send('Следом идут «Шаги».')
+  await button('Новый чат бота').click()
+  await send('Оформи дефект')
+  assert.ok(turns.at(-1)[0].content.includes('Среда\nШаги'))
+  await memory()
+  await button('Среда Шаги').click()
   await button('Удалить факт').click()
   await chat()
   await send('Основной язык Rust')

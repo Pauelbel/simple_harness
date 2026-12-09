@@ -1,6 +1,6 @@
 [package]
 name = "my-simple-ai"
-version = "1.7.2"
+version = "1.7.3"
 description = "Local Markdown workspace"
 authors = ["Simple Harness contributors"]
 edition = "2021"

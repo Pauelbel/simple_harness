@@ -70,7 +70,7 @@
         <label>Цель после сжатия<input type="number" class="control-field" min="64" placeholder={String(preset?.target ?? '')} bind:value={tuning.target} /></label>
         <label>Резерв ответа<input type="number" class="control-field" min="64" max="4096" placeholder={String(preset?.reserve ?? '')} bind:value={tuning.reserve} /></label>
         <label>Лимит резюме<input type="number" class="control-field" min="64" max="2048" placeholder={String(preset?.summaryLimit ?? '')} bind:value={tuning.summaryLimit} /></label>
-        <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="2048" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
+        <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="65536" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
           {#if isTauri()}{#key opening}<BotFileSettings botId={editing}/>{/key}{/if}
         </div>

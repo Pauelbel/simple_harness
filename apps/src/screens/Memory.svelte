@@ -47,7 +47,7 @@
     {/each}
   </div>
 </div>
-<dialog bind:this={dialog} aria-label="Запись памяти">
+<dialog class="memory-editor" bind:this={dialog} aria-label="Запись памяти">
   {#if draft}
     <form class="editor" onsubmit={e => { e.preventDefault(); void save() }}>
       <label>Запись<textarea rows="4" bind:value={draft.text} required maxlength="2200"></textarea></label>

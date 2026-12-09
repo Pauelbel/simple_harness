@@ -3,6 +3,7 @@
   import type { Bot } from '../lib/bot-history'
   import type { BotMemory } from '../lib/bot-memory.svelte'
   import type { MemoryEntry } from '../lib/bot-memory-store'
+  import { maxMemoryText } from '../lib/bot-memory-extraction'
   let {bot, memory, toggle, openSource}:{
     bot:Bot|undefined; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
   }=$props()
@@ -37,7 +38,7 @@
       onchange={e=>update(e.currentTarget.checked)} /> Запоминать между чатами</label>
     {#if error}<p role="alert">{error}</p>{/if}
     {#if bot.memoryEnabled}
-      <p class="hint">Запоминаются устойчивые факты после ответа. История чатов хранится отдельно.</p>
+      <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
       {#if memory.error(bot)}<p role="alert">{memory.error(bot)}</p>{/if}
       {#each entries as entry (entry.id)}
         <div class="memory-entry">
@@ -58,9 +59,10 @@
     <p class="hint">Сначала создайте бота в чате.</p>
   {/if}
 </section>
-<dialog bind:this={dialog} aria-label="Изменить факт бота">
-  <form onsubmit={e=>{e.preventDefault();save()}}>
-    <label>Факт<textarea class="control-field" rows="4" bind:value={text} maxlength="600" required></textarea></label>
+<dialog class="memory-editor" bind:this={dialog} aria-label="Изменить факт бота">
+  <form class="editor" onsubmit={e=>{e.preventDefault();save()}}>
+    <h2>Запись памяти</h2>
+    <label>Факт<textarea class="control-field" rows="8" bind:value={text} maxlength={maxMemoryText} required></textarea></label>
     {#if error}<p role="alert">{error}</p>{/if}
     <footer><button type="button" class="button danger" onclick={()=>save(true)}>Удалить факт</button>
       <button type="button" class="button" onclick={()=>dialog.close()}>Отмена</button>
@@ -71,5 +73,5 @@
   .memory-entry { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-block:7px; }
   .memory-entry .collection-row { flex:1; min-width:140px; overflow-wrap:anywhere; }
   .memory-toggle { display:flex; gap:6px; align-items:center; }
-  dialog textarea { display:block; min-width:min(310px,75vw); }
+  .memory-entry .collection-row { white-space:pre-wrap; text-align:start; }
 </style>

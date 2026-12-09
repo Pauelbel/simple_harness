@@ -35,7 +35,7 @@ export function budgetFor(requested = 32768, provider?:number, tuning?:BudgetTun
   const target=Math.min(Math.max(64,scale(targetBase)),trigger)
   return {window,reserve,maximum,trigger,target,
     summaryLimit:Math.max(64,scale(value(tuning?.summaryLimit,Math.min(2048,Math.floor(requested/16)),64,2048))),
-    memoryLimit:Math.max(64,scale(value(tuning?.memoryLimit,Math.min(2048,Math.floor(requested/16)),64,2048)))}
+    memoryLimit:Math.max(64,scale(value(tuning?.memoryLimit,Math.min(32768,Math.floor(requested/4)),64,65536)))}
 }
 function textRows(rows:readonly Message[]) {
   return rows.map(({role,content}) => ({role,content}))
