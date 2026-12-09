@@ -227,7 +227,7 @@ test('example skills work on first run, respect user edits and fit beside a comp
       return { width: el.parentElement.offsetWidth, step: buttons[1].offsetTop - buttons[0].offsetTop,
         fits:buttons.every(b => b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight) }
     })
-    assert.ok(layout.width <= 68 && layout.step <= 50 && layout.fits, JSON.stringify(layout))
+    assert.ok(layout.width >= 170 && layout.width <= 230 && layout.step <= 33 && layout.fits, JSON.stringify(layout))
   }
   assert.deepEqual(await select.locator('option').allTextContents(), ['Навыки · Авто', 'Без навыка', 'Краткий итог', 'Правка текста'])
   await button('Навыки').click()

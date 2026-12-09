@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { isTauri } from '@tauri-apps/api/core'
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
@@ -15,9 +15,10 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, library, memory, skills, systemPrompt, onSkills, onMemory }: {
+  let { active, library, memory, skills, systemPrompt, onSkills, onMemory, onSettings, navigation, tools, windowError }: {
     active: boolean; library: ModelLibrary; memory: Memory; skills: Skills; systemPrompt: string
-    onSkills: () => void; onMemory: () => void
+    onSkills: () => void; onMemory: () => void; onSettings: () => void
+    navigation: Snippet<[boolean]>; tools: Snippet; windowError: string
   } = $props()
   const chat = untrack(() => createDialogues(memory, skills, library))
   const profile = $derived(library.selected)
@@ -30,6 +31,10 @@
     : 'Температура ' + temperature.value.toLocaleString('ru-RU') + '. Чем выше уровень, тем разнообразнее ответы.')
   const waiting = $derived(chat.pending?.id === selected.id)
   const empty = $derived(!selected.messages.length && !waiting)
+  let tabIds = $state<string[]>([])
+  const tabs = $derived(chat.chats
+    .filter(c => c.id === selected.id || tabIds.includes(c.id))
+    .sort((a, b) => tabIds.indexOf(a.id) - tabIds.indexOf(b.id)))
   let query = $state('')
   let width = $state(220)
   let picking = $state(false)
@@ -62,9 +67,21 @@
   $effect(() => { if (chat.memoryNotice) followEnd() })
   function choose(id?: string) {
     error = query = ''
+    const previous = selected.id
     if (id) chat.select(id)
     else chat.create()
-    void tick().then(() => input.focus())
+    const next = chat.active.id
+    const kept = tabIds.filter(key => chat.chats.some(c => c.id === key))
+    tabIds = [...new Set([...kept, previous, next])].slice(-8)
+    void tick().then(() => input?.focus())
+  }
+  function closeTab(id: string) {
+    tabIds = tabIds.filter(key => key !== id)
+    if (id !== selected.id) return
+    const fallback = tabIds.at(-1)
+    if (fallback) chat.select(fallback)
+    else chat.create()
+    void tick().then(() => input?.focus())
   }
   async function pickModel() {
     picking = true
@@ -107,10 +124,32 @@
 {/snippet}
 
 <section class="chat-workspace" hidden={!active} aria-label="Чат с моделью" style:--history-width={width + 'px'}>
+  <div class="chat-brand"><Icon name="chat" size={17} />Simple Harness</div>
+  <header class="chat-toolbar">
+    <nav class="chat-tabs" aria-label="Открытые диалоги">
+      {#each tabs as item (item.id)}
+        <div class="chat-tab" class:current={item.id === selected.id}>
+          <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)} title={title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
+            onclick={() => choose(item.id)}>{title(item)}</button>
+          {#if item.id !== selected.id || tabs.length > 1}
+            <button type="button" class="chat-tab-close" title="Закрыть вкладку" aria-label={'Закрыть вкладку «' + title(item) + '»'}
+              onclick={() => closeTab(item.id)}>×</button>
+          {/if}
+        </div>
+      {/each}
+    </nav>
+    <button class="chat-tool" type="button" aria-label="Открыть новый диалог" title="Новый диалог"
+      disabled={chat.readOnly || adding} onclick={() => choose()}><Icon name="plus" size={17} /></button>
+    {@render tools()}
+    <button class="chat-tool chat-settings" type="button" title="Настройки" aria-label="Настройки"
+      onclick={onSettings}><Icon name="settings" size={18}/></button>
+  </header>
   <aside class="history" aria-label="Список чатов">
     <button class="new-chat" aria-label="Новый диалог" disabled={chat.readOnly || adding} onclick={() => choose()}>
       <Icon name="plus" size={18} />Новый диалог
     </button>
+    {@render navigation(true)}
+    <h2 class="history-title">История</h2>
     <label class="history-search"><Icon name="search" size={15}/>
       <input type="search" placeholder="Поиск по чатам" aria-label="Поиск по чатам" bind:value={query} />
     </label>
@@ -131,11 +170,12 @@
   </aside>
 
   <div class="conversation" class:is-empty={empty}>
+    {#if windowError}<p class="error-banner" role="alert">{windowError}</p>{/if}
     <div class="transcript" role="log" aria-label="Сообщения чата" bind:this={log}>
       <div class="turns">
         {#each selected.messages as item}
           {#if item.role === 'user'}
-            <div class="question">{item.content}{@render photos(item.images)}</div>
+            <div class="question"><span class="question-author">Вы</span>{item.content}{@render photos(item.images)}</div>
           {:else}
             <article class="answer">
               <div class="author"><Icon name="assistant" size={16} />{item.model || 'Ассистент'}{#if item.skill} · {item.skill}{/if}</div>
@@ -150,7 +190,7 @@
           {/if}
         {/each}
         {#if waiting && chat.pending}
-          <div class="question">{chat.pending.user.content}{@render photos(chat.pending.user.images)}</div>
+          <div class="question"><span class="question-author">Вы</span>{chat.pending.user.content}{@render photos(chat.pending.user.images)}</div>
           <article class="answer" aria-busy="true">
             <ReplyProgress preview={chat.pending.preview} onGrow={followEnd}/>
           </article>
@@ -175,7 +215,7 @@
             {/each}
           </div>
         {/if}
-        <textarea aria-label="Сообщение" rows="2" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
+        <textarea aria-label="Сообщение" rows="1" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
           placeholder={selected.images.length ? 'Подпись к изображению…' : 'Напишите сообщение…'}
           value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => { selected.draft = e.currentTarget.value; chat.save() }}
           onkeydown={e => {
