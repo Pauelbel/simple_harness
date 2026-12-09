@@ -98,5 +98,32 @@ test('ordinary sessions and bots have separate lists, shared tabs and saved avat
   const snapshot=await page.evaluate(()=>JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')))
   assert.equal(snapshot.chats.filter(c=>c.botId==='').length,2)
   assert.equal(snapshot.chats.filter(c=>c.botId===snapshot.bots[0].id).length,1)
+  await editor.getByRole('button',{name:'Отмена',exact:true}).click()
+  const remove=page.getByRole('menuitem',{name:'Удалить чат',exact:true})
+  const confirm=page.getByRole('dialog',{name:'Удаление диалога'})
+  await botTab.press('Shift+F10')
+  await remove.click()
+  await confirm.getByRole('button',{name:'Отмена',exact:true}).click()
+  await botTab.click({button:'right'})
+  await remove.click()
+  await page.evaluate(()=>{
+    const original=Storage.prototype.setItem
+    Storage.prototype.setItem=function(key,value) {
+      if (key==='simple-harness.dialogues.v2') {
+        Storage.prototype.setItem=original
+        throw new DOMException('Synthetic write failure','QuotaExceededError')
+      }
+      return original.call(this,key,value)
+    }
+  })
+  const deleteButton=confirm.getByRole('button',{name:'Удалить',exact:true})
+  await deleteButton.click()
+  await confirm.getByRole('alert').waitFor()
+  await deleteButton.click()
+  await botTab.waitFor({state:'detached'})
+  await page.reload()
+  assert.equal(await botTab.count(),0)
+  await button('Вкладка: Черновик сеанса').click()
+  assert.equal(await input.inputValue(),'Черновик сеанса')
   assert.doesNotMatch(JSON.stringify(messageRequests[0]),/Назначение бота/)
 })

@@ -228,7 +228,11 @@ try {
   assert.doesNotMatch(JSON.stringify(ordinary.messages),/Use tools/)
   await button('Боты').click()
   await botRow.click()
-  await page.getByRole('button',{name:'Вкладка: Read fixture',exact:true}).waitFor()
+  const tab = button('Вкладка: Read fixture')
+  await tab.press('Shift+F10')
+  await page.getByRole('menuitem',{name:'Удалить чат'}).click()
+  await page.getByRole('dialog',{name:'Удаление диалога'}).getByRole('button',{name:'Отмена'}).click()
+  await tab.waitFor()
   console.log('Native: scoped read, outside denial, edit decision, protected config and revocation passed.')
 } finally {
   if(app.exitCode===null && app.signalCode===null)app.kill()

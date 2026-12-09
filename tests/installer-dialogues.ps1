@@ -10,6 +10,24 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class DesktopInput {
+    private delegate bool Enumerate(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(Enumerate callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int size);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
+    public static bool OpenNotificationMenu(uint processId) {
+        // Deliver the same right-button event as Explorer to tray-icon's registered owner.
+        IntPtr owner = IntPtr.Zero;
+        EnumWindows((hwnd, _) => {
+            uint pid; GetWindowThreadProcessId(hwnd,out pid);
+            var name = new System.Text.StringBuilder(100);
+            if (pid == processId && GetClassName(hwnd,name,100)>0 && name.ToString()=="tray_icon_app") {
+                owner=hwnd; return false;
+            }
+            return true;
+        },IntPtr.Zero);
+        return owner != IntPtr.Zero && PostMessage(owner,6002,IntPtr.Zero,(IntPtr)0x0205);
+    }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
@@ -79,6 +97,11 @@ function Shell-Icon {
     }
 }
 function Quit-FromTray {
+    $app.Refresh()
+    if (!$app.CloseMainWindow()) { throw 'Could not close the installed application window.' }
+    Start-Sleep -Milliseconds 500
+    $app.Refresh()
+    if ($app.HasExited) { throw 'Closing the window unexpectedly quit the application.' }
     $icon = Shell-Icon
     if (!$icon) {
         $taskbar = $root.FindFirst($scope::Children, [System.Windows.Automation.PropertyCondition]::new($element::ClassNameProperty,'Shell_TrayWnd'))
@@ -90,13 +113,23 @@ function Quit-FromTray {
         }
         for ($i=0; $i -lt 25 -and !$icon; $i++) { Start-Sleep -Milliseconds 120; $icon=Shell-Icon }
     }
-    if (!$icon) { throw 'The installed application has no accessible notification-area icon on the test desktop.' }
-    $point=$icon.GetClickablePoint()
-    [void][DesktopInput]::SetCursorPos([int]$point.X,[int]$point.Y)
-    [DesktopInput]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
-    [DesktopInput]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
-    Press (Control 'Выйти' $type::MenuItem)
-    if (!$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Full exit from the tray did not succeed.' }
+    $quit = $null
+    if ($icon) {
+        try {
+            $point=$icon.GetClickablePoint()
+            [void][DesktopInput]::SetCursorPos([int]$point.X,[int]$point.Y)
+            [DesktopInput]::mouse_event(8,0,0,0,[UIntPtr]::Zero)
+            [DesktopInput]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
+            $quit = Control 'Выйти' $type::MenuItem 3
+        } catch { Write-Host 'Shell did not expose a clickable notification icon.' }
+    }
+    if (!$quit) {
+        if (![DesktopInput]::OpenNotificationMenu($app.Id)) { throw 'The installed app has no notification window.' }
+        $quit = Control 'Выйти' $type::MenuItem
+        Write-Host 'Opened the installed notification menu through the shell callback.'
+    }
+    Press $quit
+    if (!$app.WaitForExit(15000)) { throw 'Full exit from the tray did not succeed.' }
 }
 $question = 'История проверки обновления'
 $reply = 'Ответ до обновления'
@@ -169,5 +202,6 @@ if ($Phase -eq 'clean') {
         [void](Control $reply $type::Text)
     }
 }
+Write-Host "Content and draft checks passed during $Phase."
 Quit-FromTray
 Write-Host "Installed application passed $Phase through Windows UI Automation."

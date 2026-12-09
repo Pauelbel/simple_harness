@@ -137,3 +137,6 @@
 .answer .response-heading summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .answer .response-heading summary > span:last-child::before { content:'▸ '; }
 .answer .response-heading[open] summary > span:last-child::before { content:'▾ '; }
+
+.chat-tab-menu { inset: auto; margin: 0; }
+.chat-tab-menu:not(:popover-open) { display: none; }

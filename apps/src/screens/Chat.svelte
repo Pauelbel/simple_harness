@@ -67,6 +67,38 @@
   let adding = $state(false)
   let error = $state('')
   let deleting = $state('')
+  let deleteError = $state('')
+  let tabMenu: HTMLDivElement
+  let menuId = $state('')
+  let menuAnchor: HTMLButtonElement
+
+  function openTabMenu(event: MouseEvent | KeyboardEvent, id: string) {
+    event.preventDefault()
+    menuAnchor = event.currentTarget as HTMLButtonElement
+    const box = menuAnchor.getBoundingClientRect()
+    menuId = id
+    const x = event instanceof MouseEvent ? event.clientX : box.left
+    const y = event instanceof MouseEvent ? event.clientY : box.bottom
+    tabMenu.style.left = Math.max(4, Math.min(x, innerWidth - 152)) + 'px'
+    tabMenu.style.top = Math.max(4, Math.min(y, innerHeight - 42)) + 'px'
+    tabMenu.showPopover()
+    void tick().then(() => tabMenu.querySelector('button')?.focus())
+  }
+  function askDelete(id: string) {
+    if (chat.readOnly || adding || chat.isRunning(id)) return
+    deleteError = ''
+    deleting = id
+    dialog.showModal()
+  }
+  function confirmDelete() {
+    if (!chat.remove(deleting)) {
+      deleteError = chat.error || 'Не удалось удалить диалог.'
+      return
+    }
+    tabIds = tabIds.filter(id => id !== deleting)
+    dialog.close()
+    void tick().then(() => input?.focus())
+  }
   let dialog: HTMLDialogElement
   let picker: HTMLDialogElement
   let input = $state<HTMLTextAreaElement>()
@@ -190,6 +222,8 @@
         {@const owner = findBot(item.botId)}
         <div class="chat-tab" class:current={item.id === selected.id}>
           <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)} title={owner ? owner.title + ' · ' + title(item) : title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
+            aria-haspopup="menu" oncontextmenu={e => openTabMenu(e, item.id)}
+            onkeydown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) openTabMenu(e, item.id) }}
             onclick={() => choose(item.id)}>{#if owner}<BotAvatar avatar={owner.avatar} size={18}/>{/if}<span>{title(item)}</span></button>
           {#if item.id !== selected.id || tabs.length > 1}
             <button type="button" class="chat-tab-close" title="Закрыть вкладку" aria-label={'Закрыть вкладку «' + title(item) + '»'}
@@ -227,7 +261,7 @@
             <Icon name="chat" size={15} /><span>{label}</span>
           </button>
           <button class="list-delete" disabled={adding || chat.isRunning(item.id)} aria-label={'Удалить чат «' + label + '»'}
-            onclick={() => { deleting = item.id; dialog.showModal() }}><Icon name="trash" size={14}/></button>
+            onclick={() => askDelete(item.id)}><Icon name="trash" size={14}/></button>
         </div>
       {:else}{#if query}<p class="hint">Диалогов не найдено</p>{/if}{/each}
     </div>
@@ -381,10 +415,16 @@
 <dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
   {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}
 </dialog>
+<div class="entry-context chat-tab-menu" bind:this={tabMenu} popover="auto" role="menu" aria-label="Действия с чатом" tabindex="-1"
+  onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); tabMenu.hidePopover(); menuAnchor.focus() } }}>
+  <button type="button" role="menuitem" class="button quiet danger" disabled={chat.readOnly || adding || chat.isRunning(menuId)}
+    onclick={() => { tabMenu.hidePopover(); menuAnchor.focus(); askDelete(menuId) }}>Удалить чат</button>
+</div>
 <dialog bind:this={dialog} aria-label="Удаление диалога">
   <h2>Удалить диалог?</h2>
   <p class="hint">История и черновик этого диалога будут удалены.</p>
+  {#if deleteError}<p role="alert">{deleteError}</p>{/if}
   <footer><button class="button" onclick={() => dialog.close()}>Отмена</button>
-    <button class="button danger" onclick={() => { chat.remove(deleting); dialog.close() }}>Удалить</button>
+    <button class="button danger" onclick={confirmDelete}>Удалить</button>
   </footer>
 </dialog>

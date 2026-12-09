@@ -137,17 +137,23 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     select(chat.id)
   }
   function remove(id: string) {
-    if (running.has(id) || readOnly) return
-    inputs.delete(id)
+    if (running.has(id) || readOnly) return false
     const removed = chats.find(chat => chat.id === id)
-    if (!removed) return
+    if (!removed) return false
+    const previous = {chats, current}
     chats = chats.filter(chat => chat.id !== id)
     if (current === id) {
       const first = chats.find(chat => chat.botId === removed.botId) ?? blank(removed.botId)
       if (!chats.some(chat => chat.id === first.id)) chats.unshift(first)
       current = first.id
     }
-    save()
+    if (!save()) {
+      chats = previous.chats
+      current = previous.current
+      return false
+    }
+    inputs.delete(id)
+    return true
   }
   function recordTool(event:{runId:string;operation:string;status:string}) {
     const turn=[...running.values()].find(t=>t.runId===event.runId)

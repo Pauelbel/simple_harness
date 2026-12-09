@@ -273,9 +273,14 @@ Invoke-WebRequest -Uri $asset -OutFile $previous -MaximumRetryCount 3
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $baselineHashes[$oldVersion]) {
     throw "The downloaded $oldVersion installer differs from the published baseline."
 }
+$chatFailures = [System.Collections.Generic.List[string]]::new()
 function Test-InstalledChat([string]$Phase, [string]$Exe) {
     & node "$PSScriptRoot/installer-dialogues.mjs" $Phase $Exe $work.FullName
-    if ($LASTEXITCODE -ne 0) { throw "Installed chat verification failed during $Phase." }
+    if ($LASTEXITCODE -ne 0) {
+        $chatFailures.Add($Phase)
+        Write-Warning "Installed chat verification failed during $Phase."
+        if ($Phase -eq 'update') { throw 'Cannot inspect a replacement until the updater succeeds.' }
+    }
 }
 if ($newVersion -eq '1.7.0') {
     $cleanExe = Install-Version $candidate $newVersion -Clean
@@ -366,3 +371,5 @@ if ($newVersion -in '1.5.1', '1.6.0', '1.6.1', '1.7.0') {
     Write-Host 'Both memory documents survived the upgrade.'
 }
 Write-Host "Both installed releases opened the same note. Version $newVersion preserved its Markdown and storage setting."
+
+if ($chatFailures.Count) { throw "Installed chat checks failed: $($chatFailures -join ', ')." }
