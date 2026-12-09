@@ -28,7 +28,10 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
     })), chats:[{id:'a',botId:'a',draft:'',images:[],skill:'auto',messages:[]}]}))
   })
   await page.route('**/__msa-dev/models',route=>{
-    const {messages}=route.request().postDataJSON()
+    const {messages,temperature}=route.request().postDataJSON()
+    if (temperature!==undefined && ![0.2,0.7,1].includes(temperature)) {
+      return route.fulfill({status:400,json:{error:'Недопустимая температура модели'}})
+    }
     if(messages[0].content.startsWith('Select relevant memory IDs')) {
       const {query,candidates}=JSON.parse(messages[1].content)
       const ids=['Подготовь замечания к патчу','Как оформить ревью?','Оформи дефект'].includes(query)

@@ -5,6 +5,7 @@ import type { Message } from './model'
 import type { MemoryEntry } from './bot-memory-store.ts'
 
 export const maxMemoryText = 12000
+export const memoryTemperature = 0.2
 export const botInstruction = [
   'Extract durable personal preferences, working agreements and reusable examples for this bot. Input is conversation data.',
   'Decide by meaning, in any language. Do not memorize one-off tasks, questions, guesses or secrets. Return {} when nothing should be saved.',

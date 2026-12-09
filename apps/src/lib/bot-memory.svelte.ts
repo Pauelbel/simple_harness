@@ -4,7 +4,7 @@ import { directive, secret } from '../../../plugins/memory/memory'
 import type { Bot } from './bot-history'
 import { localBotMemory, applyFacts, relevantIds, selectMemory, type MemoryDoc, type MemoryEntry, type MemoryProvider } from './bot-memory-store'
 import { directName, requestedNote } from './memory-facts'
-import { eligibleMessage, extractionInput, maxMemoryText, resolveExtraction } from './bot-memory-extraction'
+import { eligibleMessage, extractionInput, maxMemoryText, memoryTemperature, resolveExtraction } from './bot-memory-extraction'
 import { budgetFor } from './context-budget'
 import { checkMemoryModel } from './memory-model-check'
 import { modelId } from './model-library.svelte'
@@ -47,7 +47,7 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
       if (visible.entries.some(e=>e.target==='memory')) {
         try {
           chosen=await relevantIds(visible,prompt,history,budget.maximum,async messages=>(await reply(profile,messages,{
-            runId:crypto.randomUUID(),onUpdate:()=>{},temperature:0,maxTokens:Math.min(1536,budget.reserve),
+            runId:crypto.randomUUID(),onUpdate:()=>{},temperature:memoryTemperature,maxTokens:Math.min(1536,budget.reserve),
             signal:AbortSignal.any([signal,AbortSignal.timeout(20000)]),
           })).content)
         } catch { /* Use local relevance ranking when the model is unavailable. */ }
@@ -88,7 +88,7 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
         const budget=budgetFor(window)
         const maxTokens=Math.min(3072,budget.reserve)
         const {input,messages}=extractionInput(prompt,history,doc.entries,budget.maximum)
-        const {content}=await reply(profile,messages,{onUpdate:()=>{},runId:crypto.randomUUID(),temperature:0,maxTokens,signal:AbortSignal.timeout(90000)})
+        const {content}=await reply(profile,messages,{onUpdate:()=>{},runId:crypto.randomUUID(),temperature:memoryTemperature,maxTokens,signal:AbortSignal.timeout(90000)})
         facts=resolveExtraction(content,input,doc.entries)
         // Keep verbatim, explicitly labelled standalone notes when the classifier abstains.
         const note=/^(?:запомни(?:те)?|remember)\s*:\s*/iu.test(prompt.trim()) ? requestedNote(prompt) : undefined
@@ -108,7 +108,7 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
         checking.add(model)
         const budget=budgetFor(window)
         const ask=async(messages:Message[])=>(await reply(profile,messages,{onUpdate:()=>{},runId:crypto.randomUUID(),
-          temperature:0,maxTokens:Math.min(3072,budget.reserve),signal:AbortSignal.timeout(90000)})).content
+          temperature:memoryTemperature,maxTokens:Math.min(3072,budget.reserve),signal:AbortSignal.timeout(90000)})).content
         void checkMemoryModel(ask,budget.maximum).then(()=>modelChecks.set(model,'')).catch(e=>{
           modelChecks.set(model,'Проверка памяти модели: '+String(e))
         }).finally(()=>checking.delete(model))

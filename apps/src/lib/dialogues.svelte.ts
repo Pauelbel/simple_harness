@@ -5,7 +5,7 @@ import { reply, type Answer, type Message, type Profile } from './model'
 import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
 import { botFields, botHistoryKey, legacyHistoryKey, readBotHistory, type Bot, type BotFields } from './bot-history'
-import { budgetFor, displayedUnits, inputUnits, prepareContext, type Summary, type BudgetTuning } from './context-budget'
+import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary, type BudgetTuning } from './context-budget'
 import type { BotMemory } from './bot-memory.svelte'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
@@ -209,7 +209,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       const before = chat.summary
       const system=instructions(systemPrompt,owner?.description,skill?.body)
       const mandatory=inputUnits([{role:'system',content:system},{role:'user',content:prompt || 'Опиши изображение.'}],images.length)
-      const memoryBudget={...budget,memoryLimit:Math.min(budget.memoryLimit,Math.max(0,budget.maximum-mandatory-128))}
+      const memoryBudget={...budget,memoryLimit:Math.min(budget.memoryLimit,Math.max(0,budget.maximum-mandatory-estimate(memoryPreamble)-2))}
       const prepared = await prepareContext({history:chat.messages, summary:before,
         instructions:system, prompt, budget, images:images.length,
         memory:owner ? await memory.snapshot(owner,profile,prompt,history,memoryBudget,controller.signal,()=>!!visibleBots.find(b=>b.id===owner.id)?.memoryEnabled) : undefined,
