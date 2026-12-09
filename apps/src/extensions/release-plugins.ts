@@ -27,9 +27,6 @@ export async function current() { return (await invoke<Receipt[]>('release_curre
 export async function install(id: PluginId, version: string) {
   return installed(await invoke<Receipt>('release_install', { id, version }))
 }
-export async function installFile(source: string) {
-  return installed(await invoke<Receipt>('release_install_file', { source }))
-}
 export async function enable(id: PluginId, enabled: boolean) {
   return installed(await invoke<Receipt>('release_enable', { id, enabled }))
 }

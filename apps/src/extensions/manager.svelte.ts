@@ -80,11 +80,6 @@ export function createExtensions() {
     async install(offer: CatalogPlugin) {
       remember(await backend().install(packageId(offer.manifest.id), offer.version))
     },
-    installFile: desktopPackages ? async (source: string) => {
-      backend()
-      if (!packageLab && builtins.has('package:' + JSON.parse(source)?.id)) throw Error('Этот раздел уже встроен в приложение.')
-      remember(await packages.installFile(source))
-    } : undefined,
     async enable(id: string, value: boolean) {
       remember(await backend().enable(packageId(id), value))
     },

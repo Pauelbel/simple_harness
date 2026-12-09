@@ -175,20 +175,14 @@ async function install(id) {
   if (upgrade && id === 'chat') return
   const version = JSON.parse(await readFile(join(root, 'plugins', id, 'package.json'), 'utf8')).version
   if (upgrade) await row(id).getByText('1.1.0', { exact:true }).waitFor()
-  if (live) await button(row(id), upgrade ? 'Обновить до ' + version : 'Подключить').click()
-  else {
-    const details = page.locator('details').filter({ hasText: 'Подключение из файла' })
-    if (!await details.evaluate(el => el.open)) await details.locator('summary').click()
-    await details.locator('input[type=file]').setInputFiles(join(root, 'plugins', id, 'package.json'))
-    await button(details, 'Проверить и подключить').click()
-  }
+  await button(row(id), upgrade ? 'Обновить до ' + version : 'Подключить').click()
   await row(id).getByText(version, { exact:true }).waitFor()
   await tab(listings[id][0]).waitFor()
   const shortcut = rail(listings[id][0])
   await tab(listings[id][0]).locator('svg path').waitFor()
   if (['models', 'memory'].includes(id)) assert.equal(await shortcut.count(), 0)
   else await shortcut.locator('svg path').waitFor()
-  console.log(upgrade ? 'Updated' : 'Installed', id, live ? 'from catalog' : 'from package.json')
+  console.log(upgrade ? 'Updated' : 'Installed', id, 'from catalog')
 }
 async function open(id, settingsOnly = false) {
   if (lifecycle) {

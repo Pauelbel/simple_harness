@@ -4,10 +4,7 @@
   import { interfaceFonts } from '../lib/interface-fonts'
   import { defaultSystemPrompt, promptLimit, type SystemPrompt } from '../lib/system-prompt.svelte'
 
-  import type { createExtensions } from '../extensions/manager.svelte'
-  import ExtensionSwitches from './ExtensionSwitches.svelte'
-  let { dark, font, zoom, disabled, onToggleTheme, onFont, extensions, systemPrompt }: {
-    extensions?: ReturnType<typeof createExtensions>
+  let { dark, font, zoom, disabled, onToggleTheme, onFont, systemPrompt }: {
     systemPrompt?: SystemPrompt
     dark: boolean
     font: string
@@ -68,7 +65,6 @@
       </footer>
     </section>
   {/if}
-  {#if extensions}<ExtensionSwitches {extensions}/>{/if}
 </div>
 
 <style>

@@ -333,11 +333,11 @@
         {:else if packageLab && settingsTab === 'plugins'}
           <ExtensionSettings modules={extensions.modules} catalog={extensions.catalog}
             catalogStatus={extensions.status} checking={extensions.checking} disabled={updating || settingsBusy}
-            onPackageFile={extensions.installFile} onReconnect={entry => extensions.enable(entry.manifest.id, true)}
+            onReconnect={entry => extensions.enable(entry.manifest.id, true)}
             onDisconnect={id => extensions.enable(id, false)} onDelete={extensions.remove}
             onApply={extensions.install} onRefresh={extensions.refresh} />
         {:else}
-          <GeneralSettings {zoom} {systemPrompt} extensions={!packageLab && desktopPackages ? extensions : undefined} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
+          <GeneralSettings {zoom} {systemPrompt} {dark} font={interfaceFont} disabled={updating} onToggleTheme={toggleTheme} onFont={changeInterfaceFont} />
         {/if}
       </div>
     {/if}

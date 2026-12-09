@@ -5,7 +5,7 @@ mod store;
 
 use crate::{
     transport::{http_client, read_response},
-    validation::{b64, parse_version},
+    validation::parse_version,
 };
 use contract::*;
 use std::{
@@ -108,50 +108,6 @@ pub async fn release_install(
     }
     let url = format!("{TAGS}/plugin-{id}-v{version}/plugins/{id}/package.json");
     let bytes = download(&url, MAX_PACKAGE).await?;
-    finish_install(&app, &host, &id, start, &key, &envelope, &bytes)
-}
-
-// External files can carry their own catalog. Plain packages use the built-in
-// or current publisher catalog, preserving independent updates.
-fn file_package(source: &str) -> Result<(String, Option<Vec<u8>>, Vec<u8>)> {
-    if source.len() > MAX_RECEIPT + 128 {
-        return Err(BAD_PACKAGE.into());
-    }
-    #[derive(serde::Deserialize)]
-    struct Header {
-        id: String,
-        catalog: Option<String>,
-        package: Option<String>,
-    }
-    let header: Header = serde_json::from_str(source).map_err(|_| BAD_PACKAGE)?;
-    if !supported(&header.id) {
-        return Err(BAD_PACKAGE.into());
-    }
-    let (catalog, bytes) = match (header.catalog, header.package) {
-        (Some(catalog), Some(bytes)) => (
-            Some(b64(&catalog, MAX_CATALOG).ok_or(BAD_CATALOG)?),
-            b64(&bytes, MAX_PACKAGE).ok_or(BAD_PACKAGE)?,
-        ),
-        (None, None) if source.len() <= MAX_PACKAGE => (None, source.as_bytes().to_vec()),
-        _ => return Err(BAD_PACKAGE.into()),
-    };
-    Ok((header.id, catalog, bytes))
-}
-
-#[tauri::command]
-pub async fn release_install_file(
-    app: AppHandle,
-    host: State<'_, ReleasePlugins>,
-    source: String,
-) -> Result<Installed> {
-    let (id, catalog, bytes) = file_package(&source)?;
-    let start = host.begin(&id)?;
-    let key = trusted_key()?;
-    let envelope = match catalog {
-        Some(catalog) => catalog,
-        None if bundled(&id) == Some(bytes.as_slice()) => BUNDLED_CATALOG.to_vec(),
-        None => catalog_source().await?,
-    };
     finish_install(&app, &host, &id, start, &key, &envelope, &bytes)
 }
 

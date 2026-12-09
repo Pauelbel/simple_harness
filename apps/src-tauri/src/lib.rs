@@ -104,7 +104,6 @@ pub fn run() {
                     extensions::release_offers,
                     extensions::release_current,
                     extensions::release_install,
-                    extensions::release_install_file,
                     extensions::release_enable,
                     extensions::release_remove,
                     extensions::actions::release_model_request,

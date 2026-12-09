@@ -253,14 +253,9 @@ fn independent_package_uses_the_same_signature_and_activation_checks() {
     let bytes = serde_json::to_vec(&pkg).unwrap();
     offer["sha256"] = json!(hex_digest(&bytes));
     let catalog = sign_catalog(&signer, &[offer]);
-    let source =
-        json!({"id":id,"catalog":STANDARD.encode(&catalog),"package":STANDARD.encode(&bytes)});
-    let (name, envelope, contents) = file_package(&source.to_string()).unwrap();
-    assert_eq!(name, id);
-    let envelope = envelope.expect("signed catalog from the file");
-    assert!(commit(&file, id, &[0; 32], &envelope, &contents).is_err());
+    assert!(commit(&file, id, &[0; 32], &catalog, &bytes).is_err());
     assert!(!file.exists());
-    commit(&file, id, key, &envelope, &contents).unwrap();
+    commit(&file, id, key, &catalog, &bytes).unwrap();
     assert_eq!(installed_in(dir.path(), key).unwrap()[0].id, id);
     assert!(active_at(dir.path(), id, key).is_ok());
     set_enabled(&file, id, key, false).unwrap();

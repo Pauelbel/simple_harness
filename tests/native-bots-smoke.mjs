@@ -23,7 +23,7 @@ const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.to
   {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
 if(build.status!==0) throw build.error??Error('Native build failed')
 if(candidate){
-  const output=join(target,'..','bots-ready')
+  const output=join(target,'..','bots-ready-v2')
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
@@ -82,6 +82,14 @@ try {
   const page=context.pages()[0]??await context.waitForEvent('page',{timeout:5000})
   await page.waitForURL(u=>u.hostname==='tauri.localhost')
   page.setDefaultTimeout(5000)
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
+  assert.equal(await page.getByRole('button',{name:'Подключить из файла',exact:true}).count(),0)
+  assert.equal(await page.getByRole('heading',{name:'Расширения',exact:true}).count(),0)
+  const rejected = await page.evaluate(async () => {
+    try { await window.__TAURI_INTERNALS__.invoke('release_install_file',{source:'{}'}); return '' }
+    catch (error) { return String(error) }
+  })
+  assert.match(rejected,/not found|unknown|не найден/i)
   const bot='00000000-0000-0000-0000-000000000001'
   await page.evaluate(({bot,port})=>{
     localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:'+port,model:'fixture'}))
