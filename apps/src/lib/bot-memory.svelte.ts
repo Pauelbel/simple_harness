@@ -3,7 +3,7 @@ import { SvelteMap } from 'svelte/reactivity'
 import { directive, secret } from '../../../plugins/memory/memory'
 import type { Bot } from './bot-history'
 import { localBotMemory, applyFacts, selectMemory, type MemoryDoc, type MemoryEntry, type MemoryProvider } from './bot-memory-store'
-import { canLearn, directName, instruction, parseFacts, recentContext } from './memory-facts'
+import { canLearn, directName, instruction, parseFacts, recentContext, requestedNote } from './memory-facts'
 import { budgetFor, inputUnits } from './context-budget'
 import { reply, type Message, type Profile } from './model'
 
@@ -16,7 +16,7 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
   function invalidate(id:string) { revisions.set(id,revision(id)+1); docs.delete(id); errors.delete(id) }
   function load(bot:Bot) {
     if (!bot.memoryEnabled) return
-    try { if (!docs.has(bot.id)) docs.set(bot.id,provider.read(bot.id)); errors.delete(bot.id) }
+    try { if (!docs.has(bot.id)) docs.set(bot.id,provider.read(bot.id)) }
     catch (e) { errors.set(bot.id,String(e)) }
   }
   function current(bot:Bot) {
@@ -57,8 +57,10 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
       const user=doc.entries.filter(e=>e.target==='user').map(e=>e.text).slice(-20)
       const memory=doc.entries.filter(e=>e.target==='memory').map(e=>e.text).slice(-20)
       const direct=directName(prompt)
+      const note=requestedNote(prompt)
       let facts
       if (direct) facts=[{target:'user' as const,text:direct,previous:user.find(x=>/^Меня зовут /iu.test(x))??''}]
+      else if (note) facts=[{target:'memory' as const,text:note,previous:''}]
       else {
         const budget=budgetFor(window)
         const maxTokens=Math.min(1024,budget.reserve)
@@ -74,6 +76,9 @@ export function createBotMemory(provider:MemoryProvider=localBotMemory(localStor
         } while (true)
         const {content}=await reply(profile,messages,{onUpdate:()=>{},runId:crypto.randomUUID(),maxTokens})
         facts=parseFacts(content,prompt)
+        if (!facts.length && /^(?:пожалуйста[,\s]+|please\s+)?(?:запомни(?:те)?|remember)(?:[\s,:.!]|$)/iu.test(prompt.trim())) {
+          throw Error('Уточните, какой факт запомнить, например «Запомни: наш редактор — Vim».')
+        }
       }
       if (!live()) return
       const next=applyFacts(doc,facts,source)

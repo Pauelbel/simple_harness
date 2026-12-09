@@ -4,7 +4,7 @@
   import BotAvatarPicker from './BotAvatarPicker.svelte'
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
   import BotFileSettings from './BotFileSettings.svelte'
-  import type { BudgetTuning } from '../lib/context-budget'
+  import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
   let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>void; library:ModelLibrary} = $props()
@@ -16,6 +16,10 @@
   let providerWindow = $state<number|undefined>()
   let avatar = $state<BotAvatar>({...defaultAvatar})
   let tuning = $state<BudgetTuning>({})
+  const preset = $derived.by(() => {
+    try { return budgetFor(contextWindow, undefined, {reserve:tuning.reserve, trigger:tuning.trigger}) }
+    catch { return undefined }
+  })
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot, showAdvanced = false) {
     editing = bot?.id
@@ -61,12 +65,12 @@
       <label>Фактическое окно модели, если известно<input type="number" class="control-field" min="1024" max="131072" step="1" bind:value={providerWindow} placeholder="Например, 65536" /></label>
       <details>
         <summary>Порог и лимиты сжатия</summary>
-        <p class="hint">Пустое поле оставляет значение пресета. Единица измерения — токены.</p>
-        <label>Начать сжатие при<input type="number" class="control-field" min="128" bind:value={tuning.trigger} /></label>
-        <label>Цель после сжатия<input type="number" class="control-field" min="64" bind:value={tuning.target} /></label>
-        <label>Резерв ответа<input type="number" class="control-field" min="64" max="4096" bind:value={tuning.reserve} /></label>
-        <label>Лимит резюме<input type="number" class="control-field" min="64" max="2048" bind:value={tuning.summaryLimit} /></label>
-        <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="2048" bind:value={tuning.memoryLimit} /></label>
+        <p class="hint">Подсказки показывают значения по умолчанию для рабочего окна, в токенах. Очистите поле, чтобы вернуть это значение.</p>
+        <label>Начать сжатие при<input type="number" class="control-field" min="128" placeholder={String(preset?.trigger ?? '')} bind:value={tuning.trigger} /></label>
+        <label>Цель после сжатия<input type="number" class="control-field" min="64" placeholder={String(preset?.target ?? '')} bind:value={tuning.target} /></label>
+        <label>Резерв ответа<input type="number" class="control-field" min="64" max="4096" placeholder={String(preset?.reserve ?? '')} bind:value={tuning.reserve} /></label>
+        <label>Лимит резюме<input type="number" class="control-field" min="64" max="2048" placeholder={String(preset?.summaryLimit ?? '')} bind:value={tuning.summaryLimit} /></label>
+        <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="2048" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
           {#if isTauri()}{#key opening}<BotFileSettings botId={editing}/>{/key}{/if}
         </div>

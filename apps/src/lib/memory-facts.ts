@@ -33,6 +33,15 @@ export function directName(message: string) {
   if (name && !/^(?:не|так|как|тоже|иначе|туда|домой|на|в)$/iu.test(name)) return 'Меня зовут ' + name
 }
 
+// A self-contained note supplied after “remember” can be stored verbatim.
+export function requestedNote(message: string) {
+  const match = message.trim().match(/^(?:(?:пожалуйста|please)[,\s]+)?(?:запомни(?:те)?|remember)[\s,:—-]+(?:(?:что|that)\s+)?(.+)$/iu)
+  if (!match || !canLearn(message)) return
+  const text = cleanFact(match[1])
+  if (!text || uncertain.test(text) || filler.test(text) || /^(?:что\s+)?(?:это|этот факт|об этом|this|that|it)[.!…]*$/iu.test(text)) return
+  return text
+}
+
 export function recentContext(history: readonly Message[]) {
   const context: Message[] = []
   // Keep whole exchanges together so a filtered question cannot leave a misleading answer.

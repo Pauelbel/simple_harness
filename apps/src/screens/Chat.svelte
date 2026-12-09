@@ -9,6 +9,7 @@
   import type { BudgetTuning } from '../lib/context-budget'
   import type { BotFields } from '../lib/bot-history'
   import BotEditor from './BotEditor.svelte'
+  import DeleteDialog from '../lib/DeleteDialog.svelte'
   import BotAvatar from './BotAvatar.svelte'
   import type { Skills } from '../lib/skills.svelte'
   import Models from './Models.svelte'
@@ -29,6 +30,8 @@
     ? library.saved.find(item => modelId(item) === bot.modelId) ?? {...library.selected, model:''}
     : library.selected)
   let botEditor: BotEditor
+  let botDelete: DeleteDialog
+  let deletingBot = ''
   const findBot = (id: string) => chat.bots.find(item => item.id === id)
   const initialScope = () => chat.bot ? 'bots' as const : 'sessions' as const
   const tabsKey = 'simple-harness.chat-tabs.v1'
@@ -275,6 +278,11 @@
             </button>
             <button type="button" class="chat-tool" aria-label={'Настройки бота: '+item.title} title="Настройки бота"
               disabled={chat.readOnly} onclick={()=>botEditor.open(item)}><Icon name="settings" size={15}/></button>
+            <button type="button" class="chat-tool" aria-label={'Удалить бота: '+item.title} title="Удалить бота"
+              disabled={chat.readOnly} onclick={()=>{
+                deletingBot = item.id
+                void botDelete.open('Убрать «'+item.title+'» из списка ботов? Его чаты и вкладка памяти будут скрыты.')
+              }}><Icon name="trash" size={15}/></button>
           </div>
         {:else}
           <p class="hint">Ботов пока нет.</p>
@@ -412,6 +420,7 @@
 {/snippet}
 
 <BotEditor bind:this={botEditor} save={storeBot} {library} />
+<DeleteDialog bind:this={botDelete} heading="Удалить бота?" onDelete={() => chat.removeBot(deletingBot)}/>
 <dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
   {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}
 </dialog>

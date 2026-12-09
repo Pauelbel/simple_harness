@@ -36,8 +36,10 @@
   const library = createModelLibrary()
   const botMemory = createBotMemory()
   const chat = createDialogues(skills,library,botMemory)
+  let memoryTab = $state('')
+  const memoryOwner = $derived(chat.bots.find(bot => bot.id === memoryTab))
   function openMemorySource(id:string) {
-    if (!chat.chats.some(c=>c.id===id && c.botId===chat.bot?.id)) return
+    if (!memoryOwner || !chat.chats.some(c=>c.id===id && c.botId===memoryOwner.id)) return
     chat.select(id)
     changeSection('chat')
   }
@@ -88,6 +90,7 @@
     if (settingsBusy || note?.openingNote) return
     if (section === 'notes' && next !== 'notes') notebook?.leave()
     createSkill = next === 'skills' && startSkill
+    if (next === 'memory' && section !== next) memoryTab = chat.bot?.id ?? ''
     section = next
   }
 
@@ -300,9 +303,20 @@
     {#if section === 'skills'}
       <Skills {skills} {createSkill}/>
     {:else if section === 'memory'}
-      <div class="settings-content">
-        <BotMemory bot={chat.bot} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>
-        <Memory {memory}/>
+      <div class="settings-panel">
+        <nav class="settings-nav memory-tabs" aria-label="Разделы памяти">
+          <button class="button" class:primary={!memoryOwner} aria-pressed={!memoryOwner}
+            onclick={() => memoryTab = ''}>Общая память</button>
+          {#each chat.bots as bot (bot.id)}
+            <button class="button" class:primary={bot.id === memoryOwner?.id} aria-pressed={bot.id === memoryOwner?.id}
+              title={bot.title} onclick={() => memoryTab = bot.id}>{bot.title}</button>
+          {/each}
+        </nav>
+        {#if memoryOwner}
+          {#key memoryOwner.id}<BotMemory bot={memoryOwner} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>{/key}
+        {:else}
+          <Memory {memory}/>
+        {/if}
       </div>
     {:else if section === 'settings' || section.startsWith('plugin:')}
       <div class="settings-panel">

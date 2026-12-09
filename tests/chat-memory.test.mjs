@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { directName, recentContext, parseFacts, canLearn } from '../apps/src/lib/memory-facts.ts'
+import { directName, recentContext, parseFacts, canLearn, requestedNote } from '../apps/src/lib/memory-facts.ts'
+
+test('explicit notes strip the request and keep only eligible user text', () => {
+  assert.equal(requestedNote('Пожалуйста, запомни, что у нас сборки по пятницам.'),'у нас сборки по пятницам.')
+  assert.equal(requestedNote('Remember that our editor is Vim'),'our editor is Vim')
+  for (const prompt of ['Запомни это','Запомни: мой пароль — test','Запомни: возможно, мы переедем','Кто работает в Vim?']) {
+    assert.equal(requestedNote(prompt),undefined)
+  }
+})
 
 test('simple introductions are reliable even if the provider cannot extract JSON', () => {
   assert.equal(directName('Запомни, что меня зовут братишка.'), 'Меня зовут братишка')

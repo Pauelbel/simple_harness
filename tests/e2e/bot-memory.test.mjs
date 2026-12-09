@@ -29,6 +29,9 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
     const {messages}=route.request().postDataJSON()
     if(messages[0].content.startsWith('Extract ')) {
       if(messages.at(-1).content.includes('Основной язык Rust')) { markDelayed(route); return }
+      if(JSON.parse(messages.at(-1).content).message==='Я каждый день работаю в Emacs') {
+        return route.fulfill({json:{data:{content:JSON.stringify({facts:[{target:'memory',text:'Работаю в Emacs',evidence:'Emacs'}]})}}})
+      }
       return route.fulfill({json:{data:{content:'{"facts":[]}'}}})
     }
     turns.push(messages)
@@ -36,7 +39,10 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   })
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name=>page.getByRole('button',{name,exact:true})
-  const memory=()=>button('Память').click()
+  const memory=async()=>{
+    await button('Память').click()
+    await page.getByRole('navigation',{name:'Разделы памяти'}).getByRole('button',{name:'Бот a'}).click()
+  }
   const chat=()=>button('Чат').click()
   const toggle=page.getByRole('switch',{name:'Запоминать между чатами'})
   const input=page.getByLabel('Сообщение',{exact:true})
@@ -62,9 +68,22 @@ test('opt-in memory travels between one bot’s chats; edits, deletion and disab
   await button('Бот b').click()
   await send('Кто я?')
   assert.doesNotMatch(turns.at(-1)[0].content,/Павел/)
-  await button('Бот a').click()
+  await memory()
+  await button('Открыть источник').click()
+  assert.equal(await button('Бот a').getAttribute('aria-current'),'page')
+  await page.getByRole('log').getByText('Меня зовут Павел',{exact:false}).waitFor()
   await memory()
   await button('Пользователь — Павел Б.').click()
+  await button('Удалить факт').click()
+  await chat()
+  await send('Запомни: наш редактор — Vim')
+  await memory()
+  await button('наш редактор — Vim').click()
+  await button('Удалить факт').click()
+  await chat()
+  await send('Я каждый день работаю в Emacs')
+  await memory()
+  await button('Работаю в Emacs').click()
   await button('Удалить факт').click()
   await chat()
   await send('Основной язык Rust')

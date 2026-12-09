@@ -17,6 +17,7 @@ test('ordinary sessions and bots have separate lists, shared tabs and saved avat
   const messageRequests=[]
   await page.route('**/__msa-dev/models', async route=>{
     const data=route.request().postDataJSON()
+    if (data.messages?.[0]?.content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{"facts":[]}'}}})
     if(data.messages) messageRequests.push(data.messages)
     await route.fulfill({json:{data:{content:'Ответ для проверки'}}})
   })

@@ -49,6 +49,9 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
   type Turn = { id:string; runId:string; user:Entry; preview?:Answer; stopping?:boolean; compressing?:boolean; compacted?:boolean; units?:number; controller:AbortController }
   const running = new SvelteMap<string, Turn>()
   const inputs = new SvelteMap<string, {units:number;compacted:boolean}>()
+  const visibleBots = $derived(bots.filter(bot => !bot.archived))
+  const archivedIds = $derived(new Set(bots.filter(bot => bot.archived).map(bot => bot.id)))
+  const visibleChats = $derived(chats.filter(chat => !archivedIds.has(chat.botId)))
   restore()
   function restore() {
     try {
@@ -61,10 +64,10 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       }
       bots = saved.bots
       chats = saved.chats as Dialogue[]
-      current = chats.find(c => c.id === saved.current)?.id ?? chats[0]?.id ?? ''
+      current = visibleChats.find(c => c.id === saved.current)?.id ?? visibleChats[0]?.id ?? ''
       if (!current) {
         const first = blank('')
-        chats = [first]
+        chats.unshift(first)
         current = first.id
       }
       if (localStorage.getItem(botHistoryKey) === null && localStorage.getItem(legacyHistoryKey) !== null) save()
@@ -85,12 +88,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     } catch { error = 'Не удалось сохранить чат. Освободите место в истории.'; return false }
   }
   function select(id: string) {
-    if (!chats.some(chat => chat.id === id)) return
+    if (!visibleChats.some(chat => chat.id === id)) return
     current = id
     save()
   }
   function selectBot(id: string) {
-    if (!bots.some(item => item.id === id) || active.botId === id) return
+    if (!visibleBots.some(item => item.id === id) || active.botId === id) return
     const existing = chats.find(chat => chat.botId === id)
     if (existing) return select(existing.id)
     const chat = blank(id)
@@ -103,10 +106,10 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     budgetFor(contextWindow,providerWindow,tuning)
     const old = {bots:[...bots], chats:[...chats], current}
     if (id) {
-      if (!bots.some(item => item.id === id)) throw Error('Бот не найден.')
+      if (!visibleBots.some(item => item.id === id)) throw Error('Бот не найден.')
       bots = bots.map(item => item.id === id ? {...item, ...next, modelId, contextWindow, providerWindow,tuning} : item)
     } else {
-      const created = {id:crypto.randomUUID(), ...next, memoryEnabled:false}
+      const created = {id:crypto.randomUUID(), ...next, memoryEnabled:true}
       const first = blank(created.id)
       bots.push(created)
       chats.unshift(first)
@@ -120,14 +123,32 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     }
   }
   function setMemory(id:string, enabled:boolean) {
-    if (readOnly || !bots.some(b=>b.id===id)) throw Error('Бот недоступен.')
+    if (readOnly || !visibleBots.some(b=>b.id===id)) throw Error('Бот недоступен.')
     const before=bots
     bots=bots.map(b=>b.id===id?{...b,memoryEnabled:enabled}:b)
     if (!save()) { bots=before; throw Error(error) }
     memory.invalidate(id)
   }
+  function removeBot(id:string) {
+    if (readOnly || !visibleBots.some(bot => bot.id === id)) throw Error('Бот недоступен.')
+    if (chats.some(chat => chat.botId === id && running.has(chat.id))) throw Error('Сначала остановите ответы бота.')
+    const before = {bots, chats, current}
+    bots = bots.map(bot => bot.id === id ? {...bot, archived:true} : bot)
+    if (active.botId === id) {
+      const next = visibleChats[0] ?? blank('')
+      if (!visibleChats.length) chats = [next, ...chats]
+      current = next.id
+    }
+    if (!save()) {
+      bots = before.bots
+      chats = before.chats
+      current = before.current
+      throw Error(error)
+    }
+    memory.invalidate(id)
+  }
   function create(botId = active.botId, exclude?:string) {
-    if (readOnly || (botId && !bots.some(item=>item.id===botId))) return
+    if (readOnly || (botId && !visibleBots.some(item=>item.id===botId))) return
     const owned = chats.filter(chat => chat.botId === botId)
     const unused = owned.find(chat => chat.id!==exclude && !running.has(chat.id) && !chat.messages.length && !chat.draft && !chat.images.length && !chat.lastRun && chat.temperature===undefined && chat.skill==='auto')
     if (unused) return select(unused.id)
@@ -229,15 +250,15 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     } finally {
       running.delete(chat.id)
       if (save() && completed && owner) memory.observe(owner,{chat:chat.id,turn:user.turnId!},profile,prompt,history,
-        budgetFor(owner?.contextWindow,owner?.providerWindow,owner?.tuning).window,()=>!!bots.find(b=>b.id===owner.id)?.memoryEnabled)
+        budgetFor(owner?.contextWindow,owner?.providerWindow,owner?.tuning).window,()=>!!visibleBots.find(b=>b.id===owner.id)?.memoryEnabled)
     }
   }
 
   return {
     get active() { return active },
     get bot() { return bot },
-    get bots() { return bots },
-    get chats() { return chats },
+    get bots() { return visibleBots },
+    get chats() { return visibleChats },
     get pending() { return running.get(active.id) },
     get hasActive() { return !!current },
     contextMeter(systemPrompt:string) {
@@ -256,6 +277,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     isRunning: (id:string) => running.has(id),
     get error() { return error },
     get readOnly() { return readOnly },
-    save, select, selectBot, storeBot, setMemory, create, remove, send, stop, recordTool,
+    save, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool,
   }
 }
