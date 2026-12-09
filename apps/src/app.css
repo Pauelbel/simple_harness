@@ -136,9 +136,6 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--accent); ou
 }
 .folder-setting:hover:not(:disabled) { background: var(--hover); }
 .settings-nav { display: flex; flex: none; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.memory-tabs { flex-wrap: nowrap; overflow-x: auto; }
-.memory-tabs .button { flex: none; }
-.memory-tabs [aria-pressed="true"] { font-weight: 600; }
 .topbar { min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 10px; border-bottom: 1px solid var(--border); }
 .title-block { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
 .title-block h1 { flex-shrink: 0; margin: 0; font-size: 13px; font-weight: 600; }

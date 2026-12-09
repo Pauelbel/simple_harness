@@ -361,4 +361,7 @@
 
 <style>
   .rail { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+  .memory-tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .memory-tabs .button { flex: none; }
+  .memory-tabs [aria-pressed="true"] { font-weight: 600; }
 </style>
