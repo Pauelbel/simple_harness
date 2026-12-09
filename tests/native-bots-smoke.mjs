@@ -23,7 +23,7 @@ const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.to
   {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
 if(build.status!==0) throw build.error??Error('Native build failed')
 if(candidate){
-  const output=join(target,'..','bots-ready-v2')
+  const output=join(target,'..','bots-ready-v3')
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))

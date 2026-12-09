@@ -64,8 +64,8 @@
 </dialog>
 
 <style>
-  .bot-editor { width:min(360px,75vw); max-height:72vh; overflow:auto; display:grid; gap:9px; }
+  .bot-editor { width:100%; min-width:0; max-height:72vh; overflow:auto; display:grid; grid-template-columns:minmax(0,1fr); gap:9px; }
   .bot-editor h2 { margin:0 0 4px; }
-  .bot-editor label { display:grid; gap:4px; font-size:13px; }
+  .bot-editor label { display:grid; min-width:0; gap:4px; font-size:13px; }
   .bot-editor textarea { resize:vertical; }
 </style>

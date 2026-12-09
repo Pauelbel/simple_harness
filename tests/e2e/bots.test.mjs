@@ -25,6 +25,16 @@ test('two bots, four chats, scoped history, editable settings and restart', asyn
   await page.getByRole('heading',{name:'Создайте первого бота'}).waitFor()
   async function create(letter) {
     await button('Новый бот').click()
+    const modal = page.getByRole('dialog',{name:'Новый бот',exact:true})
+    const gaps = await modal.evaluate(el => {
+      const bounds = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      const edge = bounds.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth)
+      return [...el.querySelectorAll('input, textarea, button[type=submit]')]
+        .map(control => Math.abs(edge - control.getBoundingClientRect().right))
+    })
+    assert.ok(gaps.length === 4 && gaps.every(gap=>gap<=2), JSON.stringify(gaps))
+    if (letter === 'A' && process.env.HARNESS_FORM_SCREENSHOT) await modal.screenshot({path:process.env.HARNESS_FORM_SCREENSHOT})
     await page.getByLabel('Имя',{exact:true}).fill(letter)
     await page.getByLabel('Заголовок',{exact:true}).fill('Бот ' + letter)
     await page.getByLabel('Описание',{exact:true}).fill('Описание ' + letter)
