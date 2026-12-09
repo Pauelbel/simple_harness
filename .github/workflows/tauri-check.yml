@@ -171,6 +171,35 @@ jobs:
           fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
+  verify_published_update:
+    if: (github.ref_type == 'tag' && github.ref_name == 'v1.7.0') || inputs.release_tag == 'v1.7.0'
+    needs: publish
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v1.7.0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the public installer and update from 1.6.1 through Settings
+        working-directory: apps
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $manifest = Invoke-RestMethod 'https://github.com/Pauelbel/simple_harness/releases/latest/download/latest.json'
+          $url = 'https://github.com/Pauelbel/simple_harness/releases/download/v1.7.0/Simple-Harness_windows-x86_64-setup.exe'
+          $update = $manifest.platforms.'windows-x86_64'
+          if ($manifest.version -ne '1.7.0' -or $update.url -ne $url) { throw 'Unexpected public updater manifest.' }
+          $sig = (Invoke-WebRequest "$url.sig").Content
+          if ($sig -is [byte[]]) { $sig = [Text.Encoding]::UTF8.GetString($sig) }
+          if (!$update.signature -or $update.signature -cne $sig.Trim()) { throw 'Published signatures differ.' }
+          $installer = Join-Path $env:RUNNER_TEMP 'public-1.7.0.exe'
+          Invoke-WebRequest $url -OutFile $installer
+          ../tests/installer-upgrade.ps1 -Installer $installer -VerifyTag v1.7.0 -ThroughSettings
+
   publish_registry:
     needs: publish
     runs-on: ubuntu-22.04

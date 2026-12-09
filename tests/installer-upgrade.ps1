@@ -1,5 +1,5 @@
 # Run from apps after staging the signed installer on a fresh GitHub-hosted runner.
-param([Parameter(Mandatory)][string]$Installer, [string]$VerifyTag = $env:RELEASE_TAG)
+param([Parameter(Mandatory)][string]$Installer, [string]$VerifyTag = $env:RELEASE_TAG, [switch]$ThroughSettings)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows' -or $VerifyTag -notin 'v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.3.0', 'v1.3.1', 'v1.3.2', 'v1.4.0', 'v1.5.0', 'v1.5.1', 'v1.6.0', 'v1.6.1', 'v1.7.0') {
@@ -329,7 +329,13 @@ if ([version]$newVersion -ge [version]'1.3.2') {
     $pins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
     $icons = New-IconFixture $oldExe $pins 'HKCU:\Control Panel\NotifyIconSettings'
 }
-$newExe = Install-Version $candidate $newVersion
+if ($ThroughSettings) {
+    Test-InstalledChat update $oldExe
+    $newExe = $oldExe
+    if ((Get-Item -LiteralPath $newExe).VersionInfo.ProductVersion -ne $newVersion) { throw 'Installed updater version mismatch.' }
+} else {
+    $newExe = Install-Version $candidate $newVersion
+}
 if ([version]$newVersion -ge [version]'1.4.0') {
     $python = Join-Path (Split-Path -LiteralPath $newExe) 'agent-runtime/python.exe'
     $result = @('{"session":"upgrade","messages":[{"role":"user","content":"test"}]}', '{"content":"ok"}') |
