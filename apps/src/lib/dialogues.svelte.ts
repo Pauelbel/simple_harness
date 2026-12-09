@@ -240,9 +240,10 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       const skill = skills.resolve(active.skill,active.draft.trim())
       const estimate = displayedUnits({history:active.messages, summary:active.summary,
         instructions:instructions(systemPrompt,bot.description,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length})
-      return {budget, known:bot.providerWindow !== undefined,
-        units:turn?.units ?? (!active.draft && last ? last.units : estimate),
-        compressing:turn?.compressing, compacted:!active.draft && last?.compacted}
+      const hasDraft = !!active.draft || active.images.length > 0
+      return {budget, known:bot.providerWindow !== undefined, attachments:active.images.length,
+        units:turn?.units ?? (!hasDraft && last ? last.units : estimate),
+        compressing:turn?.compressing, compacted:!hasDraft && last?.compacted}
     },
     isRunning: (id:string) => running.has(id),
     get error() { return error },

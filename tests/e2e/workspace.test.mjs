@@ -219,7 +219,7 @@ test('example skills work on first run, respect user edits and fit beside a comp
     })
     assert.ok(layout.width >= 170 && layout.width <= 230 && layout.step <= 33 && layout.fits, JSON.stringify(layout))
   }
-  assert.deepEqual(await select.locator('option').allTextContents(), ['Навыки · Авто', 'Без навыка', 'Краткий итог', 'Правка текста'])
+  assert.deepEqual(await select.locator('option').allTextContents(), ['Авто', 'Без навыка', 'Краткий итог', 'Правка текста'])
   await button('Навыки').click()
   const row = text => page.locator('.collection-row').filter({hasText:text})
   await row('Правка текста').click()

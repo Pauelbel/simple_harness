@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte'
   let {name, size = 20}: {name: string; size?: number} = $props()
   const icons: Record<string,string> = {
+    book: 'M12 6v15M3 4h4a5 5 0 0 1 5 3 5 5 0 0 1 5-3h4v14h-4a5 5 0 0 0-5 3 5 5 0 0 0-5-3H3Z',
     skills: 'M13 2 4 14h7l-1 8 10-12h-8l1-8Z',
     memory: 'M9 4a3 3 0 0 0-5 3 4 4 0 0 0-1 7 4 4 0 0 0 5 5 2.5 2.5 0 0 0 4-2V6a3 3 0 0 0-3-3Zm6 0a3 3 0 0 1 5 3 4 4 0 0 1 1 7 4 4 0 0 1-5 5 2.5 2.5 0 0 1-4-2V6a3 3 0 0 1 3-3ZM7 9a4 4 0 0 1 5 4m5-4a4 4 0 0 0-5 4m-5 2 1 1m9-1-1 1',
     models: 'm12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5',

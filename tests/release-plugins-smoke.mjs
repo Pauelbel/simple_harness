@@ -548,7 +548,7 @@ async function checkChat() {
   let chat=await open('chat')
   await button(chat,'Новый диалог').click()
   await button(chat,'Добавить вложение').click()
-  await button(chat,'Добавить файл').waitFor()
+  await button(chat,'Прикрепить изображение').waitFor()
   const icon=await readFile(join(apps,'src-tauri/icons/icon.png'))
   const files=chat.locator('input[type=file]')
   await files.setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from('bad')})

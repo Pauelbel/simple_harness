@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import {verifyPortablePreview} from './portable-preview-smoke.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const apps=join(root,'apps')
@@ -23,7 +24,7 @@ const build=spawnSync('cargo.exe',['build','--manifest-path','src-tauri/Cargo.to
   {cwd:apps,windowsHide:true,stdio:'inherit',env:{...process.env,TAURI_CONFIG:JSON.stringify(cfg)}})
 if(build.status!==0) throw build.error??Error('Native build failed')
 if(candidate){
-  const output=join(target,'..','bots-ready-v4')
+  const output=join(target,'..','bots-ready-v5')
   const built=join(target,'x86_64-pc-windows-gnu','debug')
   await mkdir(output,{recursive:true})
   await copyFile(join(built,'my-simple-ai.exe'),join(output,'Simple Harness.exe'))
@@ -33,6 +34,7 @@ if(candidate){
   process.exit(0)
 }
 
+if(process.env.HARNESS_TEST_PORTABLE === '1') await verifyPortablePreview(root,target,chromium)
 const fixture=await mkdtemp(join(target,'bot-smoke-'))
 const allowed=join(fixture,'allowed'),other=join(fixture,'outside')
 await mkdir(allowed); await mkdir(other)
@@ -113,6 +115,20 @@ try {
   await policy(false,true)
   await send('Read fixture')
   await page.locator('.answer').getByText(/FIXTURE-ALPHA/).waitFor()
+  const attachment=page.getByRole('button',{name:'Добавить вложение',exact:true})
+  const beforeImage=await page.getByRole('progressbar',{name:'Использование окна контекста'}).getAttribute('value')
+  await attachment.click()
+  await page.getByRole('button',{name:'Прикрепить изображение',exact:true}).waitFor()
+  await page.getByText('PNG, JPEG или WebP',{exact:true}).waitFor()
+  if(process.env.HARNESS_COMPOSER_SCREENSHOT) await page.screenshot({path:process.env.HARNESS_COMPOSER_SCREENSHOT})
+  await page.keyboard.press('Escape')
+  await page.locator('input[type=file][accept*="image/png"]').setInputFiles({
+    name:'sample.png',mimeType:'image/png',buffer:await readFile(join(apps,'src-tauri/icons/icon.png'))})
+  await page.getByText('Вложения: 1',{exact:true}).waitFor()
+  const afterImage=await page.getByRole('progressbar',{name:'Использование окна контекста'}).getAttribute('value')
+  assert.ok(Number(afterImage)>Number(beforeImage))
+  await page.locator('.composer .photos').getByRole('button').click()
+  await page.getByText('Вложения: 1',{exact:true}).waitFor({state:'detached'})
   await send('Try outside')
   await page.locator('.answer').getByText(/не разрешены/).waitFor()
   assert.equal(await page.getByText('OUTSIDE-MARKER').count(),0)

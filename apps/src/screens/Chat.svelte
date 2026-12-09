@@ -263,6 +263,7 @@
             {/each}
           </div>
         {/if}
+        {#if desktop}<div class="composer-attachment"><AttachmentMenu composer disabled={disabled} onFiles={addFiles}/></div>{/if}
         <textarea aria-label="Сообщение" rows="1" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
           placeholder={selected.images.length ? 'Подпись к изображению…' : 'Напишите сообщение…'}
           value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => { selected.draft = e.currentTarget.value; chat.save() }}
@@ -274,7 +275,6 @@
             }
           }}></textarea>
         <div class="composer-actions">
-          {#if desktop}<AttachmentMenu disabled={disabled} onFiles={addFiles}/>{/if}
           {#if profile.model}<span hidden id="active-model-status">{profile.server} · {statusLabels[modelState]}</span>{/if}
           <button class="model-picker" type="button" onclick={pickModel}
             aria-describedby={profile.model ? 'active-model-status' : undefined}
@@ -283,13 +283,14 @@
             <span>{profile.model || 'Выбрать модель'}</span><Icon name="down" size={14}/>
           </button>
           {#if skills.items.length}
-            <select aria-label="Навык" title="Навык" value={skills.items.some(s => s.id === selected.skill) ? selected.skill : selected.skill === 'auto' ? 'auto' : ''}
+            <div class="skill-control"><Icon name="book" size={16}/>
+            <select class="skill-picker" aria-label="Навык" title={skills.items.find(s => s.id === selected.skill)?.name ?? 'Навыки'} value={skills.items.some(s => s.id === selected.skill) ? selected.skill : selected.skill === 'auto' ? 'auto' : ''}
               onchange={e => { selected.skill = e.currentTarget.value; chat.save() }}>
-              <option value="auto">Навыки · Авто</option><option value="">Без навыка</option>
+              <option value="auto">Авто</option><option value="">Без навыка</option>
               {#each skills.items as skill}<option value={skill.id}>{skill.name}</option>{/each}
-            </select>
+            </select></div>
           {:else}
-            <button type="button" class="skill-link" onclick={onSkills}><Icon name="skills" size={16}/>Создать навык</button>
+            <button type="button" class="skill-link" title="Создать навык" aria-label="Создать навык" onclick={onSkills}><Icon name="book" size={16}/></button>
           {/if}
           <label class="temperature">
             <Icon name="temperature" size={16}/>
@@ -317,6 +318,8 @@
           title={'Оценка входа. Резерв ответа: ' + meter.budget.reserve + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
           <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}: ≈{meter.units.toLocaleString('ru-RU')} / {meter.budget.window.toLocaleString('ru-RU')}</span>
           <progress aria-label="Использование окна контекста" max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
+          <span class="context-percent">{Math.round(100 * meter.units / meter.budget.window)}%</span>
+          {#if meter.attachments}<span class="context-images" title="Изображения учтены приблизительно">Вложения: {meter.attachments}</span>{/if}
         </div>
       {/if}
     </div>
