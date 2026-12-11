@@ -249,6 +249,44 @@ pub async fn chat_register_new_bot(
 }
 
 #[tauri::command]
+pub async fn chat_edit_dependency_mode(
+    app: AppHandle,
+    bot: String,
+    automatic: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<crate::task_store::TaskStore>();
+        let current = store
+            .dependency_mode(&bot)
+            .map_err(|_| "Бот не зарегистрирован.")?;
+        let mode = if automatic { "automatic" } else { "confirm" };
+        let label = |mode: &str| match mode {
+            "automatic" => "Автоматически",
+            _ => "Подтверждать",
+        };
+        let prompt = format!(
+            "Бот {bot}\nТекущее правило: {}. Сохранить правило «{}» для будущих задач?\nЗапуск скриптов и установка через новый маршрут пока отключены.",
+            label(&current),
+            label(mode)
+        );
+        let confirmed = app
+            .dialog()
+            .message(prompt)
+            .title("Правило установки пакетов")
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+            .blocking_show();
+        if confirmed {
+            store
+                .set_dependency_mode(&bot, mode)
+                .map_err(|_| "Не удалось сохранить правило.")?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Не удалось открыть настройку.")?
+}
+
+#[tauri::command]
 pub fn chat_register_sibling(
     app: AppHandle,
     existing: crate::task_store::ChatBinding,

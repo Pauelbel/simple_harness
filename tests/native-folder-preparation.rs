@@ -18,6 +18,17 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
         .register_new_bot(|| Ok(Some(selected.clone())))
         .unwrap()
         .unwrap();
+    let other_dir = selected.parent().unwrap().join("other");
+    std::fs::create_dir(&other_dir).unwrap();
+    let other = store
+        .register_new_bot(|| Ok(Some(other_dir)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.dependency_mode(&other.bot_id).unwrap(), "confirm");
+    assert_eq!(store.dependency_mode(&binding.bot_id).unwrap(), "confirm");
+    store
+        .set_dependency_mode(&binding.bot_id, "automatic")
+        .unwrap();
     let snapshot = Snapshot {
         primary_folder: Some(selected.clone()),
         grants: vec![FolderGrant {
@@ -45,6 +56,9 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
                 text: "fixture",
             },
         )
+        .unwrap();
+    store
+        .set_dependency_mode(&binding.bot_id, "confirm")
         .unwrap();
     let (mut saved, registrations) = store.folder_inputs(&binding, &task).unwrap();
     let sibling = store.register_sibling_chat(&binding).unwrap();
@@ -79,7 +93,20 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
         .status()
         .unwrap();
     assert!(status.success());
+    let record = std::fs::read_to_string(temp.path().join("fixture-record.json")).unwrap();
+    let reopened = TaskStore::in_app_data(temp.path().into());
+    assert!(reopened
+        .dependency_record_matches(&binding, &task, &record)
+        .unwrap());
+    assert!(!reopened
+        .dependency_record_matches(&sibling, &task, &record)
+        .unwrap());
+    assert!(evaluate(true, check(&saved, &live, Mode::ReadWrite)).is_err());
     live.get_mut(bot).unwrap().roots[0].writable = false;
+    assert_eq!(
+        evaluate(true, check(&saved, &live, Mode::ReadWrite)),
+        Err(BLOCKED.into())
+    );
     assert!(check(&saved, &live, Mode::ReadOnly).is_ok());
     assert!(check(&saved, &live, Mode::ReadWrite).is_err());
     live.get_mut(bot).unwrap().roots.clear();

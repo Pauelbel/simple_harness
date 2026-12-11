@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { isTauri } from '@tauri-apps/api/core'
+  import { invoke, isTauri } from '@tauri-apps/api/core'
   import BotAvatarPicker from './BotAvatarPicker.svelte'
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
   import BotFileSettings from './BotFileSettings.svelte'
@@ -10,6 +10,7 @@
   let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
+  let registered = $state(false)
   let advanced = $state(false)
   let opening = $state(0)
   let contextWindow = $state<number|undefined>(32768)
@@ -22,6 +23,7 @@
   })
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot, showAdvanced = false) {
+    registered = !!bot?.registeredChatId
     editing = bot?.id
     advanced = showAdvanced
     opening += 1
@@ -39,6 +41,10 @@
     dialog.scrollTop = 0
   }
   let saving = $state(false)
+  async function editDependencyMode(automatic:boolean) {
+    try { await invoke('chat_edit_dependency_mode', {bot:editing, automatic}) }
+    catch (e) { error = String(e) }
+  }
   async function submit(e:SubmitEvent) {
     e.preventDefault()
     if (saving) return
@@ -76,6 +82,14 @@
         <label>Лимит резюме<input type="number" class="control-field" min="64" max="2048" placeholder={String(preset?.summaryLimit ?? '')} bind:value={tuning.summaryLimit} /></label>
         <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="65536" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
+          {#if registered && isTauri()}
+            <fieldset>
+              <legend>Установка пакетов (pip)</legend>
+              <p class="hint">Выберите правило для будущих задач и подтвердите его в системном окне. Запуск скриптов и установка через новый маршрут пока отключены.</p>
+              <button type="button" class="button" onclick={() => editDependencyMode(false)}>Подтверждать</button>
+              <button type="button" class="button" onclick={() => editDependencyMode(true)}>Автоматически</button>
+            </fieldset>
+          {/if}
           {#if isTauri()}{#key opening}<BotFileSettings botId={editing}/>{/key}{/if}
         </div>
       </details>

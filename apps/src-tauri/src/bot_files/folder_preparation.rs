@@ -174,6 +174,29 @@ pub(super) fn prepare_dependency(
         .map_err(|_| BLOCKED.to_owned())
 }
 
+// No isolation verifier or executor exists on this route.
+fn evaluate(record_matches: bool, current_folder: Result<PathBuf, String>) -> Result<(), String> {
+    current_folder?;
+    if !record_matches {
+        return Err(BLOCKED.into());
+    }
+    Err("Изоляция запуска не подтверждена.".into())
+}
+
+pub(super) fn evaluate_dependency(
+    app: &AppHandle,
+    binding: &ChatBinding,
+    task: &str,
+    record: &str,
+) -> Result<(), String> {
+    let matches = app
+        .state::<TaskStore>()
+        .dependency_record_matches(binding, task, record)
+        .map_err(|_| BLOCKED)?;
+    let current = prepare(app, binding, task, Mode::ReadWrite).map(|prepared| prepared.directory);
+    evaluate(matches, current)
+}
+
 #[cfg(test)]
 #[path = "../../../../tests/native-folder-preparation.rs"]
 mod tests;

@@ -125,6 +125,7 @@ pub fn run() {
                     agent::chat_registered_update,
                     #[cfg(windows)]
                     bot_files::chat_register_new_bot,
+                    bot_files::chat_edit_dependency_mode,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,
                     #[cfg(windows)]

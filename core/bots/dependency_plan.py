@@ -97,7 +97,8 @@ def store_proposal(app_data, bot_id, chat_id, task_id, *, package, version, inde
         if db.execute("PRAGMA user_version").fetchone() != (4,):
             raise ValueError("Unsupported task database version")
         row = db.execute("""
-            SELECT folder,record FROM dependency_proposals
+            SELECT folder,record,CASE WHEN json_type(snapshot,'$.dependency_mode') IS NULL
+                THEN 'confirm' ELSE json_extract(snapshot,'$.dependency_mode') END FROM dependency_proposals
             JOIN tasks USING(task_id) JOIN registered_chats USING(bot_id,chat_id)
             JOIN registered_bots USING(bot_id)
             WHERE task_id=? AND bot_id=? AND chat_id=? AND status IN ('queued','running')
@@ -105,9 +106,8 @@ def store_proposal(app_data, bot_id, chat_id, task_id, *, package, version, inde
         """, (task_id, bot_id, chat_id)).fetchone()
         if row is None:
             raise ValueError("Missing bound dependency preparation")
-        folder, previous = row
-        # The native snapshot has no owner-selected dependency automation setting yet.
-        settings = BotDependencySettings(bot_id, folder, "confirm")
+        folder, previous, mode = row
+        settings = BotDependencySettings(bot_id, folder, mode)
         plan = prepare(settings, task_id, package=package, version=version, index=index, purpose=purpose)
         if previous is None:
             db.execute("UPDATE dependency_proposals SET record=? WHERE task_id=?",

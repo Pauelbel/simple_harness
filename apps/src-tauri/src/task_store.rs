@@ -168,6 +168,12 @@ impl TaskStore {
                 ); PRAGMA user_version=4;",
             )?;
         }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS dependency_settings (
+                bot_id TEXT PRIMARY KEY REFERENCES registered_bots(bot_id),
+                mode TEXT NOT NULL CHECK(mode IN ('confirm','automatic'))
+            )",
+        )?;
         tx.commit()?;
         Ok(db)
     }
@@ -246,6 +252,46 @@ impl TaskStore {
         Ok(())
     }
 
+    #[cfg(all(windows, feature = "extensions"))]
+    pub(crate) fn dependency_record_matches(
+        &self,
+        binding: &ChatBinding,
+        task: &str,
+        record: &str,
+    ) -> Result<bool> {
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dependency_proposals JOIN tasks USING(task_id)
+             JOIN registered_chats USING(bot_id,chat_id) JOIN registered_bots USING(bot_id)
+             WHERE task_id=?1 AND bot_id=?2 AND chat_id=?3 AND record=?4
+             AND status IN ('queued','running') AND folder=primary_folder
+             AND folder=json_extract(snapshot,'$.primary_folder')
+             AND json_extract(record,'$.settings.mode')=CASE
+             WHEN json_type(snapshot,'$.dependency_mode') IS NULL THEN 'confirm'
+             ELSE json_extract(snapshot,'$.dependency_mode') END)",
+            params![task, binding.bot_id, binding.chat_id, record],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn dependency_mode(&self, bot: &str) -> Result<String> {
+        Ok(self.open()?.query_row(
+            "SELECT coalesce(mode,'confirm') FROM registered_bots
+             LEFT JOIN dependency_settings USING(bot_id) WHERE bot_id=?1",
+            [bot],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn set_dependency_mode(&self, bot: &str, mode: &str) -> Result<()> {
+        self.open()?.execute(
+            "INSERT INTO dependency_settings(bot_id,mode) VALUES (?1,?2)
+             ON CONFLICT(bot_id) DO UPDATE SET mode=excluded.mode",
+            params![bot, mode],
+        )?;
+        Ok(())
+    }
+
     // Called only by the native folder-picker handler. A binding grants no file access.
     pub(crate) fn register_new_bot(
         &self,
@@ -308,7 +354,7 @@ impl TaskStore {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prior = tx
             .query_row(
-                "SELECT task_id, bot_id=?2 AND chat_id=?3 AND message=?4 AND snapshot=?5
+                "SELECT task_id, bot_id=?2 AND chat_id=?3 AND message=?4 AND json_remove(snapshot,'$.dependency_mode')=json(?5)
              FROM tasks WHERE request_id=?1",
                 params![
                     message.request_id,
@@ -329,7 +375,7 @@ impl TaskStore {
         }
         let prior_update = tx
             .query_row(
-                "SELECT p.task_id,t.bot_id=?2 AND t.chat_id=?3 AND p.message=?4 AND p.snapshot=?5
+                "SELECT p.task_id,t.bot_id=?2 AND t.chat_id=?3 AND p.message=?4 AND json_remove(p.snapshot,'$.dependency_mode')=json(?5)
              FROM pending_updates p JOIN tasks t USING(task_id) WHERE p.request_id=?1",
                 params![
                     message.request_id,
@@ -363,6 +409,12 @@ impl TaskStore {
         {
             return Err("Primary folder is unavailable or ungranted".into());
         }
+        let snapshot: String = tx.query_row(
+            "SELECT json_set(?1,'$.dependency_mode',coalesce(
+                (SELECT mode FROM dependency_settings WHERE bot_id=?2),'confirm'))",
+            params![snapshot, owner.bot_id],
+            |row| row.get(0),
+        )?;
         let attached: Option<String> = tx
             .query_row(
                 "INSERT INTO pending_updates(task_id,request_id,message,snapshot)
@@ -441,7 +493,9 @@ impl TaskStore {
             return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
         }
         let id: Option<String> = tx.query_row(
-            "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,?5)
+            "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,
+             json_set(?5,'$.dependency_mode',coalesce(
+                 (SELECT mode FROM dependency_settings WHERE bot_id=?1),'confirm')))
              ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
             params![binding.bot_id,binding.chat_id,request_id,text,serde_json::to_string(&snapshot)?], |r| r.get(0)
         ).optional()?;

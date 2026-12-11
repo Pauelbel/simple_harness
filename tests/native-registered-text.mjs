@@ -61,7 +61,23 @@ async function startTest(){
  async function dispatch({id,cmd,args}){
    try {
      let value
-     if(cmd==='recovery-ui'){
+     if(cmd==='dependency-settings'){
+       const clickText = text => [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text).click()
+       clickText('Боты')
+       await new Promise(r=>setTimeout(r,100))
+       document.querySelector('[aria-label="Настройки бота: Test queue"]').click()
+       await new Promise(r=>setTimeout(r,100))
+       const dialog=document.querySelector('dialog[open][aria-label="Настройки бота"]')
+       const field=[...dialog.querySelectorAll('fieldset')].find(el=>el.querySelector('legend')?.textContent.includes('pip')).closest('details')
+       field.open=true
+       const automatic=[...dialog.querySelectorAll('button')].find(b=>b.textContent.trim()==='Автоматически')
+       automatic.scrollIntoView({block:'center'})
+       if(!automatic.getClientRects().length) throw Error('Dependency setting hidden')
+       value=true
+     }else if(cmd==='close-dependency-settings'){
+       document.querySelector('dialog[open][aria-label="Настройки бота"]').close()
+       value=true
+     }else if(cmd==='recovery-ui'){
        const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===args.label)
        if(!button) throw Error('Missing recovery action '+args.label)
        if(args.click){button.click();button.click()}
@@ -162,6 +178,9 @@ with db:
  for bot,chat in [(sys.argv[3],sys.argv[4]),(sys.argv[5],sys.argv[6])]:
   db.execute("INSERT INTO registered_bots VALUES (?,?)",(bot,sys.argv[2]))
   db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
+  assert.equal(await invoke('dependency-settings'),true)
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
+  assert.equal(await invoke('close-dependency-settings'),true)
   assert.equal(await invoke('send-from-form'),'fixture visible')
   const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
   await until(()=>arrivals.some(x=>x.prompt==='hold'))

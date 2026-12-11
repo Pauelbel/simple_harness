@@ -117,6 +117,7 @@ jobs:
         with:
           name: queue-attempt
           path: |
+            apps/src-tauri/target/dependency-settings.png
             apps/src-tauri/target/queue-attempt.png
             apps/src-tauri/target/recovery-*.png
             apps/src-tauri/target/permission-before.png
