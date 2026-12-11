@@ -197,7 +197,8 @@ impl TaskStore {
         binding: &ChatBinding,
         task: &str,
     ) -> Result<(Snapshot, Vec<(String, String)>)> {
-        let mut db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut db =
+            Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let tx = db.transaction()?;
         let raw: String = tx.query_row(
             "SELECT snapshot FROM tasks JOIN registered_chats USING(bot_id,chat_id)
@@ -206,7 +207,8 @@ impl TaskStore {
             |row| row.get(0),
         )?;
         let mut stmt = tx.prepare("SELECT bot_id,primary_folder FROM registered_bots")?;
-        let folders = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        let folders = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((serde_json::from_str(&raw)?, folders))
     }

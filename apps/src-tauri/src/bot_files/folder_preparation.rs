@@ -1,13 +1,13 @@
 //! Point-in-time policy result. Any future launch needs a fresh check and verified isolation.
 use super::{clean, inside, protected, validate_directory, Policy, Service};
 use crate::task_store::{ChatBinding, Snapshot, TaskStore};
+use serde::de::{MapAccess, Visitor};
+use serde::Deserializer;
 use std::{
     collections::HashMap,
     fmt,
     path::{Path, PathBuf},
 };
-use serde::de::{MapAccess, Visitor};
-use serde::Deserializer;
 use tauri::{AppHandle, Manager};
 
 const BLOCKED: &str = "Не удалось подтвердить права задачи на выбранную папку.";
@@ -54,7 +54,13 @@ fn resolve(
     policies: &HashMap<String, Policy>,
     mode: Mode,
 ) -> Result<PathBuf, String> {
-    let selected = directory(snapshot.primary_folder.as_deref().and_then(Path::to_str).ok_or(BLOCKED)?)?;
+    let selected = directory(
+        snapshot
+            .primary_folder
+            .as_deref()
+            .and_then(Path::to_str)
+            .ok_or(BLOCKED)?,
+    )?;
     let mut registered = false;
     for (owner, raw) in registrations {
         let exact = assignment(&selected, &directory(raw)?)?;
@@ -134,13 +140,26 @@ pub(super) fn prepare(
 ) -> Result<PreparedFolder, String> {
     let service = app.state::<Service>();
     let _guard = service.policy_lock.lock().map_err(|_| BLOCKED)?;
-    let (snapshot, registrations) = app.state::<TaskStore>()
-        .folder_inputs(binding, task_id).map_err(|_| BLOCKED)?;
-    let directory = resolve(&binding.bot_id, &snapshot, &registrations, &read_current(app)?, mode)?;
+    let (snapshot, registrations) = app
+        .state::<TaskStore>()
+        .folder_inputs(binding, task_id)
+        .map_err(|_| BLOCKED)?;
+    let directory = resolve(
+        &binding.bot_id,
+        &snapshot,
+        &registrations,
+        &read_current(app)?,
+        mode,
+    )?;
     if protected(app, &directory) {
         return Err(BLOCKED.into());
     }
-    Ok(PreparedFolder { bot_id: binding.bot_id.clone(), task_id: task_id.into(), directory, mode })
+    Ok(PreparedFolder {
+        bot_id: binding.bot_id.clone(),
+        task_id: task_id.into(),
+        directory,
+        mode,
+    })
 }
 
 #[cfg(test)]
