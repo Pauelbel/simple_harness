@@ -103,7 +103,10 @@ jobs:
           npm run tauri -- build --ci --target "$TARGET" --config "$RUNNER_TEMP/tauri-release.json" -- --locked
       - run: node ../scripts/tauri-release.mjs stage
       - name: Verify registered text queue with loopback model
-        if: github.event_name == 'pull_request' && github.base_ref == 'feat/p1-1-task-store'
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/feat/simple-harness-roadmap') ||
+          (github.event_name == 'pull_request' && (github.base_ref == 'feat/p1-1-task-store' ||
+          (github.base_ref == 'master' && github.head_ref == 'feat/simple-harness-roadmap')))
         shell: pwsh
         run: |
           ../tests/initialize-ci-webview.ps1
