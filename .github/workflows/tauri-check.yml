@@ -85,6 +85,28 @@ jobs:
       - run: npm run test:e2e
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --all-features --locked
+      - name: Exercise the reserved task with the fixed WASI worker
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/simple-harness-roadmap'
+        working-directory: .
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = cargo test --manifest-path apps/src-tauri/Cargo.toml --lib --target $env:TARGET --all-features --locked --no-run --message-format=json
+          if ($LASTEXITCODE) { throw 'Native test executable unavailable' }
+          $bins = @($build | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.target.name -eq 'my_simple_ai_lib' -and $_.executable })
+          if ($bins.Count -ne 1) { throw 'Expected one native test executable' }
+          $dir = New-Item -Type Directory -Path "apps/src-tauri/target/p2-vertical"
+          $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls.exe $dir.FullName /inheritance:r /grant:r "*${owner}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'
+          if ($LASTEXITCODE) { throw 'Fixture runtime ACL setup failed' }
+          Copy-Item $bins[0].executable "$dir/fixture.exe"
+          Copy-Item tests/p2_vertical.py "$dir/check.py"
+          Copy-Item tests/p21/standard-user.ps1 $dir.FullName
+          Copy-Item core/bots/script_worker.py "$dir/worker.py"
+          Copy-Item tests/fixtures/python-contract/echo.py $dir.FullName
+          python -I -B "$dir/check.py" --provision
+          if ($LASTEXITCODE) { throw 'Verified WASI runtime unavailable' }
+          & "$dir/standard-user.ps1"
       - name: Configure signed release
         if: env.RELEASE_TAG != ''
         env:

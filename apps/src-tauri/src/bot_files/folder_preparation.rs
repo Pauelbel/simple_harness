@@ -108,6 +108,10 @@ fn resolve(
 // A normal HashMap decoder silently keeps the last of two identical bot keys.
 fn read_current(app: &AppHandle) -> Result<HashMap<String, Policy>, String> {
     let raw = std::fs::read(Service::file(app)?).map_err(|_| BLOCKED)?;
+    decode_current(&raw)
+}
+
+fn decode_current(raw: &[u8]) -> Result<HashMap<String, Policy>, String> {
     struct Policies;
     impl<'de> Visitor<'de> for Policies {
         type Value = HashMap<String, Policy>;
@@ -126,7 +130,7 @@ fn read_current(app: &AppHandle) -> Result<HashMap<String, Policy>, String> {
             Ok(policies)
         }
     }
-    let mut json = serde_json::Deserializer::from_slice(&raw);
+    let mut json = serde_json::Deserializer::from_slice(raw);
     let policies = (&mut json).deserialize_map(Policies).map_err(|_| BLOCKED)?;
     json.end().map_err(|_| BLOCKED)?;
     Ok(policies)

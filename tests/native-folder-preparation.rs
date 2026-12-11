@@ -194,3 +194,123 @@ fn host_write_reservation_tracks_folder_and_checked_contents() {
     live.get_mut("b").unwrap().roots[0].writable = false;
     assert!(acquire("b", &shared, &live, "second").is_err());
 }
+
+#[test]
+#[ignore = "requires the verified WASI fixture on a disposable Windows VM"]
+fn vertical_worker_fixture() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let harness = std::env::current_exe().unwrap();
+    let harness = harness.parent().unwrap();
+    let temp = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let dir = temp.path().join("assigned");
+    std::fs::create_dir(&dir).unwrap();
+    let full = dir.canonicalize().unwrap();
+    let dir = clean(full.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap();
+    let target = dir.join("input.json");
+    let input = r#""fixture""#;
+    std::fs::write(&target, input).unwrap();
+    let store = TaskStore::in_app_data(temp.path().into());
+    let binding = store
+        .register_new_bot(|| Ok(Some(dir.clone())))
+        .unwrap()
+        .unwrap();
+    let snapshot = Snapshot {
+        primary_folder: Some(dir.clone()),
+        grants: vec![FolderGrant {
+            directory: dir.clone(),
+            writable: true,
+        }],
+        model_id: String::new(),
+        credential_target: None,
+        system_prompt: String::new(),
+        ask_permission: true,
+        context_window: 8192,
+        output_limit: 512,
+    };
+    let task = store
+        .enqueue(
+            &BotContext {
+                bot_id: &binding.bot_id,
+                chat_ids: &[binding.chat_id.clone()],
+                snapshot: &snapshot,
+            },
+            &Message {
+                request_id: "vertical",
+                chat_id: &binding.chat_id,
+                text: "fixture",
+            },
+        )
+        .unwrap();
+    let service = Service::default();
+    let policy_file = temp.path().join("bot-file-grants.json");
+    let set_policy = |writable: bool| {
+        let policy = Policy {
+            roots: vec![Root {
+                path: dir.to_str().unwrap().into(),
+                writable,
+            }],
+            ask: true,
+        };
+        std::fs::write(
+            &policy_file,
+            serde_json::to_vec(&HashMap::from([(binding.bot_id.clone(), policy)])).unwrap(),
+        )
+        .unwrap();
+    };
+    let acquire = |owner: &ChatBinding| {
+        let (saved, registrations) = store
+            .folder_inputs(owner, &task)
+            .map_err(|_| BLOCKED.to_owned())?;
+        let policies = decode_current(&std::fs::read(&policy_file).unwrap())?;
+        let folder = resolve(
+            &owner.bot_id,
+            &saved,
+            &registrations,
+            &policies,
+            Mode::ReadWrite,
+        )?;
+        reserve(&service, folder, &target, input)
+    };
+    set_policy(false);
+    assert!(acquire(&binding).is_err());
+    set_policy(true);
+    assert!(acquire(&store.register_sibling_chat(&binding).unwrap()).is_err());
+    let lease = acquire(&binding).unwrap();
+    assert!(acquire(&binding).is_err());
+    let mut child = Command::new(harness.join("runtime/python.exe"))
+        .args(["-I", "-B"])
+        .arg(harness.join("check.py"))
+        .arg("--exercise")
+        .current_dir(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0],
+        serde_json::json!({"type":"result", "value":"fixture"})
+    );
+    for (row, code) in rows[1..].iter().zip([
+        "invalid_result",
+        "worker_error",
+        "host_timeout",
+        "invalid_input",
+    ]) {
+        assert_eq!(row["type"], "error");
+        assert_eq!(row["code"], code);
+        assert!(row["message"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+    assert_eq!(std::fs::read_to_string(target).unwrap(), input);
+    drop(lease);
+}
