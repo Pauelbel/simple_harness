@@ -1,0 +1,55 @@
+use super::*;
+use crate::bot_files::Root;
+use crate::task_store::{BotContext, FolderGrant, Message};
+
+#[test]
+fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("selected");
+    std::fs::create_dir(&selected).unwrap();
+    let raw = selected.to_str().unwrap().to_owned();
+    let store = TaskStore::in_app_data(temp.path().into());
+    let binding = store.register_new_bot(|| Ok(Some(selected.clone()))).unwrap().unwrap();
+    let snapshot = Snapshot {
+        primary_folder: Some(selected.clone()),
+        grants: vec![FolderGrant { directory: selected.clone(), writable: true }],
+        model_id: String::new(), credential_target: None, system_prompt: String::new(),
+        ask_permission: true, context_window: 8192, output_limit: 512,
+    };
+    let chats = [binding.chat_id.clone()];
+    let task = store.enqueue(
+        &BotContext { bot_id: &binding.bot_id, chat_ids: &chats, snapshot: &snapshot },
+        &Message { request_id: "fixture", chat_id: &binding.chat_id, text: "fixture" },
+    ).unwrap();
+    let (mut saved, registrations) = store.folder_inputs(&binding, &task).unwrap();
+    let sibling = store.register_sibling_chat(&binding).unwrap();
+    assert!(store.folder_inputs(&sibling, &task).is_err());
+    assert!(store.folder_inputs(&binding, "absent").is_err());
+    let root = Root { path: raw.clone(), writable: true };
+    let policy = Policy { roots: vec![root.clone()], ask: true };
+    let bot = &binding.bot_id;
+    let mut live = HashMap::from([(bot.clone(), policy.clone()), ("other".into(), policy)]);
+    let check = |s: &Snapshot, p: &HashMap<String, Policy>, mode| resolve(bot, s, &registrations, p, mode);
+    assert_eq!(check(&saved, &live, Mode::ReadWrite).unwrap(), selected);
+    live.get_mut(bot).unwrap().roots[0].writable = false;
+    assert!(check(&saved, &live, Mode::ReadOnly).is_ok());
+    assert!(check(&saved, &live, Mode::ReadWrite).is_err());
+    live.get_mut(bot).unwrap().roots.clear();
+    assert!(check(&saved, &live, Mode::ReadOnly).is_err());
+    live.get_mut(bot).unwrap().roots.push(root.clone());
+    saved.grants[0].writable = false;
+    assert!(check(&saved, &live, Mode::ReadWrite).is_err());
+    live.get_mut(bot).unwrap().roots.push(root);
+    assert!(check(&saved, &live, Mode::ReadOnly).is_err());
+    live.get_mut(bot).unwrap().roots.pop();
+    let nested = selected.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    live.get_mut("other").unwrap().roots[0].path = nested.to_str().unwrap().into();
+    assert!(check(&saved, &live, Mode::ReadOnly).is_err());
+    live.remove("other");
+    std::fs::remove_dir(&nested).unwrap();
+    saved.grants.clear();
+    assert!(check(&saved, &live, Mode::ReadOnly).is_err());
+    std::fs::remove_dir(&selected).unwrap();
+    assert!(check(&snapshot, &live, Mode::ReadOnly).is_err());
+}

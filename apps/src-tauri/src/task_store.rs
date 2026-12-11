@@ -190,6 +190,27 @@ impl TaskStore {
         }
     }
 
+    // Read the immutable enqueue snapshot and current registrations in one DB view.
+    #[cfg(all(windows, feature = "extensions"))]
+    pub(crate) fn folder_inputs(
+        &self,
+        binding: &ChatBinding,
+        task: &str,
+    ) -> Result<(Snapshot, Vec<(String, String)>)> {
+        let mut db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let raw: String = tx.query_row(
+            "SELECT snapshot FROM tasks JOIN registered_chats USING(bot_id,chat_id)
+             WHERE task_id=?1 AND bot_id=?2 AND chat_id=?3 AND status IN ('queued','running')",
+            params![task, binding.bot_id, binding.chat_id],
+            |row| row.get(0),
+        )?;
+        let mut stmt = tx.prepare("SELECT bot_id,primary_folder FROM registered_bots")?;
+        let folders = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((serde_json::from_str(&raw)?, folders))
+    }
+
     // Called only by the native folder-picker handler. A binding grants no file access.
     pub(crate) fn register_new_bot(
         &self,

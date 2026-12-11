@@ -1,6 +1,8 @@
 //! The desktop owns folder grants and executes only typed, bounded tool requests.
 mod call;
 mod journal;
+#[allow(dead_code)] // P2.2a: host-only preparation; no executor or command.
+mod folder_preparation;
 mod network;
 mod operations;
 mod python;
