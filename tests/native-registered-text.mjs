@@ -19,7 +19,7 @@ const model=createServer(async(req,res)=>{
   const body=JSON.parse(raw)
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
-  if(prompt==='A1'||prompt==='cancel') return
+  if(prompt==='A1'||prompt==='cancel'||prompt==='hold') return
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
   res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
@@ -60,19 +60,25 @@ async function startTest(){
  async function dispatch({id,cmd,args}){
    try {
      let value
-     if(cmd==='send-from-form'){
+     if(cmd==='update-from-form'){
+       const end=Date.now()+5000
+       while(!document.querySelector('input[aria-label="Дополнение к задаче"]') && Date.now()<end)await new Promise(r=>setTimeout(r,50))
+       const input=document.querySelector('input[aria-label="Дополнение к задаче"]')
+       if(!input || !document.body.innerText.includes('Попытка 1'))throw Error('Missing host attempt')
+       input.value='continue';input.dispatchEvent(new Event('input',{bubbles:true}));await Promise.resolve();input.form.requestSubmit();value=true
+     }else if(cmd==='send-from-form'){
        const input=document.querySelector('textarea[aria-label="Сообщение"]')
        if(!input)throw Error('Chat composer missing')
-       input.value='visible'
+       input.value=args.text??'visible'
        input.dispatchEvent(new Event('input',{bubbles:true}))
        await Promise.resolve()
        input.form.requestSubmit()
        const end=Date.now()+15000
-       while(!document.body.innerText.includes('fixture visible')){
+       while(!document.body.innerText.includes(args.expected??'fixture visible')){
          if(Date.now()>end)throw Error('Visible reply missing: '+(document.querySelector('[role="alert"]')?.textContent??''))
          await new Promise(r=>setTimeout(r,50))
        }
-       value='fixture visible'
+       value=args.expected??'fixture visible'
      }else{value=await call(cmd,args)}
      await record('reply-'+id+'.md',{value})
    }catch(e){await record('reply-'+id+'.md',{error:String(e)})}
@@ -146,6 +152,19 @@ with db:
   db.execute("INSERT INTO registered_bots VALUES (?,?)",(bot,sys.argv[2]))
   db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
   assert.equal(await invoke('send-from-form'),'fixture visible')
+  const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
+  await until(()=>arrivals.some(x=>x.prompt==='hold'))
+  const status=await invoke('chat_registered_status',{binding:a})
+  assert.deepEqual(status.slice(1),['running',1])
+  await assert.rejects(invoke('chat_registered_update',{binding:b,parent:status[0],request:randomUUID(),message:'foreign'}))
+  await invoke('update-from-form')
+  const pending=()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute('SELECT count(*) FROM pending_updates WHERE delivered_run IS NULL').fetchone()[0])",db],{encoding:'utf8'}).trim()
+  await until(()=>pending()==='1','durable update before boundary')
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/queue-attempt.png')],{stdio:'inherit'})
+  assert.equal(arrivals.at(-1).prompt,'hold')
+  arrivals.at(-1).res.end(JSON.stringify({choices:[{message:{content:'first draft'}}]}))
+  assert.equal(await held,'fixture continue')
+  assert.deepEqual(arrivals.at(-1).body.messages.slice(-2).map(x=>x.content),['hold','continue'])
   const sibling=await invoke('chat_register_sibling',{existing:a})
   await assert.rejects(send({...a,chatId:b.chatId},'foreign'))
   const first=send(a,'A1')
@@ -153,7 +172,7 @@ with db:
   const second=send(sibling,'A2')
   await until(()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute(\"SELECT count(*) FROM tasks WHERE status='queued'\").fetchone()[0])",db],{encoding:'utf8'}).trim()==='1')
   assert.equal((await send(b,'B')).content,'fixture B')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','A1','B'])
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B'])
   arrivals.find(x=>x.prompt==='A1').res.end(JSON.stringify({choices:[{message:{content:'fixture A1'}}]}))
   await Promise.all([first,second])
   await assert.rejects(send(a,'fail'))
@@ -165,7 +184,7 @@ with db:
   await assert.rejects(send(a,'cancel',run))
   assert.equal((await send(a,'after')).content,'fixture after')
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','A1','B','A2','fail','cancel','after','ordinary'])
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
   assert.ok(arrivals.every(x=>!x.body.tools))
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){
