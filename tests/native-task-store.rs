@@ -383,3 +383,62 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
     assert!(saved.credential_target.is_none());
     Ok(())
 }
+
+#[test]
+fn permission_boundary_preserves_attempts_updates_and_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let settings = settings(dir.path());
+    let chats = ["a".into(), "b".into(), "c".into()];
+    let owner = BotContext {
+        bot_id: "bot",
+        chat_ids: &chats,
+        snapshot: &settings,
+    };
+    let enqueue = |chat, request, text| {
+        store.enqueue(
+            &owner,
+            &Message {
+                request_id: request,
+                chat_id: chat,
+                text,
+            },
+        )
+    };
+    let a = enqueue("a", "1", "first")?;
+    let b = enqueue("b", "2", "second")?;
+    let c = enqueue("c", "3", "third")?;
+    let first = store.claim("bot")?.unwrap();
+    assert_eq!(first.task_id, a);
+    let run = store.current_run("bot", &a)?.unwrap();
+    assert_eq!(enqueue("a", "4", "update")?, a);
+    let request = store.wait_for_permission(run, "before neutral operation")?;
+    assert!(store.wait_for_permission(run, "stale").is_err());
+    assert_eq!(enqueue("a", "4", "update")?, a);
+    assert_eq!(store.claim("bot")?.unwrap().task_id, b);
+    let reopened = TaskStore::in_app_data(dir.path().into());
+    reopened.decide(request, None)?;
+    reopened.decide(request, None)?;
+    assert!(reopened.decide(request, Some("late denial")).is_err());
+    assert!(reopened.current_run("bot", &a)?.is_none());
+    assert!(reopened.claim("bot")?.is_none());
+    reopened.finish("bot", &b, Outcome::Completed)?;
+    assert_eq!(reopened.claim("bot")?.unwrap().task_id, a);
+    let second = reopened.current_run("bot", &a)?.unwrap();
+    assert_ne!(run, second);
+    assert!(reopened.take_updates(run).is_err());
+    assert_eq!(reopened.take_updates(second)?, vec!["update"]);
+    assert!(reopened.take_updates(second)?.is_empty());
+    let next = reopened.wait_for_permission(second, "check current permissions")?;
+    reopened.decide(next, Some("access revoked"))?;
+    reopened.decide(next, Some("access revoked"))?;
+    assert!(reopened.decide(next, None).is_err());
+    assert_eq!(reopened.claim("bot")?.unwrap().task_id, c);
+    let reason: String = reopened.open()?.query_row(
+        "SELECT reason FROM permission_requests WHERE id=?1",
+        [next],
+        |r| r.get(0),
+    )?;
+    assert_eq!(reason, "access revoked");
+    Ok(())
+}

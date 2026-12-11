@@ -115,7 +115,7 @@ impl TaskStore {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version=1")?;
-        } else if version != 1 && version != 2 {
+        } else if !(1..=3).contains(&version) {
             return Err("Unsupported task database version".into());
         }
         if version < 2 {
@@ -130,6 +130,9 @@ impl TaskStore {
                  PRAGMA user_version=2;",
             )?;
         }
+        if version < 3 {
+            tx.execute_batch(include_str!("task_store_v3.sql"))?;
+        }
         tx.commit()?;
         Ok(db)
     }
@@ -143,7 +146,7 @@ impl TaskStore {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
             0 | 1 => Ok(false),
-            2 => Ok(db.query_row(
+            2 | 3 => Ok(db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM registered_bots WHERE bot_id=?1)",
                 [bot_id],
                 |r| r.get(0),
@@ -233,6 +236,27 @@ impl TaskStore {
                 Err("Conflicting request ID".into())
             };
         }
+        let prior_update = tx
+            .query_row(
+                "SELECT p.task_id,t.bot_id=?2 AND t.chat_id=?3 AND p.message=?4 AND p.snapshot=?5
+             FROM pending_updates p JOIN tasks t USING(task_id) WHERE p.request_id=?1",
+                params![
+                    message.request_id,
+                    owner.bot_id,
+                    message.chat_id,
+                    message.text,
+                    snapshot
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        if let Some((id, matches)) = prior_update {
+            return if matches {
+                Ok(id)
+            } else {
+                Err("Conflicting request ID".into())
+            };
+        }
         let folder = owner
             .snapshot
             .primary_folder
@@ -247,6 +271,26 @@ impl TaskStore {
                 .any(|grant| grant.directory == *folder)
         {
             return Err("Primary folder is unavailable or ungranted".into());
+        }
+        let attached: Option<String> = tx
+            .query_row(
+                "INSERT INTO pending_updates(task_id,request_id,message,snapshot)
+             SELECT task_id,?3,?4,?5 FROM tasks WHERE bot_id=?1 AND chat_id=?2
+             AND status IN ('running','waiting_permission','approved')
+             ORDER BY (status='running') DESC,position LIMIT 1 RETURNING task_id",
+                params![
+                    owner.bot_id,
+                    message.chat_id,
+                    message.request_id,
+                    message.text,
+                    snapshot
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = attached {
+            tx.commit()?;
+            return Ok(id);
         }
         let id = tx.query_row(
             "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot)
@@ -314,7 +358,7 @@ impl TaskStore {
             }
             if db.execute(
                 "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
-                AND position=(SELECT MIN(position) FROM tasks WHERE bot_id=?2 AND status='queued')
+                AND position=(SELECT position FROM ready_tasks WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
                 params![id, binding.bot_id],
             )? == 1
@@ -345,8 +389,8 @@ impl TaskStore {
         let task = {
             let mut stmt = tx.prepare(
                 "UPDATE tasks SET status='running' WHERE position=(
-                    SELECT position FROM tasks WHERE bot_id=?1 AND status='queued'
-                    ORDER BY position LIMIT 1
+                    SELECT position FROM ready_tasks WHERE bot_id=?1
+                    ORDER BY (status='approved') DESC,position LIMIT 1
                  ) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
                  RETURNING position,task_id,bot_id,chat_id,request_id,message,snapshot",
             )?;
@@ -355,6 +399,97 @@ impl TaskStore {
         };
         tx.commit()?;
         Ok(task)
+    }
+
+    pub fn current_run(&self, bot: &str, task: &str) -> Result<Option<i64>> {
+        Ok(self.open()?.query_row(
+            "SELECT r.id FROM task_runs r JOIN tasks t USING(task_id) WHERE t.bot_id=?1 AND t.task_id=?2 AND r.status='running'",
+            params![bot, task], |r| r.get(0),
+        ).optional()?)
+    }
+
+    /// Only native callers holding the current run may yield its slot.
+    pub fn wait_for_permission(&self, run_id: i64, checkpoint: &str) -> Result<i64> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task_id: String = tx.query_row(
+            "SELECT task_id FROM task_runs WHERE id=?1 AND status='running'",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO task_checkpoints VALUES (?1,?2)",
+            params![run_id, checkpoint],
+        )?;
+        tx.execute(
+            "INSERT INTO permission_requests(run_id) VALUES (?1)",
+            [run_id],
+        )?;
+        let request = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE tasks SET status='waiting_permission' WHERE task_id=?1 AND status='running'",
+            [task_id],
+        )?;
+        tx.commit()?;
+        Ok(request)
+    }
+
+    /// Approval is scheduling state only. It never writes a grant or restores a snapshot.
+    pub fn decide(&self, request: i64, denial: Option<&str>) -> Result<()> {
+        if denial.is_some_and(|s| s.trim().is_empty()) {
+            return Err("A denial needs a reason".into());
+        }
+        let decision = if denial.is_some() {
+            "denied"
+        } else {
+            "approved"
+        };
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (task, prior, reason): (String, Option<String>, Option<String>) = tx.query_row(
+            "SELECT task_id,decision,reason FROM permission_requests p JOIN task_runs r ON r.id=p.run_id WHERE p.id=?1",
+            [request], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        )?;
+        if let Some(prior) = prior {
+            return if prior == decision && reason.as_deref() == denial {
+                Ok(())
+            } else {
+                Err("Decision already recorded".into())
+            };
+        }
+        tx.execute(
+            "UPDATE permission_requests SET decision=?2,reason=?3 WHERE id=?1",
+            params![request, decision, denial],
+        )?;
+        let status = if denial.is_some() {
+            "failed"
+        } else {
+            "approved"
+        };
+        if tx.execute(
+            "UPDATE tasks SET status=?2 WHERE task_id=?1 AND status='waiting_permission'",
+            params![task, status],
+        )? != 1
+        {
+            return Err("Task is no longer waiting".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn take_updates(&self, run_id: i64) -> Result<Vec<String>> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task: String = tx.query_row(
+            "SELECT task_id FROM task_runs WHERE id=?1 AND status='running'",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        let messages = tx.prepare("SELECT message FROM pending_updates WHERE task_id=?1 AND delivered_run IS NULL ORDER BY id")?
+            .query_map([&task], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute("UPDATE pending_updates SET delivered_run=?2 WHERE task_id=?1 AND delivered_run IS NULL", params![task,run_id])?;
+        tx.commit()?;
+        Ok(messages)
     }
 
     pub fn finish(&self, bot_id: &str, task_id: &str, outcome: Outcome) -> Result<()> {
