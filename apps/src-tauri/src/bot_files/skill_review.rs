@@ -58,7 +58,7 @@ pub async fn chat_review_skill(
                 .message(format!(
                     "Опубликовать просмотренную версию {checkpoint} в общем локальном каталоге?"
                 ))
-                .title("Подтверждение владельца")
+                .title(format!("Подтверждение владельца — {checkpoint}"))
                 .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
                 .blocking_show();
         let decision = if approve {

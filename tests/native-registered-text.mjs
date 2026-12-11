@@ -69,6 +69,8 @@ async function startTest(){
        if(!button || button.disabled) throw Error('Missing skill action '+args.label)
        button.click()
        value=true
+     }else if(cmd==='skill-status'){
+       value=[...document.querySelectorAll('.published [role=status]')].map(el=>el.textContent)
      }else if(cmd==='skill-preview'){
        const view=document.querySelector('form[aria-label="Проверка черновика"]')
        if(view) view.scrollIntoView({block:'center'})
@@ -217,10 +219,21 @@ with db:
   const approved=await openCandidate()
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-review.png')],{stdio:'inherit'})
   await invoke('skill-button',{label:'Опубликовать локально'})
-  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/confirm-skill-fixture.ps1'),String(app.pid),approved],{stdio:'inherit'})
+  try {
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/confirm-skill-fixture.ps1'),String(app.pid),approved],{stdio:'inherit'})
+  } catch(error) {
+    console.error('Owner review status:',await invoke('skill-status'))
+    throw error
+  }
   await until(()=>invoke('visible-text',{text:'Версия опубликована.'}))
   assert.deepEqual(await invoke('chat_latest_skill_versions',{query:'фикстура'}),[{id:approved,name:skillDraft.name,description:skillDraft.description}])
   assert.deepEqual(await invoke('chat_open_skill_version',{id:approved}),skillDraft)
+  const catalog = new DatabaseSync(db,{readOnly:true})
+  try {
+    assert.deepEqual({...catalog.prepare('SELECT id,owner,contract,name,description,body FROM local_text_skill_versions WHERE id=?').get(approved)},
+      {id:approved,owner:a.botId,contract:1,...skillDraft})
+  } finally { catalog.close() }
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-published.png')],{stdio:'inherit'})
   await invoke('return-chat')
   assert.equal(await invoke('send-from-form'),'fixture visible')
   const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
