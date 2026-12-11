@@ -301,7 +301,10 @@
         onSettings={() => changeSection('settings')} navigation={navigation} tools={topTools} {windowError} />
     {/if}
     {#if section === 'skills'}
-      <Skills {skills} {createSkill}/>
+      {#key chat.active.id}
+        <Skills {skills} {createSkill} nativeCatalog={desktop && navigator.userAgent.includes('Windows')}
+          botName={chat.bot?.name} binding={chat.bot?.registeredChatId ? {botId:chat.bot.id,chatId:chat.active.id} : undefined}/>
+      {/key}
     {:else if section === 'memory'}
       <div class="settings-panel">
         <nav class="settings-nav memory-tabs" aria-label="Разделы памяти">

@@ -1,8 +1,10 @@
 <script lang="ts">
   import type { Skill, Skills } from '../lib/skills.svelte'
   import Icon from '../lib/WorkspaceIcon.svelte'
+  import PublishedSkills from './PublishedSkills.svelte'
+  import { invoke } from '@tauri-apps/api/core'
   import { onMount } from 'svelte'
-  let { skills, createSkill }: { skills: Skills; createSkill: boolean } = $props()
+  let { skills, createSkill, nativeCatalog, binding, botName }: { skills: Skills; createSkill: boolean; nativeCatalog: boolean; binding?: {botId:string; chatId:string}; botName?:string } = $props()
   onMount(() => { if (createSkill && !skills.error) edit() })
   let draft = $state<Skill>()
   let error = $state('')
@@ -15,6 +17,14 @@
     if (!draft) return
     try { skills.save(draft); draft = undefined }
     catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+  }
+  async function saveForBot() {
+    if (!binding || !draft) return
+    const {name, description, body} = draft
+    try {
+      await invoke('chat_save_skill_draft', {binding, draft:{name,description,body}})
+      draft = undefined
+    } catch (e) { error = String(e) }
   }
   function remove() {
     if (!draft) return
@@ -43,6 +53,7 @@
         <footer>
           {#if draft.id}<button type="button" class="button quiet danger" onclick={() => dialog.showModal()}>Удалить</button>{/if}
           <button class="button" type="button" onclick={() => draft = undefined}>Отмена</button>
+          {#if nativeCatalog && binding}<button class="button" type="button" onclick={saveForBot}>Сохранить черновик бота «{botName}»</button>{/if}
           <button class="button primary" type="submit">Сохранить</button>
         </footer>
       </form>
@@ -50,7 +61,7 @@
       {#each skills.items as skill (skill.id)}
         <button class="collection-row" onclick={() => edit(skill)}>
           <Icon name="skills" size={20} />
-          <span><strong>{skill.name}</strong><small>{skill.description || skill.body}</small></span>
+          <span><strong>{skill.name}</strong><small>{skill.description}</small></span>
           <Icon name="chevron" size={16} />
         </button>
       {/each}
@@ -58,6 +69,7 @@
       <p class="hint">Сохраните инструкцию для повторяющихся задач. В чате можно выбрать навык вручную или доверить выбор приложению.</p>
     {/if}
   </div>
+  {#if nativeCatalog && !draft}<PublishedSkills {binding} {botName}/>{/if}
 </div>
 <dialog bind:this={dialog}>
   <h2>Удалить навык «{draft?.name}»?</h2>

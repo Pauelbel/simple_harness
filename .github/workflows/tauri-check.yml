@@ -156,11 +156,12 @@ jobs:
           ../tests/initialize-ci-webview.ps1
           node ../tests/native-registered-text.mjs
       - name: Save the isolated queue window
-        if: always() && hashFiles('apps/src-tauri/target/queue-attempt.png') != ''
+        if: always() && hashFiles('apps/src-tauri/target/queue-attempt.png', 'apps/src-tauri/target/skill-review.png') != ''
         uses: actions/upload-artifact@v4
         with:
           name: queue-attempt
           path: |
+            apps/src-tauri/target/skill-review.png
             apps/src-tauri/target/dependency-settings.png
             apps/src-tauri/target/queue-attempt.png
             apps/src-tauri/target/recovery-*.png

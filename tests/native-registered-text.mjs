@@ -61,7 +61,22 @@ async function startTest(){
  async function dispatch({id,cmd,args}){
    try {
      let value
-     if(cmd==='dependency-settings'){
+     if(cmd==='skill-screen'){
+       document.querySelector('nav button[aria-label="Навыки"]').click()
+       value=true
+     }else if(cmd==='skill-button'){
+       const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith(args.label) && b.getClientRects().length)
+       if(!button || button.disabled) throw Error('Missing skill action '+args.label)
+       button.click()
+       value=true
+     }else if(cmd==='skill-preview'){
+       const view=document.querySelector('form[aria-label="Проверка черновика"]')
+       if(view) view.scrollIntoView({block:'center'})
+       value=view ? {body:view.querySelector('textarea').value,id:view.querySelector('small').textContent.split(' ').pop()} : null
+     }else if(cmd==='return-chat'){
+       document.querySelector('aside button[aria-label="Чат"]').click()
+       value=true
+     }else if(cmd==='dependency-settings'){
        const clickText = text => [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===text).click()
        clickText('Боты')
        await new Promise(r=>setTimeout(r,100))
@@ -181,6 +196,32 @@ with db:
   assert.equal(await invoke('dependency-settings'),true)
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
   assert.equal(await invoke('close-dependency-settings'),true)
+  const skillDraft={name:'Текстовая фикстура',description:'Проверка версии',body:'Строка один.\nСтрока два.'}
+  await invoke('chat_save_skill_draft',{binding:a,draft:skillDraft})
+  await assert.rejects(invoke('chat_open_skill_candidate',{binding:b}))
+  await invoke('skill-screen')
+  await until(()=>invoke('visible-text',{text:'Общий локальный каталог'}))
+  assert.equal(await invoke('skill-preview'),null)
+  const openCandidate=async()=>{
+    await invoke('skill-button',{label:'Открыть черновик бота'})
+    let view
+    await until(async()=>Boolean(view=await invoke('skill-preview')))
+    assert.equal(view.body,skillDraft.body)
+    return view.id
+  }
+  const rejected=await openCandidate()
+  await invoke('skill-button',{label:'Отклонить'})
+  await until(()=>invoke('visible-text',{text:'Публикация отклонена.'}))
+  await assert.rejects(invoke('chat_review_skill',{binding:a,checkpoint:rejected,publish:true}))
+  assert.deepEqual(await invoke('chat_latest_skill_versions',{query:''}),[])
+  const approved=await openCandidate()
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-review.png')],{stdio:'inherit'})
+  await invoke('skill-button',{label:'Опубликовать локально'})
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/confirm-skill-fixture.ps1'),String(app.pid),approved],{stdio:'inherit'})
+  await until(()=>invoke('visible-text',{text:'Версия опубликована.'}))
+  assert.deepEqual(await invoke('chat_latest_skill_versions',{query:'фикстура'}),[{id:approved,name:skillDraft.name,description:skillDraft.description}])
+  assert.deepEqual(await invoke('chat_open_skill_version',{id:approved}),skillDraft)
+  await invoke('return-chat')
   assert.equal(await invoke('send-from-form'),'fixture visible')
   const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
   await until(()=>arrivals.some(x=>x.prompt==='hold'))

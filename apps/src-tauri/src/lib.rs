@@ -125,6 +125,16 @@ pub fn run() {
                     agent::chat_registered_update,
                     #[cfg(windows)]
                     bot_files::chat_register_new_bot,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_save_skill_draft,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_open_skill_candidate,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_review_skill,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_latest_skill_versions,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_open_skill_version,
                     bot_files::chat_edit_dependency_mode,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,

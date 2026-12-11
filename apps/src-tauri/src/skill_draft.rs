@@ -12,7 +12,8 @@ const SAVE: &str = "INSERT INTO bot_skill_drafts(bot_id,name,description,body)
 const READ: &str = "SELECT name,description,body FROM bot_skill_drafts
     JOIN registered_chats USING(bot_id) WHERE bot_id=?1 AND chat_id=?2";
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SkillDraft {
     pub name: String,
     pub description: String,
@@ -76,8 +77,8 @@ impl TaskStore {
 // An in-process, single-use review. No command or model tool can construct it.
 pub(crate) struct SkillCandidate {
     owner: String,
-    checkpoint: String,
-    draft: SkillDraft,
+    pub(crate) checkpoint: String,
+    pub(crate) draft: SkillDraft,
 }
 
 const CATALOG: &str = "CREATE TABLE IF NOT EXISTS local_text_skill_versions (
@@ -145,6 +146,67 @@ impl TaskStore {
         )?;
         tx.commit()?;
         Ok(inserted == 1)
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct PublishedVersion {
+    id: String,
+    name: String,
+    description: String,
+}
+
+impl TaskStore {
+    fn catalog_reader(&self) -> Result<Option<Connection>> {
+        if !self.0.try_exists()? {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_text_skill_versions')",
+            [], |r| r.get(0))?;
+        Ok(exists.then_some(db))
+    }
+
+    pub(crate) fn latest_text_versions(&self, query: &str) -> Result<Vec<PublishedVersion>> {
+        if query.chars().count() > 160 {
+            return Err("Long query".into());
+        }
+        let Some(db) = self.catalog_reader()? else {
+            return Ok(Vec::new());
+        };
+        // One publication stream per publisher and exact title. rowid orders immutable inserts.
+        let mut stmt = db.prepare(
+            "SELECT v.id,v.name,v.description FROM local_text_skill_versions v
+            JOIN (SELECT MAX(rowid) newest FROM local_text_skill_versions
+                  WHERE contract=1 GROUP BY owner,name) ON v.rowid=newest ORDER BY v.rowid DESC",
+        )?;
+        let words = query.to_lowercase();
+        let mut rows = stmt.query([])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let version = PublishedVersion {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+            };
+            let haystack = format!("{} {}", version.name, version.description).to_lowercase();
+            if words.split_whitespace().all(|word| haystack.contains(word)) {
+                result.push(version);
+                if result.len() == 20 {
+                    break;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn open_text_version(&self, id: &str) -> Result<Option<SkillDraft>> {
+        let Some(db) = self.catalog_reader()? else {
+            return Ok(None);
+        };
+        Ok(db.query_row("SELECT name,description,body FROM local_text_skill_versions WHERE id=?1 AND contract=1",
+            [&id], |r| Ok(SkillDraft{name:r.get(0)?,description:r.get(1)?,body:r.get(2)?})).optional()?)
     }
 }
 
@@ -248,7 +310,7 @@ mod tests {
         assert_eq!(
             db.query_row(
                 "SELECT body FROM local_text_skill_versions WHERE id=?1 AND contract=1",
-                [id],
+                [&id],
                 |r| r.get::<_, String>(0)
             )?,
             "two"
@@ -259,6 +321,17 @@ mod tests {
             })?,
             2
         );
+        let latest = store.latest_text_versions("fixture")?;
+        assert_eq!(latest.len(), 1);
+        assert_eq!(
+            store.open_text_version(&latest[0].id)?.unwrap().body,
+            "three"
+        );
+        assert_eq!(store.open_text_version(&id)?.unwrap().body, "two");
+        assert!(!serde_json::to_value(&latest[0])?
+            .as_object()
+            .unwrap()
+            .contains_key("body"));
         Ok(())
     }
 }

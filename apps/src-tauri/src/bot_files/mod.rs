@@ -7,6 +7,7 @@ mod network;
 mod operations;
 mod python;
 mod schema;
+pub(crate) mod skill_review;
 pub(crate) use schema::schema;
 #[cfg(test)]
 #[path = "../../../../tests/native-bot-paths.rs"]
@@ -51,6 +52,13 @@ impl Default for Policy {
 
 #[derive(Default)]
 pub struct Service {
+    skill_review: Mutex<
+        Option<(
+            String,
+            String,
+            crate::task_store::skill_draft::SkillCandidate,
+        )>,
+    >,
     policy_lock: Mutex<()>,
     write_folders: Mutex<std::collections::HashSet<PathBuf>>,
     approvals: Mutex<HashMap<String, Option<bool>>>,
