@@ -209,23 +209,53 @@ pub fn chat_file_policy(app: AppHandle, bot: String) -> Result<Policy, String> {
         .map_err(|_| "Права недоступны.")?;
     Service::current(&app, &bot)
 }
+fn pick_file_root(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    let Some(pick) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let path = pick.into_path().map_err(|_| "Нужна локальная папка.")?;
+    let path = clean(&path.to_string_lossy())?;
+    if protected(app, &path) {
+        return Err("Служебную папку нельзя разрешить.".into());
+    }
+    validate_directory(&path)?;
+    Ok(Some(path))
+}
+
 #[tauri::command]
 pub async fn chat_choose_file_root(app: AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(pick) = app.dialog().file().blocking_pick_folder() else {
-            return Ok(None);
-        };
-        let path = pick.into_path().map_err(|_| "Нужна локальная папка.")?;
-        let path = clean(&path.to_string_lossy())?;
-        if protected(&app, &path) {
-            return Err("Служебную папку нельзя разрешить.".into());
-        }
-        validate_directory(&path)?;
-        Ok(Some(path.to_string_lossy().into_owned()))
+        pick_file_root(&app).map(|path| path.map(|p| p.to_string_lossy().into_owned()))
     })
     .await
     .map_err(|_| "Не удалось выбрать папку.")?
 }
+
+#[tauri::command]
+pub async fn chat_register_new_bot(
+    app: AppHandle,
+) -> Result<Option<crate::task_store::ChatBinding>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<crate::task_store::TaskStore>()
+            .register_new_bot(|| Ok(pick_file_root(&app)?))
+            .map_err(|_| {
+                "Не удалось подтвердить папку и сохранить привязку нового бота.".to_string()
+            })
+    })
+    .await
+    .map_err(|_| "Не удалось создать бота.")?
+}
+
+#[tauri::command]
+pub fn chat_register_sibling(
+    app: AppHandle,
+    existing: crate::task_store::ChatBinding,
+) -> Result<crate::task_store::ChatBinding, String> {
+    app.state::<crate::task_store::TaskStore>()
+        .register_sibling_chat(&existing)
+        .map_err(|_| "Не удалось создать чат для этой привязки.".into())
+}
+
 #[tauri::command]
 pub fn chat_save_file_policy(app: AppHandle, bot: String, policy: Policy) -> Result<(), String> {
     if !valid_bot(&bot) || policy.roots.len() > 16 {

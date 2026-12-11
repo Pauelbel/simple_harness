@@ -7,7 +7,7 @@
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>void; library:ModelLibrary} = $props()
+  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
   let advanced = $state(false)
@@ -38,10 +38,14 @@
     dialog.showModal()
     dialog.scrollTop = 0
   }
-  function submit(e:SubmitEvent) {
+  let saving = $state(false)
+  async function submit(e:SubmitEvent) {
     e.preventDefault()
-    try { save({ name, title, description, avatar:$state.snapshot(avatar) }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined, editing ? $state.snapshot(tuning) : undefined); dialog.close() }
+    if (saving) return
+    saving = true
+    try { await save({ name, title, description, avatar:$state.snapshot(avatar) }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined, editing ? $state.snapshot(tuning) : undefined); dialog.close() }
     catch (e) { error = e instanceof Error ? e.message : String(e) }
+    finally { saving = false }
   }
 </script>
 
@@ -78,7 +82,7 @@
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     <footer><button type="button" class="button" onclick={() => dialog.close()}>Отмена</button>
-      <button type="submit" class="button">{editing ? 'Сохранить бота' : 'Создать бота'}</button></footer>
+      <button type="submit" disabled={saving} class="button">{editing ? 'Сохранить бота' : 'Создать бота'}</button></footer>
   </form>
 </dialog>
 

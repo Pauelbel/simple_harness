@@ -2386,6 +2386,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tempfile",
+ "uuid",
  "walkdir",
  "windows-sys 0.61.2",
 ]

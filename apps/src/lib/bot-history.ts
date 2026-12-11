@@ -4,7 +4,7 @@ import { validAvatar, type BotAvatar } from './bot-avatar.ts'
 export const botHistoryKey = 'simple-harness.dialogues.v2'
 export const legacyHistoryKey = 'simple-harness.dialogues.v1'
 export type BotFields = { name: string; title: string; description: string; avatar?:BotAvatar }
-export type Bot = BotFields & { id: string; archived?:boolean; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
+export type Bot = BotFields & { id: string; registeredChatId?: string; archived?:boolean; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
 
 export function botFields(input: BotFields): BotFields {
   const name = input.name.trim(), title = input.title.trim(), description = input.description.trim()

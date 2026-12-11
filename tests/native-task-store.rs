@@ -144,3 +144,242 @@ fn concurrent_duplicate_has_one_winner() -> Result<()> {
     assert_eq!(store.queued("bot")?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn fifo_claims_are_exclusive_and_finish_only_releases_the_matching_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let snapshot = settings(dir.path());
+    let chats = ["one".into(), "two".into()];
+    let owner = BotContext {
+        bot_id: "A",
+        chat_ids: &chats,
+        snapshot: &snapshot,
+    };
+    let first = Message {
+        request_id: "first",
+        chat_id: "one",
+        text: "hello",
+    };
+    let first_id = store.enqueue(&owner, &first)?;
+    let changed = Snapshot {
+        model_id: "new-model".into(),
+        ..snapshot.clone()
+    };
+    let current = BotContext {
+        snapshot: &changed,
+        ..owner
+    };
+    // The client retained the original envelope when the acknowledgement was lost.
+    assert_eq!(store.enqueue(&owner, &first)?, first_id);
+    let second = store.enqueue(
+        &current,
+        &Message {
+            request_id: "second",
+            chat_id: "two",
+            ..first
+        },
+    )?;
+    let other = store.enqueue(
+        &BotContext {
+            bot_id: "B",
+            ..owner
+        },
+        &Message {
+            request_id: "third",
+            ..first
+        },
+    )?;
+    let barrier = std::sync::Barrier::new(2);
+    let claimed = std::thread::scope(|scope| {
+        let claim = || {
+            barrier.wait();
+            store.claim("A").unwrap()
+        };
+        let worker = scope.spawn(claim);
+        [claim(), worker.join().unwrap()]
+    });
+    let mut winners = claimed.into_iter().flatten();
+    let winner = winners.next().unwrap();
+    assert_eq!(winner.task_id, first_id);
+    assert_eq!(winner.snapshot, snapshot);
+    assert!(winners.next().is_none());
+    assert_eq!(store.claim("B")?.unwrap().task_id, other);
+    assert!(store.finish("B", &first_id, Outcome::Failed).is_err());
+    assert!(store.claim("A")?.is_none());
+    store.finish("A", &first_id, Outcome::Failed)?;
+    let next = store.claim("A")?.unwrap();
+    assert_eq!(next.task_id, second);
+    assert_eq!(next.snapshot, changed);
+    assert!(store.finish("A", &first_id, Outcome::Completed).is_err());
+    let reopened = TaskStore::in_app_data(dir.path().into());
+    assert!(reopened.claim("A")?.is_none());
+    reopened.finish("A", &second, Outcome::Cancelled)?;
+    assert!(reopened.claim("A")?.is_none());
+    reopened.finish("B", &other, Outcome::Completed)?;
+    let fourth = reopened.enqueue(
+        &current,
+        &Message {
+            request_id: "fourth",
+            ..first
+        },
+    )?;
+    assert_eq!(reopened.claim("A")?.unwrap().task_id, fourth);
+    Ok(())
+}
+
+#[test]
+fn migration_preserves_the_p11_row_and_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bot-tasks.sqlite3");
+    fs::write(&path, include_bytes!("fixtures/p11/bot-tasks.sqlite3"))?;
+    let old = Connection::open(&path)?;
+    let expected = old.query_row(
+        "SELECT position,task_id,bot_id,chat_id,request_id,message,snapshot FROM tasks",
+        [],
+        |row| Ok(read_task(row).unwrap()),
+    )?;
+    assert_eq!(expected.snapshot.model_id, "fixture-p11");
+    drop(old);
+    let store = TaskStore::in_app_data(dir.path().into());
+    assert_eq!(store.queued("legacy")?, [expected]);
+    let task = store.claim("legacy")?.unwrap();
+    store.finish("legacy", &task.task_id, Outcome::Completed)?;
+    assert!(store.claim("legacy")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_registration_keeps_folder_and_membership_without_creating_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    assert!(store.register_new_bot(|| Ok(None))?.is_none());
+    assert!(store
+        .register_new_bot(|| Err("invalid selection".into()))
+        .is_err());
+    assert!(!store.0.exists());
+    let a = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let b = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let store = TaskStore::in_app_data(dir.path().into());
+    assert!(store.registered_bot(&a.bot_id)?);
+    assert!(!store.registered_bot("old-bot")?);
+    let sibling = store.register_sibling_chat(&a)?;
+    assert_ne!(sibling.chat_id, a.chat_id);
+    assert_eq!(sibling.bot_id, a.bot_id);
+    for bot_id in [b.bot_id, "legacy".into()] {
+        assert!(store
+            .register_sibling_chat(&ChatBinding {
+                bot_id,
+                chat_id: a.chat_id.clone()
+            })
+            .is_err());
+    }
+    let db = store.open()?;
+    let folder: String = db.query_row(
+        "SELECT primary_folder FROM registered_bots JOIN registered_chats USING(bot_id) WHERE chat_id=?1",
+        [sibling.chat_id], |row| row.get(0)
+    )?;
+    assert_eq!(Path::new(&folder), dir.path());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM registered_chats", [], |r| r
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert!(store.claim(&a.bot_id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let new_bot = || {
+        store
+            .register_new_bot(|| Ok(Some(dir.path().into())))
+            .unwrap()
+            .unwrap()
+    };
+    let first = new_bot();
+    let other = new_bot();
+    let second = store.register_sibling_chat(&first)?;
+    let forged = ChatBinding {
+        bot_id: other.bot_id.clone(),
+        chat_id: first.chat_id.clone(),
+    };
+    let send =
+        |binding: &ChatBinding, id: &str, model: &dyn Fn() -> std::result::Result<(), String>| {
+            store.run_text_attempt(binding, id, "test message", "fixture", "", || false, model)
+        };
+    assert!(send(&forged, "foreign", &|| panic!(
+        "invalid owner reached model"
+    ))
+    .is_err());
+    std::thread::scope(|scope| {
+        let (started, first_active) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::channel();
+        let send_ref = &send;
+        let binding = &first;
+        let a = scope.spawn(move || {
+            send_ref(binding, "a", &|| {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err("model failed".into())
+            })
+        });
+        first_active.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (entered, next) = mpsc::channel();
+        let binding = &second;
+        let b = scope.spawn(move || {
+            send_ref(binding, "b", &|| {
+                entered.send(()).unwrap();
+                Ok(())
+            })
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while store.queued(&first.bot_id).unwrap().is_empty() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        }
+        send(&other, "c", &|| Ok(())).unwrap();
+        assert!(next.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(a.join().unwrap().is_err());
+        b.join().unwrap().unwrap();
+        next.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    assert!(store
+        .run_text_attempt(
+            &first,
+            "stop",
+            "text",
+            "fixture",
+            "",
+            || true,
+            || -> std::result::Result<(), String> { panic!("cancelled call") }
+        )
+        .is_err());
+    send(&first, "after", &|| Ok(()))?;
+    assert!(send(&first, "after", &|| panic!("duplicate call")).is_err());
+    let db = store.open()?;
+    let rows: i64 = db.query_row(
+        "SELECT count(*) FROM tasks WHERE status IN ('queued','running')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(rows, 0);
+    let raw: String = db.query_row(
+        "SELECT snapshot FROM tasks WHERE request_id='after'",
+        [],
+        |r| r.get(0),
+    )?;
+    let saved: Snapshot = serde_json::from_str(&raw)?;
+    assert!(saved.grants.is_empty());
+    assert!(saved.credential_target.is_none());
+    Ok(())
+}

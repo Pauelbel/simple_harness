@@ -102,6 +102,89 @@ pub fn reply(
     images: Vec<String>,
     stream: Option<crate::models::ChatStream>,
 ) -> Result<ModelReply, String> {
+    let tasks = app.state::<Tasks>();
+    let run = stream
+        .as_ref()
+        .and_then(|stream| stream.run_id.as_deref())
+        .map(|id| tasks.1.begin(id))
+        .transpose()?;
+    reply_attempt(&app, server, model, messages, images, stream, run.as_ref())
+}
+
+#[tauri::command]
+pub async fn chat_registered_text(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    request_id: String,
+    server: String,
+    model: String,
+    system: String,
+    messages: Vec<ChatMessage>,
+) -> Result<ModelReply, String> {
+    let server = crate::models::server::Server::local(&server)?;
+    if model.trim().is_empty() || model.len() > 256 || system.len() > 8000 {
+        return Err("Некорректные параметры текстовой модели.".into());
+    }
+    crate::models::check_messages(&messages)?;
+    if messages.iter().any(|m| m.role == "system") {
+        return Err("Системная инструкция передаётся отдельно.".into());
+    }
+    let mut messages = messages;
+    if !system.is_empty() {
+        messages.insert(
+            0,
+            ChatMessage {
+                role: "system".into(),
+                content: system.clone(),
+            },
+        );
+    }
+    crate::models::check_messages(&messages)?;
+    let envelope = serde_json::to_string(&messages).map_err(|_| FAILED)?;
+    if envelope.chars().count() > 6000 {
+        return Err("Контекст текстового профиля заполнен. Создайте новый чат.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let tasks = app.state::<Tasks>();
+        let run = tasks.1.begin(&request_id)?;
+        let store = app.state::<crate::task_store::TaskStore>();
+        let profile = serde_json::to_string(&(server.endpoint(), &model)).map_err(|_| FAILED)?;
+        store
+            .run_text_attempt(
+                &binding,
+                &request_id,
+                &envelope,
+                &profile,
+                &system,
+                || run.stopped(),
+                || {
+                    // No bot/tool context, attachments, credentials or external endpoint in this profile.
+                    reply_attempt(
+                        &app,
+                        server,
+                        Some(model),
+                        messages,
+                        vec![],
+                        None,
+                        Some(&run),
+                    )
+                },
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| FAILED.to_string())?
+}
+
+fn reply_attempt(
+    app: &AppHandle,
+    server: crate::models::server::Server,
+    model: Option<String>,
+    messages: Vec<ChatMessage>,
+    images: Vec<String>,
+    stream: Option<crate::models::ChatStream>,
+    run: Option<&cancel::Run<'_>>,
+) -> Result<ModelReply, String> {
     crate::models::check_messages(&messages)?;
     let runtime = app
         .path()
@@ -109,11 +192,6 @@ pub fn reply(
         .map_err(|_| FAILED)?
         .join("agent-runtime");
     let tasks = app.state::<Tasks>();
-    let run = stream
-        .as_ref()
-        .and_then(|stream| stream.run_id.as_deref())
-        .map(|id| tasks.1.begin(id))
-        .transpose()?;
     let mut active = tasks.0.lock().map_err(|_| STOPPED)?;
     if active.stopping {
         return Err(STOPPED.into());

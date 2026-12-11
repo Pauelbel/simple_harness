@@ -1,0 +1,190 @@
+// Windows CI only. Use a separate application identifier and a throwaway WebView profile.
+import assert from 'node:assert/strict'
+import {spawn,execFileSync} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
+import {mkdtemp,writeFile,readFile,cp,readdir,stat,rename} from 'node:fs/promises'
+import {createServer} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join,resolve,relative,isAbsolute} from 'node:path'
+import {setTimeout as pause} from 'node:timers/promises'
+
+if(process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires an isolated Windows CI runner')
+const fixture=await mkdtemp(join(tmpdir(),'registered-text-'))
+const identifier='ai.mysimple.desktop.test-'+randomUUID()
+const target='x86_64-pc-windows-msvc'
+const arrivals=[]
+const model=createServer(async(req,res)=>{
+  let raw=''
+  for await(const chunk of req) raw+=chunk
+  const body=JSON.parse(raw)
+  const prompt=body.messages.at(-1).content
+  arrivals.push({prompt,body,res})
+  if(prompt==='A1'||prompt==='cancel') return
+  if(prompt==='fail'){res.writeHead(503);res.end();return}
+  res.setHeader('content-type','application/json')
+  res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
+})
+const listen=server=>new Promise(r=>server.listen(0,'127.0.0.1',r))
+await listen(model)
+const server='http://127.0.0.1:'+model.address().port
+// Keep the real UI, with one test script in a private copy of the bundle.
+// Its controller exchanges files only through the isolated preview-notes root.
+const notes=join(process.env.APPDATA,identifier,'preview-notes')
+// FrontendDist tries URL before Directory. On Windows, a drive-qualified
+// path parses as a URL with scheme 'c' or 'd', so no UI assets are embedded.
+const assets=await mkdtemp(resolve('src-tauri/target/queue-test-ui-'))
+const frontendDist=relative(resolve('src-tauri'),assets).replaceAll('\\','/')
+assert.ok(!isAbsolute(frontendDist) && frontendDist.startsWith('target/queue-test-ui-'))
+await cp(resolve('dist'),assets,{recursive:true})
+const a={botId:randomUUID(),chatId:randomUUID()}, b={botId:randomUUID(),chatId:randomUUID()}
+const index=join(assets,'index.html')
+await writeFile(index,(await readFile(index,'utf8')).replace('<head>','<head><script src="/queue-test.js"></script>'))
+await writeFile(join(assets,'queue-test.js'),`
+const stage=document.createElement('output')
+stage.setAttribute('aria-live','polite')
+stage.textContent='CI driver loaded'
+document.documentElement.appendChild(stage)
+const testBot=${JSON.stringify(a)}
+localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:${JSON.stringify(server)},model:'fixture'}))
+localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testBot.chatId,
+ bots:[{id:testBot.botId,registeredChatId:testBot.chatId,name:'Test',title:'Test queue',description:'Test',memoryEnabled:false}],
+ chats:[{id:testBot.chatId,botId:testBot.botId,messages:[],draft:'',skill:'auto',images:[]}]}))
+async function startTest(){
+ const call=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args)
+ stage.textContent='CI native IPC started: '+location.origin
+ const root=await call('get_notes_root')
+ stage.textContent='CI native IPC returned: '+root
+ if(root!==${JSON.stringify(notes)}) throw Error('Unexpected test profile: '+root)
+ const record=(path,value)=>call('save_note',{path,content:JSON.stringify(value)})
+ await record('ready.md',{origin:location.origin,profile:root})
+ async function dispatch({id,cmd,args}){
+   try {
+     let value
+     if(cmd==='send-from-form'){
+       const input=document.querySelector('textarea[aria-label="Сообщение"]')
+       if(!input)throw Error('Chat composer missing')
+       input.value='visible'
+       input.dispatchEvent(new Event('input',{bubbles:true}))
+       await Promise.resolve()
+       input.form.requestSubmit()
+       const end=Date.now()+15000
+       while(!document.body.innerText.includes('fixture visible')){
+         if(Date.now()>end)throw Error('Visible reply missing: '+(document.querySelector('[role="alert"]')?.textContent??''))
+         await new Promise(r=>setTimeout(r,50))
+       }
+       value='fixture visible'
+     }else{value=await call(cmd,args)}
+     await record('reply-'+id+'.md',{value})
+   }catch(e){await record('reply-'+id+'.md',{error:String(e)})}
+ }
+ let seq=1
+ async function poll(){
+   try{
+     const raw=await call('read_note',{path:'cmd-'+seq+'.md'})
+     seq++
+     void dispatch(JSON.parse(raw))
+   }catch{}
+   setTimeout(poll,50)
+ }
+ poll()
+}
+window.addEventListener('DOMContentLoaded',()=>startTest().catch(e=>stage.textContent='CI driver error: '+String(e)))
+`)
+const config={identifier,productName:'Queue acceptance fixture',build:{frontendDist,beforeBuildCommand:null},
+ app:{windows:[{label:'main',title:'Queue acceptance fixture',visible:true}]}}
+const configPath=join(fixture,'tauri.test.json')
+await writeFile(configPath,JSON.stringify(config))
+execFileSync(process.execPath,[resolve('node_modules/@tauri-apps/cli/tauri.js'),'build','--ci','--target',target,
+  '--config',configPath,'--bundles','nsis','--','--locked'],{stdio:'inherit'})
+const bundle=resolve('src-tauri/target',target,'release/bundle/nsis')
+const installers=(await readdir(bundle)).filter(f=>f.startsWith('Queue acceptance fixture_') && f.endsWith('-setup.exe'))
+assert.equal(installers.length,1,'Expected the isolated NSIS fixture')
+const destination=join(fixture,'installed')
+execFileSync(join(bundle,installers[0]),['/S','/D='+destination],{timeout:120000})
+const executables=(await readdir(destination)).filter(f=>f.endsWith('.exe') && !f.toLowerCase().includes('uninstall'))
+assert.equal(executables.length,1)
+const exe=join(destination,executables[0])
+assert.ok((await stat(join(destination,'agent-runtime','python.exe'))).isFile())
+console.log('Launching installed NSIS fixture:',exe)
+const app=spawn(exe,[],{cwd:destination,stdio:'inherit',env:{...process.env,
+  WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview')}})
+async function until(check,stage='fixture condition'){
+  const deadline=Date.now()+60000
+  while(!await check()){
+    if(app.exitCode!==null)throw Error('Installed application exited: '+app.exitCode)
+    if(Date.now()>deadline)throw Error('Timeout: '+stage)
+    await pause(50)
+  }
+}
+let seq=0
+async function invoke(cmd,args={}){
+  const id=++seq
+  const path=join(notes,'cmd-'+id+'.md')
+  await writeFile(path+'.tmp',JSON.stringify({cmd,args,id}))
+  await rename(path+'.tmp',path)
+  const reply=join(notes,'reply-'+id+'.md')
+  await until(()=>stat(reply).then(()=>true,()=>false),cmd)
+  const {value,error}=JSON.parse(await readFile(reply,'utf8'))
+  if(error)throw Error(error)
+  return value
+}
+try{
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'bundled frontend native IPC handshake')
+  const ready=JSON.parse(await readFile(join(notes,'ready.md'),'utf8'))
+  assert.equal(ready.profile,notes)
+  assert.equal(ready.origin,'http://tauri.localhost')
+  console.log('Confirmed bundled frontend and native IPC in unique Windows profile')
+  const stateDir=join(process.env.APPDATA,identifier)
+  const send=(binding,text,requestId=randomUUID())=>invoke('chat_registered_text',{binding,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
+  await assert.rejects(send(a,'unregistered'))
+  // Only seed the owner records. All submissions, claims, sibling creation and cancellation use production code.
+  const db=join(stateDir,'bot-tasks.sqlite3')
+  execFileSync('python',['-c',`import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+with db:
+ for bot,chat in [(sys.argv[3],sys.argv[4]),(sys.argv[5],sys.argv[6])]:
+  db.execute("INSERT INTO registered_bots VALUES (?,?)",(bot,sys.argv[2]))
+  db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
+  assert.equal(await invoke('send-from-form'),'fixture visible')
+  const sibling=await invoke('chat_register_sibling',{existing:a})
+  await assert.rejects(send({...a,chatId:b.chatId},'foreign'))
+  const first=send(a,'A1')
+  await until(()=>arrivals.some(x=>x.prompt==='A1'))
+  const second=send(sibling,'A2')
+  await until(()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute(\"SELECT count(*) FROM tasks WHERE status='queued'\").fetchone()[0])",db],{encoding:'utf8'}).trim()==='1')
+  assert.equal((await send(b,'B')).content,'fixture B')
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','A1','B'])
+  arrivals.find(x=>x.prompt==='A1').res.end(JSON.stringify({choices:[{message:{content:'fixture A1'}}]}))
+  await Promise.all([first,second])
+  await assert.rejects(send(a,'fail'))
+  const run=randomUUID()
+  const cancelled=assert.rejects(send(a,'cancel',run))
+  await until(()=>arrivals.some(x=>x.prompt==='cancel'))
+  await invoke('chat_cancel',{runId:run})
+  await cancelled
+  await assert.rejects(send(a,'cancel',run))
+  assert.equal((await send(a,'after')).content,'fixture after')
+  assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','A1','B','A2','fail','cancel','after','ordinary'])
+  assert.ok(arrivals.every(x=>!x.body.tools))
+  console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
+}catch(error){
+  console.error('Native stages:',{pid:app.pid,exit:app.exitCode,
+    profileCreated:await stat(notes).then(()=>true,()=>false),
+    webviewCreated:await stat(join(fixture,'webview')).then(()=>true,()=>false),
+    modelCalls:arrivals.map(x=>x.prompt)})
+  execFileSync('powershell.exe',['-NoProfile','-Command',`
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $proc=Get-Process -Id ${app.pid}
+    Write-Host "Window:" $proc.MainWindowTitle $proc.Responding
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    $tree=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    $tree | Select-Object -First 60 | ForEach-Object { Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name }
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=${app.pid}" | ForEach-Object {Write-Host "Child:" $_.Name}
+  `],{stdio:'inherit'})
+  throw error
+}finally{
+  app.kill()
+  model.closeAllConnections()
+  model.close()
+}

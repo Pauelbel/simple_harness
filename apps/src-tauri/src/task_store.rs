@@ -50,6 +50,31 @@ pub struct QueuedTask {
     pub snapshot: Snapshot,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatBinding {
+    pub bot_id: String,
+    pub chat_id: String,
+}
+
+pub enum Outcome {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+fn read_task(row: &rusqlite::Row<'_>) -> Result<QueuedTask> {
+    Ok(QueuedTask {
+        position: row.get(0)?,
+        task_id: row.get(1)?,
+        bot_id: row.get(2)?,
+        chat_id: row.get(3)?,
+        request_id: row.get(4)?,
+        text: row.get(5)?,
+        snapshot: serde_json::from_str(&row.get::<_, String>(6)?)?,
+    })
+}
+
 impl TaskStore {
     pub fn in_app_data(directory: PathBuf) -> Self {
         Self(directory.join("bot-tasks.sqlite3"))
@@ -57,17 +82,118 @@ impl TaskStore {
 
     fn open(&self) -> Result<Connection> {
         fs::create_dir_all(self.0.parent().ok_or("Missing app data directory")?)?;
-        let db = Connection::open(&self.0)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS tasks (
-                position INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
-                bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
-                message TEXT NOT NULL, snapshot TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'queued' CHECK(status = 'queued')
-            )",
-        )?;
+        let mut db = Connection::open(&self.0)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 {
+            let legacy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')",
+                [],
+                |r| r.get(0),
+            )?;
+            if legacy {
+                tx.execute_batch("ALTER TABLE tasks RENAME TO tasks_p11")?;
+            }
+            tx.execute_batch(
+                "CREATE TABLE tasks (
+                    position INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+                    bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+                    message TEXT NOT NULL, snapshot TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued'
+                        CHECK(status IN ('queued','running','completed','failed','cancelled'))
+                );
+                CREATE UNIQUE INDEX one_running_per_bot ON tasks(bot_id) WHERE status='running';
+                CREATE INDEX queued_by_bot ON tasks(bot_id,position) WHERE status='queued';",
+            )?;
+            if legacy {
+                tx.execute_batch(
+                    "INSERT INTO tasks(position,task_id,bot_id,chat_id,request_id,message,snapshot,status)
+                     SELECT position,task_id,bot_id,chat_id,request_id,message,snapshot,status FROM tasks_p11;
+                     DROP TABLE tasks_p11;",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version=1")?;
+        } else if version != 1 && version != 2 {
+            return Err("Unsupported task database version".into());
+        }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE registered_bots (
+                    bot_id TEXT PRIMARY KEY NOT NULL, primary_folder TEXT NOT NULL
+                 );
+                 CREATE TABLE registered_chats (
+                    chat_id TEXT PRIMARY KEY NOT NULL,
+                    bot_id TEXT NOT NULL REFERENCES registered_bots(bot_id)
+                 );
+                 PRAGMA user_version=2;",
+            )?;
+        }
+        tx.commit()?;
         Ok(db)
+    }
+
+    /// Existing chat entry points must not execute a registered bot outside the queue.
+    pub(crate) fn registered_bot(&self, bot_id: &str) -> Result<bool> {
+        if !self.0.try_exists()? {
+            return Ok(false);
+        }
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        match version {
+            0 | 1 => Ok(false),
+            2 => Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM registered_bots WHERE bot_id=?1)",
+                [bot_id],
+                |r| r.get(0),
+            )?),
+            _ => Err("Unsupported task database version".into()),
+        }
+    }
+
+    // Called only by the native folder-picker handler. A binding grants no file access.
+    pub(crate) fn register_new_bot(
+        &self,
+        pick: impl FnOnce() -> Result<Option<PathBuf>>,
+    ) -> Result<Option<ChatBinding>> {
+        let Some(folder) = pick()? else {
+            return Ok(None);
+        };
+        let folder = folder.to_str().ok_or("Invalid primary folder")?;
+        let binding = ChatBinding {
+            bot_id: uuid::Uuid::new_v4().to_string(),
+            chat_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO registered_bots VALUES (?1,?2)",
+            params![binding.bot_id, folder],
+        )?;
+        tx.execute(
+            "INSERT INTO registered_chats VALUES (?1,?2)",
+            params![binding.chat_id, binding.bot_id],
+        )?;
+        tx.commit()?;
+        Ok(Some(binding))
+    }
+
+    pub(crate) fn register_sibling_chat(&self, existing: &ChatBinding) -> Result<ChatBinding> {
+        let db = self.open()?;
+        let chat_id = uuid::Uuid::new_v4().to_string();
+        let count = db.execute(
+            "INSERT INTO registered_chats(chat_id,bot_id)
+             SELECT ?1,bot_id FROM registered_chats WHERE chat_id=?2 AND bot_id=?3",
+            params![chat_id, existing.chat_id, existing.bot_id],
+        )?;
+        if count != 1 {
+            return Err("Unknown bot/chat binding".into());
+        }
+        Ok(ChatBinding {
+            chat_id,
+            bot_id: existing.bot_id.clone(),
+        })
     }
 
     pub fn enqueue(&self, owner: &BotContext, message: &Message) -> Result<String> {
@@ -138,6 +264,118 @@ impl TaskStore {
         Ok(id)
     }
 
+    // Only this live sender can claim its own row. Reopening a database never drains it.
+    pub(crate) fn run_text_attempt<T>(
+        &self,
+        binding: &ChatBinding,
+        request_id: &str,
+        text: &str,
+        model: &str,
+        system: &str,
+        stopped: impl Fn() -> bool,
+        execute: impl FnOnce() -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let folder: String = tx
+            .query_row(
+                "SELECT primary_folder FROM registered_chats JOIN registered_bots USING(bot_id)
+             WHERE bot_id=?1 AND chat_id=?2",
+                params![binding.bot_id, binding.chat_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or("Чат не зарегистрирован для этого бота.")?;
+        let snapshot = Snapshot {
+            model_id: model.into(),
+            credential_target: None,
+            system_prompt: system.into(),
+            primary_folder: Some(folder.into()),
+            grants: vec![],
+            ask_permission: true,
+            context_window: 8192,
+            output_limit: 4096,
+        };
+        let id: Option<String> = tx.query_row(
+            "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
+            params![binding.bot_id,binding.chat_id,request_id,text,serde_json::to_string(&snapshot)?], |r| r.get(0)
+        ).optional()?;
+        let id = id.ok_or("Сообщение уже зарегистрировано. Повторная попытка не запущена.")?;
+        tx.commit()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if stopped() || std::time::Instant::now() >= deadline {
+                db.execute(
+                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND status='queued'",
+                    [&id],
+                )?;
+                return Err("Ожидание слота завершено. Попытка не запущена.".into());
+            }
+            if db.execute(
+                "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
+                AND position=(SELECT MIN(position) FROM tasks WHERE bot_id=?2 AND status='queued')
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
+                params![id, binding.bot_id],
+            )? == 1
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let result = if stopped() {
+            Err("Запуск остановлен.".into())
+        } else {
+            execute()
+        };
+        let outcome = if stopped() {
+            Outcome::Cancelled
+        } else if result.is_ok() {
+            Outcome::Completed
+        } else {
+            Outcome::Failed
+        };
+        self.finish(&binding.bot_id, &id, outcome)?;
+        Ok(result?)
+    }
+
+    pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = {
+            let mut stmt = tx.prepare(
+                "UPDATE tasks SET status='running' WHERE position=(
+                    SELECT position FROM tasks WHERE bot_id=?1 AND status='queued'
+                    ORDER BY position LIMIT 1
+                 ) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
+                 RETURNING position,task_id,bot_id,chat_id,request_id,message,snapshot",
+            )?;
+            let mut rows = stmt.query([bot_id])?;
+            rows.next()?.map(read_task).transpose()?
+        };
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn finish(&self, bot_id: &str, task_id: &str, outcome: Outcome) -> Result<()> {
+        let status = match outcome {
+            Outcome::Completed => "completed",
+            Outcome::Failed => "failed",
+            Outcome::Cancelled => "cancelled",
+        };
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE tasks SET status=?3 WHERE bot_id=?1 AND task_id=?2 AND status='running'",
+            params![bot_id, task_id, status],
+        )? != 1
+        {
+            return Err("Task is not running for this bot".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn queued(&self, bot_id: &str) -> Result<Vec<QueuedTask>> {
         let db = self.open()?;
         let mut stmt = db.prepare(
@@ -147,15 +385,7 @@ impl TaskStore {
         let mut rows = stmt.query([bot_id])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
-            result.push(QueuedTask {
-                position: row.get(0)?,
-                task_id: row.get(1)?,
-                bot_id: row.get(2)?,
-                chat_id: row.get(3)?,
-                request_id: row.get(4)?,
-                text: row.get(5)?,
-                snapshot: serde_json::from_str(&row.get::<_, String>(6)?)?,
-            });
+            result.push(read_task(row)?);
         }
         Ok(result)
     }
