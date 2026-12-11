@@ -386,6 +386,12 @@ impl TaskStore {
         if !self.0.try_exists()? {
             return Ok(());
         }
+        let existing =
+            Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if existing.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? < 4 {
+            return Ok(());
+        }
+        drop(existing);
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
@@ -409,7 +415,10 @@ impl TaskStore {
         if !self.0.try_exists()? {
             return Ok(None);
         }
-        let db = self.open()?;
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 4 {
+            return Ok(None);
+        }
         let row=db.query_row("SELECT t.task_id,message,result FROM tasks t JOIN text_progress USING(task_id)
             JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2
             AND (paused=1 OR resumed=1 AND status='completed') ORDER BY paused DESC,position DESC LIMIT 1",
@@ -500,7 +509,12 @@ impl TaskStore {
         let run = self
             .current_run(&binding.bot_id, &id)?
             .ok_or("Missing run")?;
-        let mut updates = Vec::new();
+        let mut updates = {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let updates = Self::deliver_updates(&tx, run)?;
+            tx.commit()?;
+            updates
+        };
         loop {
             let result = if stopped() {
                 Err("Запуск остановлен.".into())
@@ -638,6 +652,11 @@ impl TaskStore {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 3 {
             return Ok(None);
+        }
+        if version == 3 {
+            return Ok(db.query_row("SELECT request_id,status,COALESCE((SELECT MAX(attempt) FROM task_runs r WHERE r.task_id=t.task_id),0)
+                FROM tasks t JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2 AND status IN ('queued','running','waiting_permission','approved')
+                ORDER BY (status='running') DESC,position LIMIT 1",params![binding.bot_id,binding.chat_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?);
         }
         if version > 4 {
             return Err("Unsupported task database version".into());

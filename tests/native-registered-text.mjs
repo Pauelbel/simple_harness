@@ -19,7 +19,7 @@ const model=createServer(async(req,res)=>{
   const body=JSON.parse(raw)
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
-  if(prompt==='A1'||prompt==='cancel'||prompt==='hold'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
+  if(prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
   res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
@@ -195,20 +195,23 @@ with db:
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
   assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
   assert.ok(arrivals.every(x=>!x.body.tools))
+  async function interruptAndReopen(prompt){
   const crashRequest=randomUUID()
   const cmdId=++seq
   const file=join(notes,'cmd-'+cmdId+'.md')
   await writeFile(file+'.tmp',JSON.stringify({id:cmdId,cmd:'chat_registered_text',args:{
-    binding:a,server,model:'fixture',requestId:crashRequest,system:'',messages:[{role:'user',content:'restart'}]
+    binding:a,server,model:'fixture',requestId:crashRequest,system:'',messages:[{role:'user',content:prompt}]
   }}))
   await rename(file+'.tmp',file)
-  await until(()=>arrivals.some(x=>x.prompt==='restart'))
+  await until(()=>arrivals.some(x=>x.prompt===prompt))
   execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
   await unlink(join(notes,'ready.md'))
   app=launch()
   await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
   const panel='Задача приостановлена после закрытия приложения.'
   await until(()=>invoke('visible-text',{text:panel}),'recovery prompt')
+  }
+  await interruptAndReopen('restart')
   const capture=name=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/'+name+'.png')],{stdio:'inherit'})
   capture('recovery-before')
   assert.equal(arrivals.filter(x=>x.prompt==='restart').length,1)
@@ -216,6 +219,10 @@ with db:
   await until(()=>invoke('visible-text',{text:'fixture restart'}),'recovered reply')
   assert.equal(arrivals.filter(x=>x.prompt==='restart').length,2)
   capture('recovery-after')
+  await interruptAndReopen('decline')
+  await invoke('recovery-ui',{label:'Отказаться',click:true})
+  await until(async()=>!(await invoke('chat_registered_status',{binding:a})),'declined task')
+  assert.equal(arrivals.filter(x=>x.prompt==='decline').length,1)
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){
   console.error('Native stages:',{pid:app.pid,exit:app.exitCode,
