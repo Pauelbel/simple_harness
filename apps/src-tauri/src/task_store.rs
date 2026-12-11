@@ -50,6 +50,24 @@ pub struct QueuedTask {
     pub snapshot: Snapshot,
 }
 
+pub enum Outcome {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+fn read_task(row: &rusqlite::Row<'_>) -> Result<QueuedTask> {
+    Ok(QueuedTask {
+        position: row.get(0)?,
+        task_id: row.get(1)?,
+        bot_id: row.get(2)?,
+        chat_id: row.get(3)?,
+        request_id: row.get(4)?,
+        text: row.get(5)?,
+        snapshot: serde_json::from_str(&row.get::<_, String>(6)?)?,
+    })
+}
+
 impl TaskStore {
     pub fn in_app_data(directory: PathBuf) -> Self {
         Self(directory.join("bot-tasks.sqlite3"))
@@ -57,16 +75,42 @@ impl TaskStore {
 
     fn open(&self) -> Result<Connection> {
         fs::create_dir_all(self.0.parent().ok_or("Missing app data directory")?)?;
-        let db = Connection::open(&self.0)?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS tasks (
-                position INTEGER PRIMARY KEY AUTOINCREMENT,
-                task_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
-                bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
-                message TEXT NOT NULL, snapshot TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'queued' CHECK(status = 'queued')
-            )",
-        )?;
+        let mut db = Connection::open(&self.0)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == 0 {
+            let legacy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')",
+                [],
+                |r| r.get(0),
+            )?;
+            if legacy {
+                tx.execute_batch("ALTER TABLE tasks RENAME TO tasks_p11")?;
+            }
+            tx.execute_batch(
+                "CREATE TABLE tasks (
+                    position INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+                    bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE,
+                    message TEXT NOT NULL, snapshot TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued'
+                        CHECK(status IN ('queued','running','completed','failed','cancelled'))
+                );
+                CREATE UNIQUE INDEX one_running_per_bot ON tasks(bot_id) WHERE status='running';
+                CREATE INDEX queued_by_bot ON tasks(bot_id,position) WHERE status='queued';",
+            )?;
+            if legacy {
+                tx.execute_batch(
+                    "INSERT INTO tasks(position,task_id,bot_id,chat_id,request_id,message,snapshot,status)
+                     SELECT position,task_id,bot_id,chat_id,request_id,message,snapshot,status FROM tasks_p11;
+                     DROP TABLE tasks_p11;",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version=1")?;
+        } else if version != 1 {
+            return Err("Unsupported task database version".into());
+        }
+        tx.commit()?;
         Ok(db)
     }
 
@@ -138,6 +182,43 @@ impl TaskStore {
         Ok(id)
     }
 
+    pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = {
+            let mut stmt = tx.prepare(
+                "UPDATE tasks SET status='running' WHERE position=(
+                    SELECT position FROM tasks WHERE bot_id=?1 AND status='queued'
+                    ORDER BY position LIMIT 1
+                 ) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
+                 RETURNING position,task_id,bot_id,chat_id,request_id,message,snapshot",
+            )?;
+            let mut rows = stmt.query([bot_id])?;
+            rows.next()?.map(read_task).transpose()?
+        };
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn finish(&self, bot_id: &str, task_id: &str, outcome: Outcome) -> Result<()> {
+        let status = match outcome {
+            Outcome::Completed => "completed",
+            Outcome::Failed => "failed",
+            Outcome::Cancelled => "cancelled",
+        };
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE tasks SET status=?3 WHERE bot_id=?1 AND task_id=?2 AND status='running'",
+            params![bot_id, task_id, status],
+        )? != 1
+        {
+            return Err("Task is not running for this bot".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn queued(&self, bot_id: &str) -> Result<Vec<QueuedTask>> {
         let db = self.open()?;
         let mut stmt = db.prepare(
@@ -147,15 +228,7 @@ impl TaskStore {
         let mut rows = stmt.query([bot_id])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
-            result.push(QueuedTask {
-                position: row.get(0)?,
-                task_id: row.get(1)?,
-                bot_id: row.get(2)?,
-                chat_id: row.get(3)?,
-                request_id: row.get(4)?,
-                text: row.get(5)?,
-                snapshot: serde_json::from_str(&row.get::<_, String>(6)?)?,
-            });
+            result.push(read_task(row)?);
         }
         Ok(result)
     }

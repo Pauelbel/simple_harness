@@ -144,3 +144,107 @@ fn concurrent_duplicate_has_one_winner() -> Result<()> {
     assert_eq!(store.queued("bot")?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn fifo_claims_are_exclusive_and_finish_only_releases_the_matching_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let snapshot = settings(dir.path());
+    let chats = ["one".into(), "two".into()];
+    let owner = BotContext {
+        bot_id: "A",
+        chat_ids: &chats,
+        snapshot: &snapshot,
+    };
+    let first = Message {
+        request_id: "first",
+        chat_id: "one",
+        text: "hello",
+    };
+    let first_id = store.enqueue(&owner, &first)?;
+    let changed = Snapshot {
+        model_id: "new-model".into(),
+        ..snapshot.clone()
+    };
+    let current = BotContext {
+        snapshot: &changed,
+        ..owner
+    };
+    // The client retained the original envelope when the acknowledgement was lost.
+    assert_eq!(store.enqueue(&owner, &first)?, first_id);
+    let second = store.enqueue(
+        &current,
+        &Message {
+            request_id: "second",
+            chat_id: "two",
+            ..first
+        },
+    )?;
+    let other = store.enqueue(
+        &BotContext {
+            bot_id: "B",
+            ..owner
+        },
+        &Message {
+            request_id: "third",
+            ..first
+        },
+    )?;
+    let barrier = std::sync::Barrier::new(2);
+    let claimed = std::thread::scope(|scope| {
+        let claim = || {
+            barrier.wait();
+            store.claim("A").unwrap()
+        };
+        let worker = scope.spawn(claim);
+        [claim(), worker.join().unwrap()]
+    });
+    let mut winners = claimed.into_iter().flatten();
+    let winner = winners.next().unwrap();
+    assert_eq!(winner.task_id, first_id);
+    assert_eq!(winner.snapshot, snapshot);
+    assert!(winners.next().is_none());
+    assert_eq!(store.claim("B")?.unwrap().task_id, other);
+    assert!(store.finish("B", &first_id, Outcome::Failed).is_err());
+    assert!(store.claim("A")?.is_none());
+    store.finish("A", &first_id, Outcome::Failed)?;
+    let next = store.claim("A")?.unwrap();
+    assert_eq!(next.task_id, second);
+    assert_eq!(next.snapshot, changed);
+    assert!(store.finish("A", &first_id, Outcome::Completed).is_err());
+    let reopened = TaskStore::in_app_data(dir.path().into());
+    assert!(reopened.claim("A")?.is_none());
+    reopened.finish("A", &second, Outcome::Cancelled)?;
+    assert!(reopened.claim("A")?.is_none());
+    reopened.finish("B", &other, Outcome::Completed)?;
+    let fourth = reopened.enqueue(
+        &current,
+        &Message {
+            request_id: "fourth",
+            ..first
+        },
+    )?;
+    assert_eq!(reopened.claim("A")?.unwrap().task_id, fourth);
+    Ok(())
+}
+
+#[test]
+fn migration_preserves_the_p11_row_and_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bot-tasks.sqlite3");
+    fs::write(&path, include_bytes!("fixtures/p11/bot-tasks.sqlite3"))?;
+    let old = Connection::open(&path)?;
+    let expected = old.query_row(
+        "SELECT position,task_id,bot_id,chat_id,request_id,message,snapshot FROM tasks",
+        [],
+        |row| Ok(read_task(row).unwrap()),
+    )?;
+    assert_eq!(expected.snapshot.model_id, "fixture-p11");
+    drop(old);
+    let store = TaskStore::in_app_data(dir.path().into());
+    assert_eq!(store.queued("legacy")?, [expected]);
+    let task = store.claim("legacy")?.unwrap();
+    store.finish("legacy", &task.task_id, Outcome::Completed)?;
+    assert!(store.claim("legacy")?.is_none());
+    Ok(())
+}
