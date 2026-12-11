@@ -22,6 +22,7 @@ mod notes;
 mod platform;
 mod settings;
 mod storage;
+pub mod task_store;
 #[cfg(feature = "extensions")]
 mod transport;
 mod updates;
@@ -61,6 +62,9 @@ pub fn run() {
             #[cfg(feature = "models-candidate")]
             app.manage(models_host::ModelsHost::default());
             app.manage(settings::initialize(app.handle())?);
+            app.manage(task_store::TaskStore::in_app_data(
+                app.path().app_data_dir()?,
+            ));
             #[cfg(all(windows, feature = "extensions"))]
             {
                 app.manage(agent::Tasks::default());

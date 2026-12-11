@@ -22,3 +22,12 @@ test('broken storage cannot be silently replaced and orphaned chats cannot load'
   assert.equal(readBotHistory(storage(null,JSON.stringify({bots:[],chats:[{...chat('ordinary'),botId:''}]}))).chats[0].botId,'')
   assert.throws(() => botFields({name:' ',title:'Test',description:'Work'}))
 })
+test('existing bot history stays readable before a primary folder is selected', () => {
+  const bot = {id:'old', name:'Old', title:'Title', description:'Fixture', memoryEnabled:false}
+  const oldChat = {...chat('existing'), botId:bot.id, messages:[{role:'user',content:'saved'}]}
+  const raw = JSON.stringify({bots:[bot], chats:[oldChat], current:oldChat.id})
+  const history = readBotHistory(storage(null,raw))
+  assert.deepEqual(history.chats,[oldChat])
+  assert.equal(history.current,oldChat.id)
+  assert.equal(history.bots[0].primaryFolder,undefined)
+})
