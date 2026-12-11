@@ -552,6 +552,7 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
             let _ = store.host_effect(
                 run,
                 "marker",
+                || Ok(()),
                 |_| unreachable!(),
                 |effect| {
                     if after_write {
@@ -571,6 +572,7 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
         let value = store.host_effect(
             run,
             "marker",
+            || Ok(()),
             |effect| {
                 if !marker.try_exists()? {
                     return Ok(None);
@@ -590,7 +592,13 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
         assert_eq!(writes, usize::from(!after_write));
         assert_eq!(fs::read_to_string(marker)?, value);
         assert_eq!(
-            store.host_effect(run, "marker", |_| unreachable!(), |_| unreachable!())?,
+            store.host_effect(
+                run,
+                "marker",
+                || unreachable!(),
+                |_| unreachable!(),
+                |_| unreachable!()
+            )?,
             value
         );
     }

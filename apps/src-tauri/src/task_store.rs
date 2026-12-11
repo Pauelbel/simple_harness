@@ -382,20 +382,20 @@ impl TaskStore {
         self.dispatch_text(db, binding, id, stopped, execute)
     }
 
-    pub(crate) fn pause_interrupted(&self) -> Result<()> {
+    pub(crate) fn pause_interrupted(&self) -> Result<bool> {
         if !self.0.try_exists()? {
-            return Ok(());
+            return Ok(false);
         }
         let existing =
             Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if existing.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? < 4 {
-            return Ok(());
+            return Ok(false);
         }
         drop(existing);
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE text_progress SET paused=1 WHERE task_id IN
+        let interrupted = tx.execute(
+            "UPDATE text_progress SET paused=1 WHERE paused=0 AND task_id IN
             (SELECT task_id FROM tasks WHERE status IN ('queued','running'))",
             [],
         )?;
@@ -405,7 +405,7 @@ impl TaskStore {
             [],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(interrupted != 0)
     }
 
     pub(crate) fn recovery_detail(
@@ -421,7 +421,7 @@ impl TaskStore {
         }
         let row=db.query_row("SELECT t.task_id,message,result FROM tasks t JOIN text_progress USING(task_id)
             JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2
-            AND (paused=1 OR resumed=1 AND status='completed') ORDER BY paused DESC,position DESC LIMIT 1",
+            AND (paused=1 OR resumed=1 AND status='completed') ORDER BY paused DESC,CASE WHEN paused=1 THEN position ELSE -position END LIMIT 1",
             params![binding.bot_id,binding.chat_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
         let Some((id, message, result)) = row else {
             return Ok(None);
@@ -450,6 +450,10 @@ impl TaskStore {
         let (id, message, snapshot) = task;
         let snapshot: Snapshot = serde_json::from_str(&snapshot)?;
         if resume {
+            let unsettled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_effects WHERE task_id=?1 AND status!='confirmed')",[&id],|r|r.get(0))?;
+            if unsettled {
+                return Err("Исход операции не подтверждён. Требуется проверка.".into());
+            }
             let first: Option<String> = tx.query_row("SELECT task_id FROM ready_tasks WHERE bot_id=?1 ORDER BY (status='approved') DESC,position LIMIT 1",[&binding.bot_id],|r|r.get(0)).optional()?;
             if first.as_ref() != Some(&id) {
                 return Err("Сначала завершите предыдущую задачу бота.".into());
@@ -673,6 +677,7 @@ impl TaskStore {
         &self,
         run: i64,
         step: &str,
+        authorize: impl FnOnce() -> Result<()>,
         observe: impl FnOnce(&str) -> Result<Option<String>>,
         perform: impl FnOnce(&str) -> Result<String>,
     ) -> Result<String> {
@@ -700,6 +705,7 @@ impl TaskStore {
         if !fresh && owner == run {
             return Err("Effect already in progress".into());
         }
+        authorize()?;
         tx.execute(
             "UPDATE host_effects SET owner_run=?2 WHERE effect_id=?1",
             params![id, run],
