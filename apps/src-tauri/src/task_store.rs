@@ -213,6 +213,39 @@ impl TaskStore {
         Ok((serde_json::from_str(&raw)?, folders))
     }
 
+    #[cfg(all(windows, feature = "extensions"))]
+    pub(crate) fn record_dependency_folder(
+        &self,
+        binding: &ChatBinding,
+        task: &str,
+        folder: &std::path::Path,
+    ) -> Result<()> {
+        let mut db =
+            Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 4 {
+            return Err("Unsupported task database version".into());
+        }
+        tx.execute_batch(include_str!("task_dependency.sql"))?;
+        let folder = folder.to_str().ok_or("Invalid project directory")?;
+        let changed = tx.execute(
+            "INSERT INTO dependency_proposals(task_id,folder)
+             SELECT task_id,primary_folder FROM tasks JOIN registered_chats USING(bot_id,chat_id)
+             JOIN registered_bots USING(bot_id)
+             WHERE task_id=?1 AND bot_id=?2 AND chat_id=?3 AND primary_folder=?4
+             AND json_extract(snapshot,'$.primary_folder')=?4 AND status IN ('queued','running')
+             ON CONFLICT(task_id) DO UPDATE SET folder=excluded.folder
+             WHERE folder=excluded.folder",
+            params![task, binding.bot_id, binding.chat_id, folder],
+        )?;
+        if changed != 1 {
+            return Err("Missing bound dependency folder".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // Called only by the native folder-picker handler. A binding grants no file access.
     pub(crate) fn register_new_bot(
         &self,

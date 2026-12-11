@@ -162,6 +162,18 @@ pub(super) fn prepare(
     })
 }
 
+// Host-only entry point. The durable folder records preparation, never authority.
+pub(super) fn prepare_dependency(
+    app: &AppHandle,
+    binding: &ChatBinding,
+    task: &str,
+) -> Result<(), String> {
+    let prepared = prepare(app, binding, task, Mode::ReadWrite)?;
+    app.state::<TaskStore>()
+        .record_dependency_folder(binding, task, &prepared.directory)
+        .map_err(|_| BLOCKED.to_owned())
+}
+
 #[cfg(test)]
 #[path = "../../../../tests/native-folder-preparation.rs"]
 mod tests;

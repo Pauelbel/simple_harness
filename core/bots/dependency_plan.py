@@ -83,3 +83,35 @@ class DependencyPlan:
 def prepare(settings, task_id, *, package, version, index, purpose):
     """Only the four keyword fields come from the proposed dependency."""
     return DependencyPlan(settings, task_id, package, version, index, purpose)
+
+
+def store_proposal(app_data, bot_id, chat_id, task_id, *, package, version, index, purpose):
+    """Host-only. Persist at most one immutable proposal per prepared task."""
+    import sqlite3
+    from contextlib import closing
+
+    # rw requires an existing native store. No schema or registrations are created here.
+    uri = (app_data / "bot-tasks.sqlite3").as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone() != (4,):
+            raise ValueError("Unsupported task database version")
+        row = db.execute("""
+            SELECT folder,record FROM dependency_proposals
+            JOIN tasks USING(task_id) JOIN registered_chats USING(bot_id,chat_id)
+            JOIN registered_bots USING(bot_id)
+            WHERE task_id=? AND bot_id=? AND chat_id=? AND status IN ('queued','running')
+            AND folder=primary_folder AND folder=json_extract(snapshot,'$.primary_folder')
+        """, (task_id, bot_id, chat_id)).fetchone()
+        if row is None:
+            raise ValueError("Missing bound dependency preparation")
+        folder, previous = row
+        # The native snapshot has no owner-selected dependency automation setting yet.
+        settings = BotDependencySettings(bot_id, folder, "confirm")
+        plan = prepare(settings, task_id, package=package, version=version, index=index, purpose=purpose)
+        if previous is None:
+            db.execute("UPDATE dependency_proposals SET record=? WHERE task_id=?",
+                       (plan.queue_record(), task_id))
+        elif previous != plan.queue_record():
+            raise ValueError("Conflicting dependency proposal")
+        return plan

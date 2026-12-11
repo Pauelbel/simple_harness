@@ -63,6 +63,22 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
     let check =
         |s: &Snapshot, p: &HashMap<String, Policy>, mode| resolve(bot, s, &registrations, p, mode);
     assert_eq!(check(&saved, &live, Mode::ReadWrite).unwrap(), selected);
+    assert!(store
+        .record_dependency_folder(&sibling, &task, &selected)
+        .is_err());
+    store
+        .record_dependency_folder(&binding, &task, &selected)
+        .unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/dependency_store_fixture.py");
+    let status = std::process::Command::new("python")
+        .args(["-I", "-B"])
+        .arg(fixture)
+        .arg(temp.path())
+        .args([bot, &binding.chat_id, &task, &sibling.chat_id])
+        .status()
+        .unwrap();
+    assert!(status.success());
     live.get_mut(bot).unwrap().roots[0].writable = false;
     assert!(check(&saved, &live, Mode::ReadOnly).is_ok());
     assert!(check(&saved, &live, Mode::ReadWrite).is_err());
