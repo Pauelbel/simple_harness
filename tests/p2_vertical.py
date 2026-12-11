@@ -4,6 +4,8 @@ import ctypes
 import hashlib
 import json
 import os
+import platform
+import struct
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,22 +23,27 @@ ARCHIVES = (
 )
 
 
-def provision():
-    runtime = HERE / "runtime"
+def collect_archives():
+    archives = HERE / "archives"
+    archives.mkdir()
+    for url, _, _ in ARCHIVES:
+        with urllib.request.urlopen(url, timeout=90) as source, (archives / url.rsplit("/", 1)[1]).open("xb") as out:
+            shutil.copyfileobj(source, out)
+
+
+def provision(destination):
+    runtime = destination / "runtime"
     runtime.mkdir()
-    for url, digest, destination in ARCHIVES:
-        with tempfile.TemporaryFile() as archive:
-            with urllib.request.urlopen(url, timeout=90) as source:
-                shutil.copyfileobj(source, archive)
-            archive.seek(0)
+    for url, digest, folder in ARCHIVES:
+        with (HERE / "archives" / url.rsplit("/", 1)[1]).open("rb") as archive:
             if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
                 raise ValueError("fixture archive digest mismatch")
             with ZipFile(archive) as verified:
-                verified.extractall(runtime / destination)
+                verified.extractall(runtime / folder)
     (runtime / "python313._pth").write_text("python313.zip\n.\npackages\n", encoding="ascii")
 
 
-def run_native(expected_sid):
+def ordinary_account(expected_sid=None):
     whoami = Path(os.environ["SystemRoot"]) / "System32/whoami.exe"
     def identity(option):
         output = subprocess.check_output([whoami, option, "/fo", "csv", "/nh"], text=True)
@@ -44,39 +51,55 @@ def run_native(expected_sid):
     sid = identity("/user")[0][1]
     integrity, = [int(row[2].split("-")[-1]) for row in identity("/groups")
                   if row[2].startswith("S-1-16-")]
-    if sid != expected_sid or not sid.startswith("S-1-5-21-") or integrity > 8192 or ctypes.windll.shell32.IsUserAnAdmin():
+    if (expected_sid is not None and sid != expected_sid) or not sid.startswith("S-1-5-21-") or integrity > 8192 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("ordinary disposable account required")
+    print(f"OS={sys.getwindowsversion()} architecture={platform.machine()} integrity={integrity}", flush=True)
+
+
+def run_native(harness, work):
     # The native test and its worker inherit this measured account token.
-    proc = subprocess.run([HERE / "fixture.exe", "--ignored", "--exact",
+    proc = subprocess.run([harness / "fixture.exe", "--ignored", "--exact",
                            "bot_files::folder_preparation::tests::vertical_worker_fixture",
-                           "--nocapture"], cwd=Path(sys.argv[1]), capture_output=True, text=True, timeout=300)
+                           "--nocapture"], cwd=work, capture_output=True, text=True, timeout=300)
     print(proc.stdout, proc.stderr, flush=True)
     proc.check_returncode()
     if "1 passed;" not in proc.stdout:
         raise RuntimeError("native fixture missing")
 
 
-def worker_case(stage, raw, case):
-    def error(code):
-        return {"type": "error", "code": code, "message": code.replace("_", " ")}
+def error(code):
+    return {"type": "error", "code": code, "message": code.replace("_", " ")}
+
+
+def envelope(raw):
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or set(data) != {"version", "value"}
+            or type(data["version"]) is not int or data["version"] != 1
+            or not isinstance(data["value"], str)):
+        raise ValueError("expected fixture v1 string envelope")
+    return data
+
+
+def assess(raw, expected):
     try:
-        value = json.loads(raw)
+        output = envelope(raw)
+    except ValueError:
+        return error("invalid_result")
+    if output["value"] != expected:
+        return error("unexpected_result")
+    return {"type": "result", **output}
+
+
+def worker_case(stage, raw, expected, timeout=90):
+    try:
+        envelope(raw)
     except ValueError:
         return error("invalid_input")
-    if not isinstance(value, str):
-        return error("invalid_input")
-    # Closed set of repository-owned code. No input selects code or a path.
-    scripts = {
-        "echo": (HERE / "echo.py").read_text(encoding="utf-8"),
-        "invalid": "print('42')",
-        "error": "raise ValueError('fixture')",
-        "deadline": "while True: pass",
-    }
-    request = {"code": scripts[case], "input": raw}
+    request = {"code": (HERE / "echo.py").read_text(encoding="utf-8"), "input": raw}
     try:
         proc = subprocess.run([sys.executable, "-I", "-B", HERE / "worker.py", stage, stage / "cache"],
                               input=json.dumps(request), capture_output=True, text=True,
-                              timeout=0.2 if case == "deadline" else 90)
+                              timeout=timeout)
     except subprocess.TimeoutExpired:
         return error("host_timeout")
     if proc.returncode:
@@ -84,13 +107,7 @@ def worker_case(stage, raw, case):
     result = json.loads(proc.stdout)
     if result["ok"] is not True or result["limit"] or result["truncated"] or result["stderr"]:
         return error("worker_error")
-    try:
-        output = json.loads(result["stdout"])
-    except ValueError:
-        return error("invalid_result")
-    if not isinstance(output, str) or output != value:
-        return error("invalid_result")
-    return {"type": "result", "value": output}
+    return assess(result["stdout"], expected)
 
 
 def exercise():
@@ -100,19 +117,40 @@ def exercise():
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         stage = Path(tmp)
         (stage / "inputs").mkdir()
-        results = [worker_case(stage, value, case) for case in ("echo", "invalid", "error", "deadline")]
-        results.append(worker_case(stage, "42", "echo"))
+        results = [worker_case(stage, value, "fixture")]
+        for case in ("bad-output", "guest-error", "deadline", "unexpected"):
+            raw = json.dumps({"version": 1, "value": case})
+            results.append(worker_case(stage, raw, case, timeout=0.2 if case == "deadline" else 90))
+        results.append(worker_case(stage, '{"version":2,"value":"fixture"}', "fixture"))
         if (stage / "result").exists():
             raise RuntimeError("unexpected output publication")
         print(json.dumps(results))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--provision"]:
-        provision()
+    if sys.argv[1:] == ["--collect"]:
+        collect_archives()
+    elif sys.argv[1:] == ["--provision"]:
+        provision(HERE)
+    elif sys.argv[1:] == ["--win10"]:
+        os_version = sys.getwindowsversion()
+        if (os_version.product_type != 1 or os_version.major != 10 or not 10240 <= os_version.build < 22000
+                or platform.machine().upper() != "AMD64" or struct.calcsize("P") != 8):
+            raise SystemExit("Windows 10 x64 client required")
+        ordinary_account()
+        with tempfile.TemporaryDirectory(prefix="p2-") as tmp:
+            work = Path(tmp)
+            provision(work)
+            for name in ("check.py", "worker.py", "echo.py", "fixture.exe"):
+                shutil.copyfile(HERE / name, work / name)
+            run_native(work, work)
+            subprocess.run([work / "runtime/python.exe", "-I", "-B", HERE / "tests/p21/check.py"],
+                           cwd=work, check=True, timeout=600)
+        print("PASS Windows 10 x64: reserved v1 IPC and standard-user WASI fixtures")
     elif sys.argv[1:] == ["--exercise"]:
         exercise()
     elif len(sys.argv) == 3:
-        run_native(sys.argv[2])
+        ordinary_account(sys.argv[2])
+        run_native(HERE, Path(sys.argv[1]))
     else:
         raise SystemExit("fixture provisioning or disposable account required")

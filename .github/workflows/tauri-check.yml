@@ -103,10 +103,32 @@ jobs:
           Copy-Item tests/p2_vertical.py "$dir/check.py"
           Copy-Item tests/p21/standard-user.ps1 $dir.FullName
           Copy-Item core/bots/script_worker.py "$dir/worker.py"
-          Copy-Item tests/fixtures/python-contract/echo.py $dir.FullName
+          Copy-Item tests/fixtures/p2-echo.py "$dir/echo.py"
+          New-Item -Type Directory -Path "$dir/tests/p21","$dir/core/bots" -Force | Out-Null
+          Copy-Item tests/p21/check.py,tests/p21/guest.py "$dir/tests/p21"
+          Copy-Item core/bots/script_worker.py "$dir/core/bots"
+          Copy-Item docs/specs/p2-win10-acceptance.md $dir.FullName
+          python -I -B "$dir/check.py" --collect
+          if ($LASTEXITCODE) { throw 'Pinned archives unavailable' }
           python -I -B "$dir/check.py" --provision
           if ($LASTEXITCODE) { throw 'Verified WASI runtime unavailable' }
           & "$dir/standard-user.ps1"
+      - name: Retain offline Windows 10 acceptance kit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/simple-harness-roadmap'
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-win10-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            apps/src-tauri/target/p2-vertical/archives/
+            apps/src-tauri/target/p2-vertical/check.py
+            apps/src-tauri/target/p2-vertical/worker.py
+            apps/src-tauri/target/p2-vertical/echo.py
+            apps/src-tauri/target/p2-vertical/fixture.exe
+            apps/src-tauri/target/p2-vertical/tests/
+            apps/src-tauri/target/p2-vertical/core/
+            apps/src-tauri/target/p2-vertical/p2-win10-acceptance.md
       - name: Configure signed release
         if: env.RELEASE_TAG != ''
         env:

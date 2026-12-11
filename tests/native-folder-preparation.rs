@@ -208,7 +208,7 @@ fn vertical_worker_fixture() {
     let full = dir.canonicalize().unwrap();
     let dir = clean(full.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap();
     let target = dir.join("input.json");
-    let input = r#""fixture""#;
+    let input = r#"{"version":1,"value":"fixture"}"#;
     std::fs::write(&target, input).unwrap();
     let store = TaskStore::in_app_data(temp.path().into());
     let binding = store
@@ -296,15 +296,16 @@ fn vertical_worker_fixture() {
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     assert_eq!(
         rows[0],
-        serde_json::json!({"type":"result", "value":"fixture"})
+        serde_json::json!({"type":"result", "version":1, "value":"fixture"})
     );
     for (row, code) in rows[1..].iter().zip([
         "invalid_result",
         "worker_error",
         "host_timeout",
+        "unexpected_result",
         "invalid_input",
     ]) {
         assert_eq!(row["type"], "error");
