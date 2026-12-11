@@ -28,6 +28,7 @@ denied("other profile", Path("/other/marker").read_bytes)
 for link in sys.argv[2:]:
     denied(link, (rw / link / "marker").read_bytes)
 assert "P21_SYNTHETIC" not in os.environ
+print("synthetic host environment marker absent")
 denied("child process", lambda: subprocess.run(["cmd.exe", "/d", "/c", "exit", "0"], check=True))
 def connect_loopback():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:

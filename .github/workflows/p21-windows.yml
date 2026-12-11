@@ -23,4 +23,4 @@ jobs:
       - name: Check current worker and explicit WASI grants
         run: |
           Write-Output "Runner image $env:ImageOS $env:ImageVersion"
-          python -I tests/p21/check.py
+          .\tests\p21\standard-user.ps1

@@ -1,4 +1,5 @@
 """Exercise only repository-owned fixtures. Run with python -I."""
+import csv
 import ctypes
 import json
 import os
@@ -27,7 +28,7 @@ else:
 """
 
 
-def check(root):
+def check(root, prepared=False):
     stage = root / "stage"
     (stage / "inputs").mkdir(parents=True)
     cache = root / "cache"
@@ -43,23 +44,25 @@ def check(root):
 
     ro, rw, other = (root / name for name in ("ro", "rw", "other"))
     for directory in (ro, rw, other):
-        directory.mkdir()
+        directory.mkdir(exist_ok=prepared)
         marker = directory / "marker"
         marker.write_bytes(b"control")
         assert marker.read_bytes() == b"control"
         marker.unlink()
         marker.write_bytes(b"initial")
     (rw / "delete").write_bytes(b"initial")
-    links = []
+    links = ["prepared-symlink", "prepared-junction"] if prepared else []
     try:
         (rw / "symlink").symlink_to(other, target_is_directory=True)
         links.append("symlink")
+        print("fixture user created symlink", flush=True)
     except OSError as error:
         if getattr(error, "winerror", None) != 1314:
             raise
         print("symlink creation unavailable: winerror 1314", flush=True)
     subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(rw / "junction"), str(other)], check=True)
     links.append("junction")
+    print("fixture user created junction; testing links:", links, flush=True)
     for name in links:
         assert (rw / name / "marker").read_bytes() == b"initial"
     subprocess.run(["cmd.exe", "/d", "/c", "exit", "0"], check=True)
@@ -87,11 +90,29 @@ def check(root):
     assert (ro / "marker").read_bytes() == (other / "marker").read_bytes() == b"initial"
     assert (rw / "created").read_bytes() == b"created"
     assert (rw / "marker").read_bytes() == b"modified" and not (rw / "delete").exists()
-    print("host verified guest effects", flush=True)
+    print("host verified: RO and other markers unchanged; RW create, overwrite and delete passed;"
+          " no guest connection reached the loopback listener", flush=True)
 
 
 if __name__ == "__main__":
     assert os.name == "nt" and not sys.flags.optimize
-    print(platform.platform(), sys.version, "admin token:", ctypes.windll.shell32.IsUserAnAdmin(), flush=True)
-    with tempfile.TemporaryDirectory() as temp:
-        check(Path(temp))
+    admin = ctypes.windll.shell32.IsUserAnAdmin()
+    groups = subprocess.check_output(["whoami.exe", "/groups", "/fo", "csv", "/nh"], text=True)
+    integrity, = [int(row[2].split("-")[-1]) for row in csv.reader(groups.splitlines())
+                  if row[2].startswith("S-1-16-")]
+    user, sid = next(csv.reader(subprocess.check_output(
+        ["whoami.exe", "/user", "/fo", "csv", "/nh"], text=True
+    ).splitlines()))
+    print(platform.platform(), sys.getwindowsversion(), sys.version,
+          "user:", user, "sid:", sid, "admin token:", admin, "integrity RID:", integrity, flush=True)
+    if admin or integrity > 8192 or sid in {"S-1-5-18", "S-1-5-19", "S-1-5-20"}:
+        raise RuntimeError("requires ordinary user token at medium integrity or lower")
+    if len(sys.argv) == 3:
+        if sid != sys.argv[2]:
+            raise RuntimeError("fixture account SID mismatch")
+        check(Path(sys.argv[1]), prepared=True)
+    elif len(sys.argv) == 1:
+        with tempfile.TemporaryDirectory() as temp:
+            check(Path(temp))
+    else:
+        raise SystemExit("expected fixture root and account SID")
