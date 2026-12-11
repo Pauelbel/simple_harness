@@ -1,4 +1,4 @@
-﻿param([int]$AppProcess, [guid]$Version)
+﻿param([int]$AppProcess, [guid]$Version, [guid]$Current = [guid]::Empty, [switch]$Decline, [switch]$CopyDraft)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Requires a disposable GitHub-hosted Windows runner'
@@ -19,7 +19,7 @@ public static class SkillDialogFixture {
     [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
 
     static readonly System.Collections.Generic.HashSet<string> seen = new System.Collections.Generic.HashSet<string>();
-    public static bool ClickExact(Process app, string expected) {
+    public static bool ClickExact(Process app, string expected, int button) {
         foreach (ProcessThread thread in app.Threads) {
             bool clicked = false;
             EnumThreadWindows((uint)thread.Id, delegate(IntPtr hwnd, IntPtr unused) {
@@ -32,9 +32,9 @@ public static class SkillDialogFixture {
                 GetWindowText(hwnd,text,text.Capacity);
                 if (seen.Add(text.ToString())) Console.WriteLine("Observed fixture dialog: " + text);
                 if (text.ToString() != expected) return true;
-                // TDM_CLICK_BUTTON activates the real TaskDialogIndirect OK button (IDOK).
-                clicked = PostMessage(hwnd, 0x0400 + 102, new IntPtr(1), IntPtr.Zero);
-                if (clicked) Console.WriteLine("Native TaskDialog IDOK: " + text);
+                // TDM_CLICK_BUTTON activates the actual IDOK or IDCANCEL button.
+                clicked = PostMessage(hwnd, 0x0400 + 102, new IntPtr(button), IntPtr.Zero);
+                if (clicked) Console.WriteLine("Native TaskDialog button " + button + ": " + text);
                 return !clicked;
             }, IntPtr.Zero);
             if (clicked) return true;
@@ -44,10 +44,13 @@ public static class SkillDialogFixture {
 }
 '@
 $expected = "Подтверждение владельца — $Version"
+if ($Current -ne [guid]::Empty) { $expected = "Выбор версии — $Current → $Version" }
+if ($CopyDraft) { $expected = "Сохранить в черновик — $Version" }
+$button = if ($Decline) { 2 } else { 1 }
 $deadline = [DateTime]::UtcNow.AddSeconds(20)
 while ([DateTime]::UtcNow -lt $deadline) {
     $app = Get-Process -Id $AppProcess
-    if ([SkillDialogFixture]::ClickExact($app, $expected)) { exit 0 }
+    if ([SkillDialogFixture]::ClickExact($app, $expected, $button)) { exit 0 }
     Start-Sleep -Milliseconds 100
 }
 throw "No native fixture dialog matched $expected (pid $AppProcess)"

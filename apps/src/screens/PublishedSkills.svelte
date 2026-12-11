@@ -11,6 +11,8 @@
   let versions = $state<Version[]>([])
   let view = $state<View>()
   let candidate = $state(false)
+  let history = $state<{revision:string; previous:string[]}>()
+  let target = $state('')
   let busy = $state(false)
   let message = $state('')
 
@@ -27,13 +29,25 @@
   onMount(() => { void act(search) })
   async function open(version?: Version) {
     view = undefined
+    history = undefined
+    target = ''
     if (version) {
       const draft = await invoke<Text>('chat_open_skill_version', { id: version.id })
       view = { id: version.id, draft }
+      if (binding) history = await invoke('chat_skill_history', {binding,current:version.id})
     } else {
       view = await invoke<View>('chat_open_skill_candidate', { binding })
     }
     candidate = !version
+  }
+  async function restore() {
+    if (!binding || !view || !history || !target) return
+    message = await invoke<string>('chat_restore_skill_version', {binding,current:view.id,target,revision:history.revision})
+    view = undefined
+    await search()
+  }
+  async function copyToDraft() {
+    if (binding && view) message = await invoke<string>('chat_copy_skill_to_draft', {binding,id:view.id})
   }
   async function decide(publish: boolean) {
     if (!view || !candidate) return
@@ -59,6 +73,14 @@
           <button class="button" disabled={busy} onclick={() => act(() => decide(false))}>Отклонить</button>
           <button class="button primary" disabled={busy} onclick={() => act(() => decide(true))}>Опубликовать локально</button>
         {:else}
+          {#if history?.previous.length}
+            <label>Предыдущая версия<select bind:value={target}>
+              <option value="">Выберите ID</option>
+              {#each history.previous as id}<option value={id}>{id}</option>{/each}
+            </select></label>
+            <button type="button" class="button" disabled={busy || !target} onclick={() => act(restore)}>Выбрать для новых задач</button>
+          {/if}
+          {#if binding}<button type="button" class="button" disabled={busy} onclick={() => act(copyToDraft)}>Скопировать в черновик бота</button>{/if}
           <button class="button" onclick={() => view = undefined}>Закрыть</button>
         {/if}
       </footer>

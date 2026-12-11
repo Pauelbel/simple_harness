@@ -176,6 +176,7 @@ impl TaskStore {
                 mode TEXT NOT NULL CHECK(mode IN ('confirm','automatic'))
             )",
         )?;
+        skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
     }
@@ -338,6 +339,17 @@ impl TaskStore {
         })
     }
 
+    fn pin_snapshot(db: &Connection, snapshot: &str, bot: &str) -> Result<String> {
+        Ok(db.query_row(
+            "SELECT json_set(?1,'$.dependency_mode',coalesce(
+            (SELECT mode FROM dependency_settings WHERE bot_id=?2),'confirm'),
+            '$.text_skill_versions',(SELECT json_group_array(id) FROM
+                (SELECT id FROM text_skill_heads WHERE owner=?2 ORDER BY name)))",
+            params![snapshot, bot],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn enqueue(&self, owner: &BotContext, message: &Message) -> Result<String> {
         if [
             owner.bot_id,
@@ -356,7 +368,7 @@ impl TaskStore {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let prior = tx
             .query_row(
-                "SELECT task_id, bot_id=?2 AND chat_id=?3 AND message=?4 AND json_remove(snapshot,'$.dependency_mode')=json(?5)
+                "SELECT task_id, bot_id=?2 AND chat_id=?3 AND message=?4 AND json_remove(snapshot,'$.dependency_mode','$.text_skill_versions')=json(?5)
              FROM tasks WHERE request_id=?1",
                 params![
                     message.request_id,
@@ -377,7 +389,7 @@ impl TaskStore {
         }
         let prior_update = tx
             .query_row(
-                "SELECT p.task_id,t.bot_id=?2 AND t.chat_id=?3 AND p.message=?4 AND json_remove(p.snapshot,'$.dependency_mode')=json(?5)
+                "SELECT p.task_id,t.bot_id=?2 AND t.chat_id=?3 AND p.message=?4 AND json_remove(p.snapshot,'$.dependency_mode','$.text_skill_versions')=json(?5)
              FROM pending_updates p JOIN tasks t USING(task_id) WHERE p.request_id=?1",
                 params![
                     message.request_id,
@@ -411,16 +423,14 @@ impl TaskStore {
         {
             return Err("Primary folder is unavailable or ungranted".into());
         }
-        let snapshot: String = tx.query_row(
-            "SELECT json_set(?1,'$.dependency_mode',coalesce(
-                (SELECT mode FROM dependency_settings WHERE bot_id=?2),'confirm'))",
-            params![snapshot, owner.bot_id],
-            |row| row.get(0),
-        )?;
+        let snapshot = Self::pin_snapshot(&tx, &snapshot, owner.bot_id)?;
         let attached: Option<String> = tx
             .query_row(
                 "INSERT INTO pending_updates(task_id,request_id,message,snapshot)
-             SELECT task_id,?3,?4,?5 FROM tasks WHERE bot_id=?1 AND chat_id=?2
+             SELECT task_id,?3,?4,CASE WHEN json_type(snapshot,'$.text_skill_versions') IS NULL
+                 THEN json_remove(?5,'$.text_skill_versions')
+                 ELSE json_set(?5,'$.text_skill_versions',json_extract(snapshot,'$.text_skill_versions')) END
+             FROM tasks WHERE bot_id=?1 AND chat_id=?2
              AND status IN ('running','waiting_permission','approved')
              ORDER BY (status='running') DESC,position LIMIT 1 RETURNING task_id",
                 params![
@@ -497,15 +507,14 @@ impl TaskStore {
         let id: Option<String> = tx
             .query_row(
                 "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,
-             json_set(?5,'$.dependency_mode',coalesce(
-                 (SELECT mode FROM dependency_settings WHERE bot_id=?1),'confirm')))
+             ?5)
              ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
                 params![
                     binding.bot_id,
                     binding.chat_id,
                     request_id,
                     text,
-                    serde_json::to_string(&snapshot)?
+                    Self::pin_snapshot(&tx, &serde_json::to_string(&snapshot)?, &binding.bot_id)?
                 ],
                 |r| r.get(0),
             )

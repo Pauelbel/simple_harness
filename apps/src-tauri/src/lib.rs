@@ -135,6 +135,12 @@ pub fn run() {
                     bot_files::skill_review::chat_latest_skill_versions,
                     #[cfg(windows)]
                     bot_files::skill_review::chat_open_skill_version,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_skill_history,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_restore_skill_version,
+                    #[cfg(windows)]
+                    bot_files::skill_review::chat_copy_skill_to_draft,
                     bot_files::chat_edit_dependency_mode,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,

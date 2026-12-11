@@ -86,6 +86,77 @@ const CATALOG: &str = "CREATE TABLE IF NOT EXISTS local_text_skill_versions (
     name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL
 )";
 
+pub(super) fn ensure_catalog(db: &Connection) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='text_skill_heads')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        db.execute_batch(CATALOG)?;
+        db.execute_batch("CREATE TABLE text_skill_heads(
+            owner TEXT NOT NULL, name TEXT NOT NULL, id TEXT NOT NULL REFERENCES local_text_skill_versions(id),
+            revision TEXT NOT NULL, PRIMARY KEY(owner,name));
+            INSERT INTO text_skill_heads(owner,name,id,revision)
+            SELECT owner,name,id,id FROM local_text_skill_versions WHERE rowid IN
+            (SELECT max(rowid) FROM local_text_skill_versions WHERE contract=1 GROUP BY owner,name)")?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(crate) struct VersionHistory {
+    pub(crate) revision: String,
+    pub(crate) previous: Vec<String>,
+}
+
+impl TaskStore {
+    pub(crate) fn version_history(
+        &self,
+        binding: &ChatBinding,
+        current: &str,
+    ) -> Result<Option<VersionHistory>> {
+        let db = self.open()?;
+        let mut stmt = db.prepare(
+            "SELECT h.revision,v.id FROM text_skill_heads h
+            JOIN registered_chats c ON c.bot_id=h.owner
+            JOIN local_text_skill_versions active ON active.id=h.id
+            JOIN local_text_skill_versions v ON v.owner=h.owner AND v.name=h.name
+            WHERE c.bot_id=?1 AND c.chat_id=?2 AND h.id=?3 AND v.contract=1 AND v.rowid<active.rowid
+            ORDER BY v.rowid DESC",
+        )?;
+        let mut rows = stmt.query(params![binding.bot_id, binding.chat_id, current])?;
+        let mut history = None;
+        while let Some(row) = rows.next()? {
+            let revision: String = row.get(0)?;
+            history
+                .get_or_insert_with(|| VersionHistory {
+                    revision,
+                    previous: Vec::new(),
+                })
+                .previous
+                .push(row.get(1)?);
+        }
+        Ok(history)
+    }
+
+    pub(crate) fn restore_version(
+        &self,
+        binding: &ChatBinding,
+        current: &str,
+        target: &str,
+        revision: &str,
+    ) -> Result<bool> {
+        let db = self.open()?;
+        Ok(db.execute("UPDATE text_skill_heads AS h SET id=?4,revision=lower(hex(randomblob(16)))
+            WHERE owner=?1 AND id=?3 AND revision=?5
+            AND EXISTS(SELECT 1 FROM registered_chats WHERE bot_id=?1 AND chat_id=?2)
+            AND EXISTS(SELECT 1 FROM local_text_skill_versions v JOIN local_text_skill_versions active ON active.id=h.id
+              WHERE v.id=?4 AND v.owner=h.owner AND v.name=h.name AND v.contract=1 AND v.rowid<active.rowid)",
+            params![binding.bot_id,binding.chat_id,current,target,revision])?==1)
+    }
+}
+
 impl TaskStore {
     pub(crate) fn prepare_skill_candidate(&self, owner: &ChatBinding) -> Result<SkillCandidate> {
         let draft = self.skill_draft(owner)?.ok_or("No skill draft")?;
@@ -130,7 +201,8 @@ impl TaskStore {
         if !current {
             return Err("Skill draft changed or chat is unavailable".into());
         }
-        tx.execute_batch(CATALOG)?;
+
+        ensure_catalog(&tx)?;
         let inserted = tx.execute(
             "INSERT INTO local_text_skill_versions(id,owner,contract,name,description,body)
              SELECT ?1,?2,1,?3,?4,?5 WHERE NOT EXISTS (
@@ -144,6 +216,13 @@ impl TaskStore {
                 draft.body
             ],
         )?;
+        if inserted == 1 {
+            tx.execute(
+                "INSERT INTO text_skill_heads(owner,name,id,revision) VALUES (?1,?2,?3,?3)
+                ON CONFLICT(owner,name) DO UPDATE SET id=excluded.id,revision=excluded.revision",
+                params![owner.bot_id, draft.name, checkpoint],
+            )?;
+        }
         tx.commit()?;
         Ok(inserted == 1)
     }
@@ -175,12 +254,18 @@ impl TaskStore {
         let Some(db) = self.catalog_reader()? else {
             return Ok(Vec::new());
         };
-        // One publication stream per publisher and exact title. rowid orders immutable inserts.
-        let mut stmt = db.prepare(
-            "SELECT v.id,v.name,v.description FROM local_text_skill_versions v
-            JOIN (SELECT MAX(rowid) newest FROM local_text_skill_versions
-                  WHERE contract=1 GROUP BY owner,name) ON v.rowid=newest ORDER BY v.rowid DESC",
+        let migrated: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='text_skill_heads')",
+            [],
+            |r| r.get(0),
         )?;
+        let sql = if migrated {
+            "SELECT v.id,v.name,v.description FROM text_skill_heads h JOIN local_text_skill_versions v ON v.id=h.id WHERE v.contract=1 ORDER BY v.rowid DESC"
+        } else {
+            "SELECT id,name,description FROM local_text_skill_versions WHERE rowid IN
+            (SELECT max(rowid) FROM local_text_skill_versions WHERE contract=1 GROUP BY owner,name) ORDER BY rowid DESC"
+        };
+        let mut stmt = db.prepare(sql)?;
         let words = query.to_lowercase();
         let mut rows = stmt.query([])?;
         let mut result = Vec::new();
@@ -293,11 +378,9 @@ mod tests {
         assert!(approve(&a, stale).is_err());
         let db = store.open()?;
         assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name='local_text_skill_versions'",
-                [],
-                |r| r.get::<_, i64>(0)
-            )?,
+            db.query_row("SELECT count(*) FROM local_text_skill_versions", [], |r| {
+                r.get::<_, i64>(0)
+            })?,
             0
         );
         let first = prepare()?;
@@ -332,6 +415,16 @@ mod tests {
             .as_object()
             .unwrap()
             .contains_key("body"));
+        let active = &latest[0].id;
+        let history = store.version_history(&a, active)?.unwrap();
+        assert_eq!(history.previous, vec![id.clone()]);
+        assert!(!store.restore_version(&b, active, &id, &history.revision)?);
+        assert!(!store.restore_version(&a, active, &id, "stale")?);
+        assert!(store.restore_version(&a, active, &id, &history.revision)?);
+        assert!(!store.restore_version(&a, active, &id, &history.revision)?);
+        assert_eq!(store.latest_text_versions("fixture")?[0].id, id);
+        assert_eq!(store.skill_draft(&a)?.unwrap(), draft);
+        assert_eq!(store.open_text_version(active)?.unwrap().body, "three");
         Ok(())
     }
 }

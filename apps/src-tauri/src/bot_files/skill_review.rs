@@ -1,7 +1,7 @@
 // Main-origin commands, separate from the model tool dispatcher.
 use super::*;
 use crate::task_store::{
-    skill_draft::{PublishedVersion, SkillDraft},
+    skill_draft::{PublishedVersion, SkillDraft, VersionHistory},
     ChatBinding, PermissionDecision, TaskStore,
 };
 
@@ -102,4 +102,72 @@ pub fn chat_open_skill_version(app: AppHandle, id: String) -> Result<SkillDraft,
         .ok()
         .flatten()
         .ok_or_else(|| "Версия недоступна.".into())
+}
+
+#[tauri::command]
+pub fn chat_skill_history(
+    app: AppHandle,
+    binding: ChatBinding,
+    current: String,
+) -> Result<Option<VersionHistory>, String> {
+    app.state::<TaskStore>()
+        .version_history(&binding, &current)
+        .map_err(|_| "История недоступна.".into())
+}
+
+#[tauri::command]
+pub async fn chat_restore_skill_version(
+    app: AppHandle,
+    binding: ChatBinding,
+    current: String,
+    target: String,
+    revision: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store=app.state::<TaskStore>();
+        let valid=store.version_history(&binding,&current).map_err(|_| "История недоступна.")?
+            .is_some_and(|h| h.revision==revision && h.previous.contains(&target));
+        if !valid {return Err("Выбор устарел или недоступен.".into());}
+        let confirmed=app.dialog().message(format!("Текущая версия: {current}\nВыбранная версия: {target}\nИспользовать выбранную версию в снимках новых задач?"))
+            .title(format!("Выбор версии — {current} → {target}"))
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show();
+        if !confirmed {return Ok("Выбор отменён.".into());}
+        if !store.restore_version(&binding,&current,&target,&revision).map_err(|_| "Не удалось выбрать версию.")? {
+            return Err("Выбор устарел или недоступен.".into());
+        }
+        Ok(format!("Для новых задач выбрана версия {target}."))
+    }).await.map_err(|_| "Не удалось открыть подтверждение.")?
+}
+
+#[tauri::command]
+pub async fn chat_copy_skill_to_draft(
+    app: AppHandle,
+    binding: ChatBinding,
+    id: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<TaskStore>();
+        let draft = store
+            .open_text_version(&id)
+            .map_err(|_| "Версия недоступна.")?
+            .ok_or("Версия недоступна.")?;
+        if !app
+            .dialog()
+            .message(format!(
+                "Заменить частный черновик бота {} просмотренной версией {id}?",
+                binding.bot_id
+            ))
+            .title(format!("Сохранить в черновик — {id}"))
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+            .blocking_show()
+        {
+            return Ok("Копирование отменено.".into());
+        }
+        store
+            .save_skill_draft(&binding, &draft)
+            .map_err(|_| "Не удалось сохранить частный черновик.")?;
+        Ok("Сохранено в частный черновик.".into())
+    })
+    .await
+    .map_err(|_| "Не удалось открыть подтверждение.")?
 }

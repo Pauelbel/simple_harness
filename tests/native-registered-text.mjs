@@ -69,6 +69,11 @@ async function startTest(){
        if(!button || button.disabled) throw Error('Missing skill action '+args.label)
        button.click()
        value=true
+     }else if(cmd==='choose-previous'){
+       const select=document.querySelector('.published select')
+       if(!select || ![...select.options].some(o=>o.value===args.id)) throw Error('Missing previous version')
+       select.value=args.id;select.dispatchEvent(new Event('change',{bubbles:true}))
+       value=true
      }else if(cmd==='skill-status'){
        value=[...document.querySelectorAll('.published [role=status]')].map(el=>el.textContent)
      }else if(cmd==='skill-preview'){
@@ -234,12 +239,59 @@ with db:
       {id:approved,owner:a.botId,contract:1,...skillDraft})
   } finally { catalog.close() }
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-published.png')],{stdio:'inherit'})
+  const firstBody=skillDraft.body
+  skillDraft.body='Вторая опубликованная инструкция.'
+  await invoke('chat_save_skill_draft',{binding:a,draft:skillDraft})
+  const secondVersion=await openCandidate()
+  await invoke('skill-button',{label:'Опубликовать локально'})
+  const clickConfirmation=(...args)=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/confirm-skill-fixture.ps1'),String(app.pid),...args],{stdio:'inherit'})
+  clickConfirmation(secondVersion)
+  await until(()=>invoke('visible-text',{text:'Версия опубликована.'}))
   await invoke('return-chat')
   assert.equal(await invoke('send-from-form'),'fixture visible')
+  const selectedAtEnqueue=message=>{
+    const conn=new DatabaseSync(db,{readOnly:true})
+    try { return JSON.parse(conn.prepare('SELECT snapshot FROM tasks WHERE message=? AND bot_id=?').get(message,a.botId).snapshot).text_skill_versions }
+    finally {conn.close()}
+  }
+  assert.deepEqual(selectedAtEnqueue('visible'),[secondVersion])
+  await invoke('skill-screen')
+  const history=await invoke('chat_skill_history',{binding:a,current:secondVersion})
+  assert.deepEqual(history.previous,[approved])
+  const change={binding:a,current:secondVersion,target:approved,revision:history.revision}
+  await assert.rejects(invoke('chat_restore_skill_version',{...change,binding:b}))
+  await assert.rejects(invoke('chat_restore_skill_version',{...change,revision:'stale'}))
+  async function choosePrevious(decline) {
+    await until(()=>invoke('visible-text',{text:skillDraft.name}))
+    await invoke('skill-button',{label:skillDraft.name})
+    await until(()=>invoke('visible-text',{text:'Предыдущая версия'}))
+    await invoke('choose-previous',{id:approved})
+    await invoke('skill-button',{label:'Выбрать для новых задач'})
+    clickConfirmation(approved,secondVersion,...(decline?['-Decline']:[]))
+    await until(()=>invoke('visible-text',{text:decline?'Выбор отменён.':'Для новых задач выбрана версия '+approved}))
+  }
+  await choosePrevious(true)
+  assert.equal((await invoke('chat_latest_skill_versions',{query:skillDraft.name}))[0].id,secondVersion)
+  await choosePrevious(false)
+  await assert.rejects(invoke('chat_restore_skill_version',change))
+  assert.equal((await invoke('chat_latest_skill_versions',{query:skillDraft.name}))[0].id,approved)
+  assert.equal((await invoke('chat_open_skill_version',{id:approved})).body,firstBody)
+  assert.equal((await invoke('chat_open_skill_candidate',{binding:a})).draft.body,skillDraft.body)
+  assert.deepEqual(selectedAtEnqueue('visible'),[secondVersion])
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-version-selected.png')],{stdio:'inherit'})
+  await invoke('skill-button',{label:skillDraft.name})
+  await until(()=>invoke('visible-text',{text:'Скопировать в черновик бота'}))
+  await invoke('skill-button',{label:'Скопировать в черновик бота'})
+  clickConfirmation(approved,'-CopyDraft')
+  await until(()=>invoke('visible-text',{text:'Сохранено в частный черновик.'}))
+  assert.equal((await invoke('chat_open_skill_candidate',{binding:a})).draft.body,firstBody)
+  assert.equal((await invoke('chat_open_skill_version',{id:secondVersion})).body,skillDraft.body)
+  await invoke('return-chat')
   const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
   await until(()=>arrivals.some(x=>x.prompt==='hold'))
   const status=await invoke('chat_registered_status',{binding:a})
   assert.deepEqual(status.slice(1),['running',1])
+  assert.deepEqual(selectedAtEnqueue('hold'),[approved])
   await assert.rejects(invoke('chat_registered_update',{binding:b,parent:status[0],request:randomUUID(),message:'foreign'}))
   await invoke('update-from-form')
   const pending=()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute('SELECT count(*) FROM pending_updates WHERE delivered_run IS NULL').fetchone()[0])",db],{encoding:'utf8'}).trim()
