@@ -15,6 +15,7 @@ test('desktop form retains the IDs returned by the native registration commands'
   t.after(() => browser.close())
   const page = await browser.newPage({userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', viewport:{width:1100,height:750}})
   const button = name => page.getByRole('button',{name,exact:true})
+  await page.addInitScript(()=>localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:11434',model:'fixture'})))
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await button('Боты').click()
   await button('Создать бота').click()
@@ -32,6 +33,9 @@ test('desktop form retains the IDs returned by the native registration commands'
       }
       if (cmd === 'chat_register_sibling' && args.existing.botId==='fixture-bot' && args.existing.chatId==='fixture-first')
         return {botId:'fixture-bot',chatId:'fixture-second'}
+      if (cmd === 'chat_registered_text' && args.binding.chatId==='fixture-second' && args.binding.botId==='fixture-bot' &&
+          args.messages.at(-1)?.content==='Проверка текстового профиля' && args.model==='fixture')
+        return {content:'Тестовый ответ получен'}
       throw Error('Unexpected command: '+cmd)
     }}
   })
@@ -45,5 +49,8 @@ test('desktop form retains the IDs returned by the native registration commands'
   const history=await page.evaluate(()=>JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')))
   assert.deepEqual(history.bots.map(b=>[b.id,b.registeredChatId]),[['fixture-bot','fixture-first']])
   assert.deepEqual(history.chats.filter(c=>c.botId==='fixture-bot').map(c=>c.id).sort(),['fixture-first','fixture-second'])
+  await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('Проверка текстового профиля')
+  await button('Отправить').click()
+  await page.getByText('Тестовый ответ получен',{exact:true}).waitFor()
   if (process.env.HARNESS_BINDING_SCREENSHOT) await page.screenshot({path:process.env.HARNESS_BINDING_SCREENSHOT})
 })
