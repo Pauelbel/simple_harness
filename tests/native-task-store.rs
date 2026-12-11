@@ -431,7 +431,14 @@ fn permission_boundary_preserves_attempts_updates_and_order() -> Result<()> {
     assert!(reopened.current_run("bot", &a)?.is_none());
     assert!(reopened.claim("bot")?.is_none());
     reopened.finish("bot", &b, Outcome::Completed)?;
-    assert_eq!(reopened.claim("bot")?.unwrap().task_id, a);
+    let resumed = reopened.claim("bot")?.unwrap();
+    assert_eq!(resumed.task_id, a);
+    assert_eq!(
+        resumed.last_permission,
+        Some(PermissionDecision::Approved {
+            checkpoint: "before neutral operation".into()
+        })
+    );
     let second = reopened.current_run("bot", &a)?.unwrap();
     assert_ne!(run, second);
     assert!(reopened.finish_run(run, Outcome::Failed).is_err());
@@ -443,6 +450,25 @@ fn permission_boundary_preserves_attempts_updates_and_order() -> Result<()> {
     reopened.decide(next, Some("access revoked"))?;
     reopened.decide(next, Some("access revoked"))?;
     assert!(reopened.decide(next, None).is_err());
+    let fallback = reopened.claim("bot")?.unwrap();
+    assert_eq!(fallback.task_id, a);
+    assert_eq!(
+        fallback.last_permission,
+        Some(PermissionDecision::Denied {
+            checkpoint: "check current permissions".into(),
+            reason: "access revoked".into()
+        })
+    );
+    let third = reopened.current_run("bot", &a)?.unwrap();
+    assert_eq!(
+        reopened
+            .wait_for_permission(third, "check current permissions")
+            .unwrap_err()
+            .to_string(),
+        "access revoked"
+    );
+    // The neutral alternative is a text-only completion. It needs no grant.
+    reopened.finish_run(third, Outcome::Completed)?;
     assert_eq!(reopened.claim("bot")?.unwrap().task_id, c);
     let reason: String = reopened.open()?.query_row(
         "SELECT reason FROM permission_requests WHERE id=?1",

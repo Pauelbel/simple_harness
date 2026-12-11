@@ -40,8 +40,15 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum PermissionDecision {
+    Approved { checkpoint: String },
+    Denied { checkpoint: String, reason: String },
+}
+
+#[derive(Debug, PartialEq)]
 pub struct QueuedTask {
     pub position: i64,
+    pub last_permission: Option<PermissionDecision>,
     pub task_id: String,
     pub bot_id: String,
     pub chat_id: String,
@@ -66,6 +73,7 @@ pub enum Outcome {
 fn read_task(row: &rusqlite::Row<'_>) -> Result<QueuedTask> {
     Ok(QueuedTask {
         position: row.get(0)?,
+        last_permission: None,
         task_id: row.get(1)?,
         bot_id: row.get(2)?,
         chat_id: row.get(3)?,
@@ -418,7 +426,7 @@ impl TaskStore {
     pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = {
+        let mut task = {
             let mut stmt = tx.prepare(
                 "UPDATE tasks SET status='running' WHERE position=(
                     SELECT position FROM ready_tasks WHERE bot_id=?1
@@ -429,6 +437,19 @@ impl TaskStore {
             let mut rows = stmt.query([bot_id])?;
             rows.next()?.map(read_task).transpose()?
         };
+        if let Some(task) = &mut task {
+            task.last_permission = tx.query_row(
+                "SELECT c.detail,p.reason FROM permission_requests p JOIN task_checkpoints c USING(run_id)
+                 JOIN task_runs r ON r.id=c.run_id WHERE r.task_id=?1 AND p.decision IS NOT NULL
+                 ORDER BY r.attempt DESC LIMIT 1", [&task.task_id], |row| {
+                    let checkpoint = row.get(0)?;
+                    Ok(match row.get::<_,Option<String>>(1)? {
+                        Some(reason) => PermissionDecision::Denied {checkpoint,reason},
+                        None => PermissionDecision::Approved {checkpoint},
+                    })
+                },
+            ).optional()?;
+        }
         tx.commit()?;
         Ok(task)
     }
@@ -524,6 +545,14 @@ impl TaskStore {
             [run_id],
             |r| r.get(0),
         )?;
+        let denied: Option<String> = tx.query_row(
+            "SELECT p.reason FROM permission_requests p JOIN task_checkpoints c USING(run_id)
+             JOIN task_runs r ON r.id=c.run_id WHERE r.task_id=?1 AND c.detail=?2 AND p.decision='denied' LIMIT 1",
+            params![task_id,checkpoint], |r|r.get(0),
+        ).optional()?;
+        if let Some(reason) = denied {
+            return Err(reason.into());
+        }
         tx.execute(
             "INSERT INTO task_checkpoints VALUES (?1,?2)",
             params![run_id, checkpoint],
@@ -569,7 +598,7 @@ impl TaskStore {
             params![request, decision, denial],
         )?;
         let status = if denial.is_some() {
-            "failed"
+            "queued"
         } else {
             "approved"
         };
