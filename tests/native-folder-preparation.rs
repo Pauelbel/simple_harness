@@ -128,3 +128,69 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
     std::fs::remove_dir(&selected).unwrap();
     assert!(check(&snapshot, &live, Mode::ReadOnly).is_err());
 }
+
+#[test]
+fn host_write_reservation_tracks_folder_and_checked_contents() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let base = PathBuf::from(base.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let shared = base.join("shared");
+    let independent = base.join("independent");
+    for dir in [&shared, &independent] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("note.txt"), "first").unwrap();
+    }
+    let registrations = [("a", &shared), ("b", &shared), ("c", &independent)]
+        .map(|(bot, dir)| (bot.to_owned(), dir.to_str().unwrap().to_owned()));
+    let mut live: HashMap<_, _> = registrations
+        .iter()
+        .map(|(bot, path)| {
+            (
+                bot.clone(),
+                Policy {
+                    roots: vec![Root {
+                        path: path.clone(),
+                        writable: true,
+                    }],
+                    ask: true,
+                },
+            )
+        })
+        .collect();
+    let service = Service::default();
+    let check = |bot: &str, dir: &Path, policies: &HashMap<String, Policy>, mode| {
+        let snapshot = Snapshot {
+            primary_folder: Some(dir.into()),
+            grants: vec![FolderGrant {
+                directory: dir.into(),
+                writable: true,
+            }],
+            model_id: String::new(),
+            credential_target: None,
+            system_prompt: String::new(),
+            ask_permission: true,
+            context_window: 8192,
+            output_limit: 512,
+        };
+        resolve(bot, &snapshot, &registrations, policies, mode)
+    };
+    let acquire = |bot, dir: &Path, policies: &HashMap<String, Policy>, expected: &str| {
+        reserve(
+            &service,
+            check(bot, dir, policies, Mode::ReadWrite)?,
+            &dir.join("note.txt"),
+            expected,
+        )
+    };
+    let first = acquire("a", &shared, &live, "first").unwrap();
+    assert!(acquire("b", &shared, &live, "first").is_err());
+    assert!(check("b", &shared, &live, Mode::ReadOnly).is_ok());
+    assert!(acquire("c", &independent, &live, "first").is_ok());
+    assert!(acquire("c", &shared, &live, "first").is_err());
+    drop(first);
+    std::fs::write(shared.join("note.txt"), "second").unwrap();
+    assert!(acquire("b", &shared, &live, "first").is_err());
+    assert!(acquire("b", &shared, &live, "second").is_ok());
+    live.get_mut("b").unwrap().roots[0].writable = false;
+    assert!(acquire("b", &shared, &live, "second").is_err());
+}

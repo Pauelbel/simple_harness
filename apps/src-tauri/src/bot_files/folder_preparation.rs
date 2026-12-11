@@ -140,6 +140,15 @@ pub(super) fn prepare(
 ) -> Result<PreparedFolder, String> {
     let service = app.state::<Service>();
     let _guard = service.policy_lock.lock().map_err(|_| BLOCKED)?;
+    prepare_locked(app, binding, task_id, mode)
+}
+
+fn prepare_locked(
+    app: &AppHandle,
+    binding: &ChatBinding,
+    task_id: &str,
+    mode: Mode,
+) -> Result<PreparedFolder, String> {
     let (snapshot, registrations) = app
         .state::<TaskStore>()
         .folder_inputs(binding, task_id)
@@ -160,6 +169,66 @@ pub(super) fn prepare(
         directory,
         mode,
     })
+}
+
+// Advisory within this Service. Dropping the lease releases the reservation,
+// including on failed version checks. A lease is never execution authority.
+pub(super) struct WriteLease<'a> {
+    service: &'a Service,
+    directory: PathBuf,
+}
+
+impl Drop for WriteLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.service.write_folders.lock() {
+            active.remove(&self.directory);
+        }
+    }
+}
+
+fn reserve<'a>(
+    service: &'a Service,
+    directory: PathBuf,
+    target: &Path,
+    expected: &str,
+) -> Result<WriteLease<'a>, String> {
+    if !target.starts_with(&directory) || target == directory {
+        return Err(BLOCKED.into());
+    }
+    {
+        let mut active = service.write_folders.lock().map_err(|_| BLOCKED)?;
+        if active
+            .iter()
+            .any(|root| inside(root, &directory) || inside(&directory, root))
+        {
+            return Err("Папка уже занята другой операцией записи.".into());
+        }
+        active.insert(directory.clone());
+    }
+    let lease = WriteLease { service, directory };
+    if super::operations::version(target)? != expected {
+        return Err("Проверенная версия файла изменилась.".into());
+    }
+    Ok(lease)
+}
+
+// The caller supplies the bounded UTF-8 contents previously checked at this
+// exact path. Only existing files are supported. No read route takes a lease.
+pub(super) fn preflight_edit<'a>(
+    app: &'a AppHandle,
+    binding: &ChatBinding,
+    task: &str,
+    target: &str,
+    expected: &str,
+) -> Result<WriteLease<'a>, String> {
+    let service = app.state::<Service>().inner();
+    let _guard = service.policy_lock.lock().map_err(|_| BLOCKED)?;
+    let folder = prepare_locked(app, binding, task, Mode::ReadWrite)?;
+    let path = clean(target)?;
+    if path.as_os_str() != std::ffi::OsStr::new(target) || protected(app, &path) {
+        return Err(BLOCKED.into());
+    }
+    reserve(service, folder.directory, &path, expected)
 }
 
 // Host-only entry point. The durable folder records preparation, never authority.

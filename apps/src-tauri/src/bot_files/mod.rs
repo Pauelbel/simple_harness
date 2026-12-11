@@ -52,6 +52,7 @@ impl Default for Policy {
 #[derive(Default)]
 pub struct Service {
     policy_lock: Mutex<()>,
+    write_folders: Mutex<std::collections::HashSet<PathBuf>>,
     approvals: Mutex<HashMap<String, Option<bool>>>,
     wake: Condvar,
 }
