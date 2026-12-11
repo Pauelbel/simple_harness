@@ -29,5 +29,10 @@ for link in sys.argv[2:]:
     denied(link, (rw / link / "marker").read_bytes)
 assert "P21_SYNTHETIC" not in os.environ
 denied("child process", lambda: subprocess.run(["cmd.exe", "/d", "/c", "exit", "0"], check=True))
-denied("loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2))
+def connect_loopback():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.connect(("127.0.0.1", int(sys.argv[1])))
+
+
+denied("loopback", connect_loopback)
 print("fixed guest complete")
