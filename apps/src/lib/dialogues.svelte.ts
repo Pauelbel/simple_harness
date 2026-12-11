@@ -219,8 +219,8 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const owner = bot
     const prompt = chat.draft.trim()
     if (running.has(chat.id) || readOnly || !current || !profile.model || (!prompt && !chat.images.length)) return
-    if (owner?.registeredChatId) {
-      error = 'Отправка для нового бота недоступна до проверки разрешений очереди.'
+    if (owner?.registeredChatId && (chat.images.length || profile.compatible || /^\/(цель|вспомни)(?:\s|$)/iu.test(prompt))) {
+      error = 'Текстовый профиль поддерживает обычные сообщения локальной модели без вложений.'
       return
     }
     const images = chat.images.slice()
@@ -247,6 +247,22 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     let completed = false
     const history = chat.messages.slice()
     try {
+      if (owner?.registeredChatId) {
+        const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
+        controller.signal.addEventListener('abort', cancel, {once:true})
+        try {
+          const answer = await invoke<Answer>('chat_registered_text', {
+            binding:{botId:owner.id,chatId:chat.id},requestId:runId,server:profile.server,model:profile.model,
+            system:instructions(systemPrompt,owner.description,skill?.body),
+            messages:[...history,user].map(({role,content})=>({role,content})),
+          })
+          controller.signal.throwIfAborted()
+          chat.messages = [...history,user,{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]
+          chat.draft = ''
+          delete chat.lastRun
+        } finally { controller.signal.removeEventListener('abort',cancel) }
+        return
+      }
       const budget = budgetFor(owner?.contextWindow,owner?.providerWindow,owner?.tuning)
       const before = chat.summary
       const system=instructions(systemPrompt,owner?.description,skill?.body,goal)

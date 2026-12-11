@@ -264,6 +264,81 @@ impl TaskStore {
         Ok(id)
     }
 
+    // Only this live sender can claim its own row. Reopening a database never drains it.
+    pub(crate) fn run_text_attempt<T>(
+        &self,
+        binding: &ChatBinding,
+        request_id: &str,
+        text: &str,
+        model: &str,
+        system: &str,
+        stopped: impl Fn() -> bool,
+        execute: impl FnOnce() -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let folder: String = tx
+            .query_row(
+                "SELECT primary_folder FROM registered_chats JOIN registered_bots USING(bot_id)
+             WHERE bot_id=?1 AND chat_id=?2",
+                params![binding.bot_id, binding.chat_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or("Чат не зарегистрирован для этого бота.")?;
+        let snapshot = Snapshot {
+            model_id: model.into(),
+            credential_target: None,
+            system_prompt: system.into(),
+            primary_folder: Some(folder.into()),
+            grants: vec![],
+            ask_permission: true,
+            context_window: 8192,
+            output_limit: 4096,
+        };
+        let id: Option<String> = tx.query_row(
+            "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
+            params![binding.bot_id,binding.chat_id,request_id,text,serde_json::to_string(&snapshot)?], |r| r.get(0)
+        ).optional()?;
+        let id = id.ok_or("Сообщение уже зарегистрировано. Повторная попытка не запущена.")?;
+        tx.commit()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if stopped() || std::time::Instant::now() >= deadline {
+                db.execute(
+                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND status='queued'",
+                    [&id],
+                )?;
+                return Err("Ожидание слота завершено. Попытка не запущена.".into());
+            }
+            if db.execute(
+                "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
+                AND position=(SELECT MIN(position) FROM tasks WHERE bot_id=?2 AND status='queued')
+                AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
+                params![id, binding.bot_id],
+            )? == 1
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let result = if stopped() {
+            Err("Запуск остановлен.".into())
+        } else {
+            execute()
+        };
+        let outcome = if stopped() {
+            Outcome::Cancelled
+        } else if result.is_ok() {
+            Outcome::Completed
+        } else {
+            Outcome::Failed
+        };
+        self.finish(&binding.bot_id, &id, outcome)?;
+        Ok(result?)
+    }
+
     pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

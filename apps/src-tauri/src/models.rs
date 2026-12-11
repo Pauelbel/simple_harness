@@ -85,8 +85,8 @@ pub enum ModelAction {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessage {
-    role: String,
-    content: String,
+    pub(crate) role: String,
+    pub(crate) content: String,
 }
 
 pub(crate) fn check_messages(messages: &[ChatMessage]) -> Result<()> {

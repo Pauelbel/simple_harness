@@ -292,3 +292,94 @@ fn native_registration_keeps_folder_and_membership_without_creating_work() -> Re
     assert!(store.claim(&a.bot_id)?.is_none());
     Ok(())
 }
+
+#[test]
+fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let new_bot = || {
+        store
+            .register_new_bot(|| Ok(Some(dir.path().into())))
+            .unwrap()
+            .unwrap()
+    };
+    let first = new_bot();
+    let other = new_bot();
+    let second = store.register_sibling_chat(&first)?;
+    let forged = ChatBinding {
+        bot_id: other.bot_id.clone(),
+        chat_id: first.chat_id.clone(),
+    };
+    let send =
+        |binding: &ChatBinding, id: &str, model: &dyn Fn() -> std::result::Result<(), String>| {
+            store.run_text_attempt(binding, id, "test message", "fixture", "", || false, model)
+        };
+    assert!(send(&forged, "foreign", &|| panic!(
+        "invalid owner reached model"
+    ))
+    .is_err());
+    std::thread::scope(|scope| {
+        let (started, first_active) = mpsc::sync_channel(0);
+        let (release, wait) = mpsc::channel();
+        let send_ref = &send;
+        let binding = &first;
+        let a = scope.spawn(move || {
+            send_ref(binding, "a", &|| {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err("model failed".into())
+            })
+        });
+        first_active.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (entered, next) = mpsc::channel();
+        let binding = &second;
+        let b = scope.spawn(move || {
+            send_ref(binding, "b", &|| {
+                entered.send(()).unwrap();
+                Ok(())
+            })
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while store.queued(&first.bot_id).unwrap().is_empty() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        }
+        send(&other, "c", &|| Ok(())).unwrap();
+        assert!(next.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(a.join().unwrap().is_err());
+        b.join().unwrap().unwrap();
+        next.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    assert!(store
+        .run_text_attempt(
+            &first,
+            "stop",
+            "text",
+            "fixture",
+            "",
+            || true,
+            || -> std::result::Result<(), String> { panic!("cancelled call") }
+        )
+        .is_err());
+    send(&first, "after", &|| Ok(()))?;
+    assert!(send(&first, "after", &|| panic!("duplicate call")).is_err());
+    let db = store.open()?;
+    let rows: i64 = db.query_row(
+        "SELECT count(*) FROM tasks WHERE status IN ('queued','running')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(rows, 0);
+    let raw: String = db.query_row(
+        "SELECT snapshot FROM tasks WHERE request_id='after'",
+        [],
+        |r| r.get(0),
+    )?;
+    let saved: Snapshot = serde_json::from_str(&raw)?;
+    assert!(saved.grants.is_empty());
+    assert!(saved.credential_target.is_none());
+    Ok(())
+}

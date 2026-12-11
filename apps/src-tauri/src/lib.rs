@@ -106,6 +106,8 @@ pub fn run() {
                     #[cfg(windows)]
                     bot_files::chat_choose_file_root,
                     #[cfg(windows)]
+                    agent::chat_registered_text,
+                    #[cfg(windows)]
                     bot_files::chat_register_new_bot,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,

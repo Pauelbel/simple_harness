@@ -293,6 +293,7 @@
   </aside>
 
   <div class="conversation" class:is-empty={empty}>
+    {#if bot?.registeredChatId}<p class="hint">Локальный текстовый профиль · без инструментов, вложений и сжатия.</p>{/if}
     {#if windowError}<p class="error-banner" role="alert">{windowError}</p>{/if}
     <div class="transcript" role="log" aria-label="Сообщения чата" bind:this={log}>
       <div class="turns">
