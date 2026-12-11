@@ -45,7 +45,7 @@ async function until(check){
   while(!await check()){if(Date.now()>deadline) throw Error('Timed out waiting for fixture');await pause(50)}
 }
 try{
-  await until(async()=>{try{browser=await chromium.connectOverCDP('http://127.0.0.1:'+debug,{timeout:750});return true}catch{return false}})
+  await until(async()=>{if(app.exitCode!==null) throw Error('Isolated application exited: '+app.exitCode);try{browser=await chromium.connectOverCDP('http://127.0.0.1:'+debug,{timeout:750});return true}catch{return false}})
   const context=browser.contexts()[0]
   const page=context.pages()[0]??await context.waitForEvent('page',{timeout:5000})
   await page.waitForURL(u=>u.hostname==='tauri.localhost')

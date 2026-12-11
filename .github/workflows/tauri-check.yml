@@ -95,7 +95,10 @@ jobs:
         run: npm run tauri -- build --ci --target "$TARGET" --config '{"build":{"beforeBuildCommand":null}}' -- --locked
       - name: Verify registered text queue with loopback model
         if: github.event_name == 'pull_request' && github.base_ref == 'feat/p1-1-task-store'
-        run: node ../tests/native-registered-text.mjs
+        shell: pwsh
+        run: |
+          ../tests/initialize-ci-webview.ps1
+          node ../tests/native-registered-text.mjs
       - name: Build signed package
         if: env.RELEASE_TAG != ''
         env:
