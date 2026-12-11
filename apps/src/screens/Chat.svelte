@@ -278,11 +278,23 @@
     const files = Array.from(event.clipboardData?.files ?? [])
     if (desktop && files.length) { event.preventDefault(); void addFiles(files) }
   }
+  type TaskSkill = { id: string; name: string }
+  let taskSkills = $state<{chatId:string; versions:TaskSkill[]; selected:string}>()
+  async function openTaskSkills() {
+    const {id:chatId,botId} = selected
+    try {
+      const versions = await invoke<TaskSkill[]>('chat_task_skill_choices',{binding:{chatId,botId}})
+      if (chat.active.id === chatId) taskSkills = {chatId, versions, selected:''}
+    } catch (e) { error = String(e) }
+  }
+
   function send(event: SubmitEvent) {
     event.preventDefault()
     if (!canSend) return
     error = ''
-    void chat.send({...profile}, systemPrompt).then(() => { if (active) input?.focus() })
+    const version = bot?.registeredChatId && taskSkills?.chatId === selected.id ? taskSkills.selected : ''
+    taskSkills = undefined
+    void chat.send({...profile}, systemPrompt, version || undefined).then(() => { if (active) input?.focus() })
   }
 </script>
 
@@ -502,7 +514,19 @@
             {#if profile.model}<i class="model-dot" data-state={modelState} aria-hidden="true"></i>{:else}<Icon name="models" size={16}/>{/if}
             <span>{profile.model || 'Выбрать модель'}</span><Icon name="down" size={14}/>
           </button>
-          {#if skills.items.length}
+          {#if bot?.registeredChatId}
+            {#if taskSkills && taskSkills.chatId === selected.id}
+              <label class="skill-control">
+                <Icon name="book" size={16}/><span>{taskSkills.versions.find(s=>s.id===taskSkills?.selected)?.name ?? 'Без навыка'}</span><Icon name="down" size={12}/>
+                <select class="skill-picker" aria-label="Навык для одного сообщения" bind:value={taskSkills.selected}>
+                  <option value="">Без навыка</option>
+                  {#each taskSkills.versions as version}<option value={version.id}>{version.name}</option>{/each}
+                </select>
+              </label>
+            {:else}
+              <button class="skill-link" type="button" onclick={openTaskSkills}>Выбрать навык</button>
+            {/if}
+          {:else if skills.items.length}
             <label class="skill-control">
               <Icon name="book" size={16}/><span aria-hidden="true">{skillLabel}</span><Icon name="down" size={12}/>
               <select class="skill-picker" aria-label="Навык" title={'Навыки: ' + skillLabel}

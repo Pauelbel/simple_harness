@@ -214,7 +214,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     delete active.goal
     if (!save()) active.goal = goal
   }
-  async function send(profile: Profile, systemPrompt: string) {
+  async function send(profile: Profile, systemPrompt: string, selectedVersion?: string) {
     const chat = active
     const owner = bot
     const prompt = chat.draft.trim()
@@ -236,7 +236,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       error = owner.memoryEnabled ? 'После /вспомни укажите слова для поиска.' : 'Включите память во вкладке этого бота.'
       return
     }
-    const skill = skills.resolve(chat.skill, prompt)
+    const skill = owner?.registeredChatId ? undefined : skills.resolve(chat.skill, prompt)
     const controller = new AbortController()
     const runId = crypto.randomUUID()
     chat.lastRun = {status:'running'}
@@ -253,7 +253,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         try {
           const answer = await invoke<Answer & {updates?:string[]}>('chat_registered_text', {
             binding:{botId:owner.id,chatId:chat.id},requestId:runId,server:profile.server,model:profile.model,
-            system:instructions(systemPrompt,owner.description,skill?.body),
+            system:instructions(systemPrompt,owner.description), selectedVersion,
             messages:[...history,user].map(({role,content})=>({role,content})),
           })
           controller.signal.throwIfAborted()
@@ -353,7 +353,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       const budget = budgetFor(bot?.contextWindow,bot?.providerWindow,bot?.tuning)
       const turn = running.get(active.id)
       const last = inputs.get(active.id)
-      const skill = skills.resolve(active.skill,active.draft.trim())
+      const skill = bot?.registeredChatId ? undefined : skills.resolve(active.skill,active.draft.trim())
       const estimate = displayedUnits({history:active.messages, summary:active.summary,
         instructions:instructions(systemPrompt,bot?.description,skill?.body,active.goal), prompt:active.draft.trim(), budget, images:active.images.length})
       const hasDraft = !!active.draft || active.images.length > 0

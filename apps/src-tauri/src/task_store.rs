@@ -471,6 +471,7 @@ impl TaskStore {
         text: &str,
         model: &str,
         system: &str,
+        selected_version: Option<&str>,
         stopped: impl Fn() -> bool,
         execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
     ) -> Result<T> {
@@ -504,18 +505,21 @@ impl TaskStore {
         if active {
             return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
         }
+        let mut pinned =
+            Self::pin_snapshot(&tx, &serde_json::to_string(&snapshot)?, &binding.bot_id)?;
+        if let Some(version) = selected_version {
+            pinned=tx.query_row("SELECT json_set(?1,'$.selected_text_version',?2) WHERE EXISTS(
+                SELECT 1 FROM json_each(?1,'$.text_skill_versions') p
+                JOIN local_text_skill_versions v ON v.id=p.value
+                WHERE v.id=?2 AND v.owner=?3 AND v.contract=1 AND length(CAST(v.body AS BLOB)) BETWEEN 1 AND 4096)",
+                params![pinned,version,binding.bot_id], |r| r.get(0)).optional()?.ok_or("Выбранная версия недоступна, устарела или превышает 4096 байт.")?;
+        }
         let id: Option<String> = tx
             .query_row(
                 "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,
              ?5)
              ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
-                params![
-                    binding.bot_id,
-                    binding.chat_id,
-                    request_id,
-                    text,
-                    Self::pin_snapshot(&tx, &serde_json::to_string(&snapshot)?, &binding.bot_id)?
-                ],
+                params![binding.bot_id, binding.chat_id, request_id, text, pinned],
                 |r| r.get(0),
             )
             .optional()?;

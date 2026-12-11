@@ -171,3 +171,13 @@ pub async fn chat_copy_skill_to_draft(
     .await
     .map_err(|_| "Не удалось открыть подтверждение.")?
 }
+
+#[tauri::command]
+pub fn chat_task_skill_choices(
+    app: AppHandle,
+    binding: ChatBinding,
+) -> Result<Vec<PublishedVersion>, String> {
+    app.state::<TaskStore>()
+        .task_skill_choices(&binding)
+        .map_err(|_| "Не удалось прочитать версии навыков.".into())
+}

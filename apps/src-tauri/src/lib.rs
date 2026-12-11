@@ -136,6 +136,8 @@ pub fn run() {
                     #[cfg(windows)]
                     bot_files::skill_review::chat_open_skill_version,
                     #[cfg(windows)]
+                    bot_files::skill_review::chat_task_skill_choices,
+                    #[cfg(windows)]
                     bot_files::skill_review::chat_skill_history,
                     #[cfg(windows)]
                     bot_files::skill_review::chat_restore_skill_version,

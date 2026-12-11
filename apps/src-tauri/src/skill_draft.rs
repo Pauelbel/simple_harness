@@ -286,6 +286,44 @@ impl TaskStore {
         Ok(result)
     }
 
+    pub(crate) fn task_skill_choices(
+        &self,
+        binding: &ChatBinding,
+    ) -> Result<Vec<PublishedVersion>> {
+        let db = self.open()?;
+        let mut stmt=db.prepare("SELECT v.id,v.name,v.description FROM registered_chats c
+            JOIN text_skill_heads h ON h.owner=c.bot_id JOIN local_text_skill_versions v ON v.id=h.id
+            WHERE c.bot_id=?1 AND c.chat_id=?2 AND v.owner=c.bot_id AND v.contract=1 ORDER BY v.name")?;
+        let rows = stmt.query_map(params![binding.bot_id, binding.chat_id], |r| {
+            Ok(PublishedVersion {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub(crate) fn pinned_skill_body(
+        &self,
+        binding: &ChatBinding,
+        request: &str,
+    ) -> Result<Option<String>> {
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let (selected,body):(Option<String>,Option<String>)=db.query_row(
+            "SELECT json_extract(t.snapshot,'$.selected_text_version'),v.body FROM tasks t
+             JOIN registered_chats c USING(bot_id,chat_id)
+             LEFT JOIN local_text_skill_versions v ON v.id=json_extract(t.snapshot,'$.selected_text_version')
+             AND v.owner=t.bot_id AND v.contract=1 AND length(CAST(v.body AS BLOB)) BETWEEN 1 AND 4096
+             AND EXISTS (SELECT 1 FROM json_each(t.snapshot,'$.text_skill_versions') p WHERE p.value=v.id)
+             WHERE t.bot_id=?1 AND t.chat_id=?2 AND t.request_id=?3 AND t.status='running'",
+             params![binding.bot_id,binding.chat_id,request],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if selected.is_some() && body.is_none() {
+            return Err("Закреплённая версия недоступна.".into());
+        }
+        Ok(body)
+    }
+
     pub(crate) fn open_text_version(&self, id: &str) -> Result<Option<SkillDraft>> {
         let Some(db) = self.catalog_reader()? else {
             return Ok(None);

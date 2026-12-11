@@ -320,6 +320,7 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
                 "test message",
                 "fixture",
                 "",
+                None,
                 || false,
                 |_| model(),
             )
@@ -368,6 +369,7 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
             "text",
             "fixture",
             "",
+            None,
             || true,
             |_| -> std::result::Result<(), String> { panic!("cancelled call") }
         )
@@ -495,6 +497,7 @@ fn registered_update_is_delivered_once_at_model_return() -> Result<()> {
         "initial",
         "local",
         "",
+        None,
         || false,
         |updates| {
             calls += 1;
@@ -671,6 +674,7 @@ fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
             "message",
             "fixture",
             "",
+            None,
             || false,
             |_| Ok(serde_json::json!({"content":"neutral sample"})),
         )?;
@@ -704,6 +708,7 @@ fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
                 "message",
                 "fixture",
                 "",
+                None,
                 || false,
                 |_| {
                     started.send(()).unwrap();

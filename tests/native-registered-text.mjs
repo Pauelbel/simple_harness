@@ -112,6 +112,14 @@ async function startTest(){
        const input=document.querySelector('input[aria-label="Дополнение к задаче"]')
        if(!input || !document.body.innerText.includes('Попытка 1'))throw Error('Missing host attempt')
        input.value='continue';input.dispatchEvent(new Event('input',{bubbles:true}));await Promise.resolve();input.form.requestSubmit();value=true
+     }else if(cmd==='select-task-skill'){
+       const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Выбрать навык' && b.getClientRects().length)
+       button.click()
+       const end=Date.now()+5000
+       let select
+       while(!(select=document.querySelector('select[aria-label="Навык для одного сообщения"]')) && Date.now()<end)await new Promise(r=>setTimeout(r,50))
+       if(!select || ![...select.options].some(o=>o.value===args.id))throw Error('Missing exact published choice')
+       select.value=args.id;select.dispatchEvent(new Event('change',{bubbles:true}));value=true
      }else if(cmd==='send-from-form'){
        const input=document.querySelector('textarea[aria-label="Сообщение"]')
        if(!input)throw Error('Chat composer missing')
@@ -190,7 +198,7 @@ try{
   assert.equal(ready.origin,'http://tauri.localhost')
   console.log('Confirmed bundled frontend and native IPC in unique Windows profile')
   const stateDir=join(process.env.APPDATA,identifier)
-  const send=(binding,text,requestId=randomUUID())=>invoke('chat_registered_text',{binding,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
+  const send=(binding,text,requestId=randomUUID(),selectedVersion)=>invoke('chat_registered_text',{binding,selectedVersion,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
   await assert.rejects(send(a,'unregistered'))
   // Only seed the owner records. All submissions, claims, sibling creation and cancellation use production code.
   const db=join(stateDir,'bot-tasks.sqlite3')
@@ -259,6 +267,13 @@ with db:
     finally {conn.close()}
   }
   assert.deepEqual(selectedAtEnqueue('visible'),[secondVersion])
+  function docsFor(prompt) {
+    return arrivals.filter(x=>x.prompt===prompt).map(x=>x.body.messages.filter(m=>m.role==='user' && m.content.startsWith('{"local_text_skill":')).map(m=>JSON.parse(m.content).local_text_skill))
+  }
+  assert.deepEqual(docsFor('visible'),[[]])
+  await invoke('chat_save_skill_draft',{binding:a,draft:{...skillDraft,body:'PRIVATE_BODY_FIXTURE'}})
+  await interruptAndReopen('restart',true,secondVersion)
+  assert.deepEqual(docsFor('restart'),[[skillDraft.body]])
   await invoke('skill-screen')
   const history=await invoke('chat_skill_history',{binding:a,current:secondVersion})
   assert.deepEqual(history.previous,[approved])
@@ -280,7 +295,7 @@ with db:
   await assert.rejects(invoke('chat_restore_skill_version',change))
   assert.equal((await invoke('chat_latest_skill_versions',{query:skillDraft.name}))[0].id,approved)
   assert.equal((await invoke('chat_open_skill_version',{id:approved})).body,firstBody)
-  assert.equal((await invoke('chat_open_skill_candidate',{binding:a})).draft.body,skillDraft.body)
+  assert.equal((await invoke('chat_open_skill_candidate',{binding:a})).draft.body,'PRIVATE_BODY_FIXTURE')
   assert.deepEqual(selectedAtEnqueue('visible'),[secondVersion])
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-version-selected.png')],{stdio:'inherit'})
   await invoke('skill-button',{label:skillDraft.name})
@@ -291,11 +306,21 @@ with db:
   assert.equal((await invoke('chat_open_skill_candidate',{binding:a})).draft.body,firstBody)
   assert.equal((await invoke('chat_open_skill_version',{id:secondVersion})).body,skillDraft.body)
   await invoke('return-chat')
+  const capture=name=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/'+name+'.png')],{stdio:'inherit'})
+  capture('recovery-before')
+  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,1)
+  await invoke('recovery-ui',{label:'Продолжить задачу',click:true})
+  await until(()=>invoke('visible-text',{text:'fixture restart'}),'recovered reply')
+  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,2)
+  capture('recovery-after')
+  assert.deepEqual(docsFor('restart'),[[skillDraft.body],[skillDraft.body]])
+  await invoke('select-task-skill',{id:approved})
   const held=invoke('send-from-form',{text:'hold',expected:'fixture continue'})
   await until(()=>arrivals.some(x=>x.prompt==='hold'))
   const status=await invoke('chat_registered_status',{binding:a})
   assert.deepEqual(status.slice(1),['running',1])
   assert.deepEqual(selectedAtEnqueue('hold'),[approved])
+  assert.deepEqual(docsFor('hold'),[[firstBody]])
   await assert.rejects(invoke('chat_registered_update',{binding:b,parent:status[0],request:randomUUID(),message:'foreign'}))
   await invoke('update-from-form')
   const pending=()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute('SELECT count(*) FROM pending_updates WHERE delivered_run IS NULL').fetchone()[0])",db],{encoding:'utf8'}).trim()
@@ -312,7 +337,7 @@ with db:
   const second=send(sibling,'A2')
   await until(()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute(\"SELECT count(*) FROM tasks WHERE status='queued'\").fetchone()[0])",db],{encoding:'utf8'}).trim()==='1')
   assert.equal((await send(b,'B')).content,'fixture B')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B'])
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','restart','restart','hold','continue','A1','B'])
   arrivals.find(x=>x.prompt==='A1').res.end(JSON.stringify({choices:[{message:{content:'fixture A1'}}]}))
   await Promise.all([first,second])
   await assert.rejects(send(a,'fail'))
@@ -324,17 +349,37 @@ with db:
   await assert.rejects(send(a,'cancel',run))
   assert.equal((await send(a,'after')).content,'fixture after')
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
-  assert.ok(arrivals.every(x=>!x.body.tools))
+  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','restart','restart','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
+  assert.deepEqual(docsFor('continue'),[[firstBody]])
+  for(const prompt of ['A1','A2','B','after','ordinary']) assert.deepEqual(docsFor(prompt),[[]])
+  assert.ok(arrivals.every(x=>!x.body.tools?.length))
+  const beforeRejected=arrivals.length
+  await assert.rejects(send(b,'foreign skill',randomUUID(),approved))
+  await assert.rejects(send({...a,chatId:b.chatId},'mixed binding',randomUUID(),approved))
+  await assert.rejects(send(a,'outdated choice',randomUUID(),secondVersion))
+  // Simulate a future contract in the disposable profile; even a matching head is ineligible.
+  const future=randomUUID(),oversized=randomUUID()
+  const fixtures=new DatabaseSync(db)
+  try {
+    fixtures.exec('PRAGMA ignore_check_constraints=ON')
+    fixtures.prepare('INSERT INTO local_text_skill_versions VALUES (?,?,2,?,?,?)').run(future,a.botId,'Future','','FUTURE_CONTENT_FIXTURE')
+    fixtures.prepare('INSERT INTO text_skill_heads VALUES (?,?,?,?)').run(a.botId,'Future',future,future)
+    fixtures.prepare('INSERT INTO local_text_skill_versions VALUES (?,?,1,?,?,?)').run(oversized,a.botId,'Large','','ы'.repeat(2049))
+    fixtures.prepare('INSERT INTO text_skill_heads VALUES (?,?,?,?)').run(a.botId,'Large',oversized,oversized)
+  } finally {fixtures.close()}
+  await assert.rejects(send(a,'incompatible choice',randomUUID(),future))
+  await assert.rejects(send(a,'oversized choice',randomUUID(),oversized))
+  assert.equal(arrivals.length,beforeRejected)
+  console.log('PASS: loopback old body before and after recovery, selected body after rollback, no unselected or incompatible context')
   async function postWithoutReply(cmd,args){
     const id=++seq
     const file=join(notes,'cmd-'+id+'.md')
     await writeFile(file+'.tmp',JSON.stringify({id,cmd,args}))
     await rename(file+'.tmp',file)
   }
-  async function interruptAndReopen(prompt,force){
+  async function interruptAndReopen(prompt,force,selectedVersion){
     await postWithoutReply('chat_registered_text',{
-      binding:a,server,model:'fixture',requestId:randomUUID(),system:'',messages:[{role:'user',content:prompt}]
+      binding:a,selectedVersion,server,model:'fixture',requestId:randomUUID(),system:'',messages:[{role:'user',content:prompt}]
     })
     await until(()=>arrivals.some(x=>x.prompt===prompt))
     if(force){
@@ -350,14 +395,6 @@ with db:
     await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
     await until(()=>invoke('visible-text',{text:'Задача приостановлена после закрытия приложения.'}),'recovery prompt')
   }
-  await interruptAndReopen('restart',true)
-  const capture=name=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/'+name+'.png')],{stdio:'inherit'})
-  capture('recovery-before')
-  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,1)
-  await invoke('recovery-ui',{label:'Продолжить задачу',click:true})
-  await until(()=>invoke('visible-text',{text:'fixture restart'}),'recovered reply')
-  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,2)
-  capture('recovery-after')
   await interruptAndReopen('decline',false)
   await invoke('recovery-ui',{label:'Отказаться',click:true})
   await until(async()=>!(await invoke('chat_registered_status',{binding:a})),'declined task')
@@ -405,6 +442,12 @@ with db:
   assert.deepEqual(effects(),['fixture first sample'])
   await assert.rejects(invoke('chat_resolve_save',{...deniedSave,approve:true}))
   assert.equal(arrivals.filter(x=>x.prompt==='second sample').length,1)
+  assert.ok(arrivals.every(x=>!JSON.stringify(x.body).includes('PRIVATE_BODY_FIXTURE') && !JSON.stringify(x.body).includes('FUTURE_CONTENT_FIXTURE') && !x.body.tools?.length))
+  for(const {prompt,body} of arrivals) {
+    const expected=prompt==='restart' ? skillDraft.body : ['hold','continue'].includes(prompt) ? firstBody : undefined
+    const withSkill=body.messages.filter(m=>m.content.includes(skillDraft.body) || m.content.includes(firstBody.split('\n')[0]))
+    assert.deepEqual(withSkill,expected?[{role:'user',content:JSON.stringify({local_text_skill:expected})}]:[])
+  }
   audit.close()
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
