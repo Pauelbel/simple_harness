@@ -198,7 +198,13 @@ try{
   assert.equal(ready.origin,'http://tauri.localhost')
   console.log('Confirmed bundled frontend and native IPC in unique Windows profile')
   const stateDir=join(process.env.APPDATA,identifier)
-  const send=(binding,text,requestId=randomUUID(),selectedVersion)=>invoke('chat_registered_text',{binding,selectedVersion,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
+  // Direct fixture callers consume their own replies, as the composer does.
+  // Leave interrupted requests to the production recovery UI.
+  const send=async(binding,text,requestId=randomUUID(),selectedVersion)=>{
+    const reply=await invoke('chat_registered_text',{binding,selectedVersion,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
+    await invoke('chat_acknowledge_result',{binding,request:requestId})
+    return reply
+  }
   await assert.rejects(send(a,'unregistered'))
   // Only seed the owner records. All submissions, claims, sibling creation and cancellation use production code.
   const db=join(stateDir,'bot-tasks.sqlite3')
@@ -247,6 +253,14 @@ with db:
       {id:approved,owner:a.botId,contract:1,...skillDraft})
   } finally { catalog.close() }
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/skill-published.png')],{stdio:'inherit'})
+  const foreignVersion=randomUUID(),unselectedVersion=randomUUID()
+  const seed=new DatabaseSync(db)
+  try {
+    const insert=seed.prepare('INSERT INTO local_text_skill_versions VALUES (?,?,1,?,?,?)')
+    insert.run(foreignVersion,b.botId,'Foreign fixture','','FOREIGN_SKILL_FIXTURE')
+    insert.run(unselectedVersion,a.botId,'Earlier fixture','','UNSELECTED_SKILL_FIXTURE')
+    seed.prepare('INSERT INTO text_skill_heads VALUES (?,?,?,?)').run(b.botId,'Foreign fixture',foreignVersion,foreignVersion)
+  } finally {seed.close()}
   const firstBody=skillDraft.body
   skillDraft.body='Вторая опубликованная инструкция.'
   await invoke('chat_save_skill_draft',{binding:a,draft:skillDraft})
@@ -354,6 +368,7 @@ with db:
   for(const prompt of ['A1','A2','B','after','ordinary']) assert.deepEqual(docsFor(prompt),[[]])
   assert.ok(arrivals.every(x=>!x.body.tools?.length))
   const beforeRejected=arrivals.length
+  await assert.rejects(send(a,'foreign published choice',randomUUID(),foreignVersion))
   await assert.rejects(send(b,'foreign skill',randomUUID(),approved))
   await assert.rejects(send({...a,chatId:b.chatId},'mixed binding',randomUUID(),approved))
   await assert.rejects(send(a,'outdated choice',randomUUID(),secondVersion))
@@ -410,6 +425,8 @@ with db:
     await visible('Разрешить сохранение')
     const [parent,status]=await invoke('chat_registered_status',{binding:a})
     assert.equal(status,'waiting_permission')
+    const savedRequest=audit.prepare("SELECT request_id FROM tasks WHERE bot_id=? AND chat_id=? AND json_extract(message,'$[#-1].content')=?").all(a.botId,a.chatId,text)
+    assert.deepEqual(savedRequest.map(r=>r.request_id),[parent])
     const call=await invoke('chat_save_call',{binding:a,parent})
     return {binding:a,parent,request:call.request,attempt:call.attempt}
   }
@@ -428,6 +445,7 @@ with db:
   await running
   await visible('Результат сохранён в хранилище задачи.')
   assert.deepEqual(effects(),['fixture first sample'])
+  assert.deepEqual(audit.prepare("SELECT t.request_id,t.bot_id,t.chat_id FROM host_effects e JOIN tasks t USING(task_id) WHERE e.step='save_task_result'").all().map(r=>[r.request_id,r.bot_id,r.chat_id]),[[pendingSave.parent,a.botId,a.chatId]])
   const deniedSave=await requestSave('second sample')
   execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
   await unlink(join(notes,'ready.md'))
@@ -444,10 +462,12 @@ with db:
   assert.equal(arrivals.filter(x=>x.prompt==='second sample').length,1)
   assert.ok(arrivals.every(x=>!JSON.stringify(x.body).includes('PRIVATE_BODY_FIXTURE') && !JSON.stringify(x.body).includes('FUTURE_CONTENT_FIXTURE') && !x.body.tools?.length))
   for(const {prompt,body} of arrivals) {
+    assert.ok(!JSON.stringify(body).includes('FOREIGN_SKILL_FIXTURE') && !JSON.stringify(body).includes('UNSELECTED_SKILL_FIXTURE'))
     const expected=prompt==='restart' ? skillDraft.body : ['hold','continue'].includes(prompt) ? firstBody : undefined
     const withSkill=body.messages.filter(m=>m.content.includes(skillDraft.body) || m.content.includes(firstBody.split('\n')[0]))
     assert.deepEqual(withSkill,expected?[{role:'user',content:JSON.stringify({local_text_skill:expected})}]:[])
   }
+  console.log('PASS: saved exact task',pendingSave.parent,'and audited every loopback request:',arrivals.length)
   audit.close()
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
