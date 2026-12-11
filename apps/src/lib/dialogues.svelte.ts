@@ -251,13 +251,13 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
         controller.signal.addEventListener('abort', cancel, {once:true})
         try {
-          const answer = await invoke<Answer>('chat_registered_text', {
+          const answer = await invoke<Answer & {updates?:string[]}>('chat_registered_text', {
             binding:{botId:owner.id,chatId:chat.id},requestId:runId,server:profile.server,model:profile.model,
             system:instructions(systemPrompt,owner.description,skill?.body),
             messages:[...history,user].map(({role,content})=>({role,content})),
           })
           controller.signal.throwIfAborted()
-          chat.messages = [...history,user,{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]
+          chat.messages = [...history,user,...(answer.updates ?? []).map(content=>({role:'user' as const,content})),{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]
           chat.draft = ''
           delete chat.lastRun
         } finally { controller.signal.removeEventListener('abort',cancel) }

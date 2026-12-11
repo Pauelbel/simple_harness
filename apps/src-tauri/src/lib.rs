@@ -108,6 +108,10 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_registered_text,
                     #[cfg(windows)]
+                    agent::chat_registered_status,
+                    #[cfg(windows)]
+                    agent::chat_registered_update,
+                    #[cfg(windows)]
                     bot_files::chat_register_new_bot,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,

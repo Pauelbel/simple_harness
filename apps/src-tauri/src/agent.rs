@@ -112,6 +112,36 @@ pub fn reply(
 }
 
 #[tauri::command]
+pub fn chat_registered_status(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+) -> Result<Option<(String, String, i64)>, String> {
+    app.state::<crate::task_store::TaskStore>()
+        .registered_status(&binding)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_registered_update(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    parent: String,
+    request: String,
+    message: String,
+) -> Result<(), String> {
+    app.state::<crate::task_store::TaskStore>()
+        .append_registered_update(&binding, &parent, &request, &message)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+pub struct RegisteredReply {
+    #[serde(flatten)]
+    reply: ModelReply,
+    updates: Vec<String>,
+}
+
+#[tauri::command]
 pub async fn chat_registered_text(
     app: AppHandle,
     binding: crate::task_store::ChatBinding,
@@ -120,7 +150,7 @@ pub async fn chat_registered_text(
     model: String,
     system: String,
     messages: Vec<ChatMessage>,
-) -> Result<ModelReply, String> {
+) -> Result<RegisteredReply, String> {
     let server = crate::models::server::Server::local(&server)?;
     if model.trim().is_empty() || model.len() > 256 || system.len() > 8000 {
         return Err("Некорректные параметры текстовой модели.".into());
@@ -149,7 +179,8 @@ pub async fn chat_registered_text(
         let run = tasks.1.begin(&request_id)?;
         let store = app.state::<crate::task_store::TaskStore>();
         let profile = serde_json::to_string(&(server.endpoint(), &model)).map_err(|_| FAILED)?;
-        store
+        let mut delivered = Vec::new();
+        let reply = store
             .run_text_attempt(
                 &binding,
                 &request_id,
@@ -157,20 +188,31 @@ pub async fn chat_registered_text(
                 &profile,
                 &system,
                 || run.stopped(),
-                || {
+                |updates| {
+                    delivered.extend_from_slice(updates);
+                    for content in updates {
+                        messages.push(ChatMessage {
+                            role: "user".into(),
+                            content: content.clone(),
+                        });
+                    }
                     // No bot/tool context, attachments, credentials or external endpoint in this profile.
                     reply_attempt(
                         &app,
-                        server,
-                        Some(model),
-                        messages,
+                        crate::models::server::Server::local(server.endpoint())?,
+                        Some(model.clone()),
+                        messages.clone(),
                         vec![],
                         None,
                         Some(&run),
                     )
                 },
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(RegisteredReply {
+            reply,
+            updates: delivered,
+        })
     })
     .await
     .map_err(|_| FAILED.to_string())?

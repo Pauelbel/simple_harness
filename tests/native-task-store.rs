@@ -314,7 +314,15 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
     };
     let send =
         |binding: &ChatBinding, id: &str, model: &dyn Fn() -> std::result::Result<(), String>| {
-            store.run_text_attempt(binding, id, "test message", "fixture", "", || false, model)
+            store.run_text_attempt(
+                binding,
+                id,
+                "test message",
+                "fixture",
+                "",
+                || false,
+                |_| model(),
+            )
         };
     assert!(send(&forged, "foreign", &|| panic!(
         "invalid owner reached model"
@@ -361,7 +369,7 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
             "fixture",
             "",
             || true,
-            || -> std::result::Result<(), String> { panic!("cancelled call") }
+            |_| -> std::result::Result<(), String> { panic!("cancelled call") }
         )
         .is_err());
     send(&first, "after", &|| Ok(()))?;
@@ -440,5 +448,52 @@ fn permission_boundary_preserves_attempts_updates_and_order() -> Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(reason, "access revoked");
+    Ok(())
+}
+
+#[test]
+fn registered_update_is_delivered_once_at_model_return() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let binding = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let sibling = store.register_sibling_chat(&binding)?;
+    let update = uuid::Uuid::new_v4().to_string();
+    let mut calls = 0;
+    store.run_text_attempt(
+        &binding,
+        "live",
+        "initial",
+        "local",
+        "",
+        || false,
+        |updates| {
+            calls += 1;
+            if calls == 1 {
+                assert!(updates.is_empty());
+                assert_eq!(
+                    store.registered_status(&binding).unwrap(),
+                    Some(("live".into(), "running".into(), 1))
+                );
+                assert!(store
+                    .append_registered_update(&sibling, "live", &update, "extra")
+                    .is_err());
+                for _ in 0..2 {
+                    store
+                        .append_registered_update(&binding, "live", &update, "extra")
+                        .unwrap();
+                }
+            } else {
+                assert_eq!(updates, ["extra"]);
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(calls, 2);
+    assert!(store.registered_status(&binding)?.is_none());
+    assert!(store
+        .append_registered_update(&binding, "live", &uuid::Uuid::new_v4().to_string(), "late")
+        .is_err());
     Ok(())
 }

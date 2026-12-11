@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte'
-  import { isTauri } from '@tauri-apps/api/core'
+  import { invoke, isTauri } from '@tauri-apps/api/core'
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
   import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
@@ -54,6 +54,38 @@
     : 'Температура ' + temperature.value.toLocaleString('ru-RU') + '. Чем выше уровень, тем разнообразнее ответы.')
   const meter = $derived(chat.contextMeter(systemPrompt))
   const waiting = $derived(chat.pending?.id === selected.id)
+  type TaskStatus = [request:string, status:string, attempt:number]
+  let task = $state<TaskStatus | null>(null)
+  let updateText = $state('')
+  let submitting = $state(false)
+  $effect(() => {
+    const binding = {botId:bot?.id, chatId:selected.id}
+    const live = chat.pending?.runId
+    task = null
+    updateText = ''
+    if (!active || !desktop || !bot?.registeredChatId) return
+    let closed = false
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      const value = await invoke<TaskStatus | null>('chat_registered_status',{binding}).catch(()=>null)
+      if (closed) return
+      task = value
+      if (live || value) timer = setTimeout(refresh, 750)
+    }
+    void refresh()
+    return () => { closed = true; clearTimeout(timer) }
+  })
+  async function submitUpdate(event: SubmitEvent) {
+    event.preventDefault()
+    const message = updateText.trim()
+    if (!task || !bot || !message || submitting) return
+    submitting = true
+    try {
+      await invoke('chat_registered_update',{binding:{botId:bot.id,chatId:selected.id},parent:task[0],request:crypto.randomUUID(),message})
+      if (updateText.trim() === message) updateText = ''
+    } catch (e) { error = String(e) }
+    finally { submitting = false }
+  }
   const empty = $derived(!selected.messages.length && !waiting)
   let tabIds = $state<string[]>(initialTabs())
   $effect(() => {
@@ -346,6 +378,15 @@
         {#if selected.lastRun.partial}<details class="partial-reply">
           <summary>Неполный ответ</summary><ChatMarkdown content={selected.lastRun.partial}/>
         </details>{/if}
+      {/if}
+      {#if task}
+        <p class="hint" role="status">{task[1] === 'queued' ? 'Задача ожидает слота' : task[1] === 'waiting_permission' ? 'Задача ожидает разрешения' : task[1] === 'approved' ? 'Разрешение получено, задача ожидает слота' : 'Задача'}{task[2] ? ' · Попытка ' + task[2] : ''}</p>
+        {#if task[1] === 'running' && task[0] === chat.pending?.runId}
+          <form class="composer" onsubmit={submitUpdate}>
+            <input aria-label="Дополнение к задаче" maxlength="4000" bind:value={updateText} placeholder="Дополнить задачу после текущего ответа" />
+            <button class="button" disabled={submitting || !updateText.trim()}>Добавить</button>
+          </form>
+        {/if}
       {/if}
       {#if chat.hasActive}<form class="composer" onsubmit={send}>
         {#if !waiting && selected.images.length}

@@ -317,7 +317,7 @@ impl TaskStore {
         model: &str,
         system: &str,
         stopped: impl Fn() -> bool,
-        execute: impl FnOnce() -> std::result::Result<T, String>,
+        mut execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
     ) -> Result<T> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -367,20 +367,43 @@ impl TaskStore {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let result = if stopped() {
-            Err("Запуск остановлен.".into())
-        } else {
-            execute()
-        };
-        let outcome = if stopped() {
-            Outcome::Cancelled
-        } else if result.is_ok() {
-            Outcome::Completed
-        } else {
-            Outcome::Failed
-        };
-        self.finish(&binding.bot_id, &id, outcome)?;
-        Ok(result?)
+        let run = self
+            .current_run(&binding.bot_id, &id)?
+            .ok_or("Missing run")?;
+        let mut updates = Vec::new();
+        loop {
+            let result = if stopped() {
+                Err("Запуск остановлен.".into())
+            } else {
+                execute(&updates)
+            };
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let status = if stopped() {
+                "cancelled"
+            } else if result.is_err() {
+                "failed"
+            } else {
+                updates = Self::deliver_updates(&tx, run)?;
+                if !updates.is_empty() {
+                    tx.commit()?;
+                    continue;
+                }
+                "completed"
+            };
+            if tx.execute(
+                "UPDATE tasks SET status=?2 WHERE task_id=?1 AND status='running'
+                AND EXISTS(SELECT 1 FROM task_runs WHERE id=?3 AND status='running')",
+                params![id, status, run],
+            )? != 1
+            {
+                return Err("Text attempt is no longer current".into());
+            }
+            tx.commit()?;
+            if status == "cancelled" {
+                return Err("Запуск остановлен.".into());
+            }
+            return Ok(result?);
+        }
     }
 
     pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
@@ -399,6 +422,73 @@ impl TaskStore {
         };
         tx.commit()?;
         Ok(task)
+    }
+
+    pub(crate) fn append_registered_update(
+        &self,
+        binding: &ChatBinding,
+        parent: &str,
+        request: &str,
+        message: &str,
+    ) -> Result<()> {
+        if message.trim().is_empty()
+            || message.chars().count() > 4000
+            || uuid::Uuid::parse_str(request).is_err()
+        {
+            return Err("Некорректное дополнение.".into());
+        }
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (task, snapshot, status): (String, String, String) = tx.query_row(
+            "SELECT task_id,snapshot,status FROM tasks JOIN registered_chats USING(bot_id,chat_id)
+            WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3",
+            params![binding.bot_id, binding.chat_id, parent],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let prior: Option<bool> = tx
+            .query_row(
+                "SELECT task_id=?1 AND message=?2 FROM pending_updates WHERE request_id=?3",
+                params![task, message, request],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(matches) = prior {
+            return if matches {
+                Ok(())
+            } else {
+                Err("Conflicting request ID".into())
+            };
+        }
+        if !matches!(
+            status.as_str(),
+            "running" | "waiting_permission" | "approved"
+        ) {
+            return Err("Задача уже завершена или ещё не запущена.".into());
+        }
+        let size:i64 = tx.query_row("SELECT length(message)+COALESCE((SELECT SUM(length(p.message)) FROM pending_updates p WHERE p.task_id=t.task_id),0)
+            FROM tasks t WHERE task_id=?1",[&task],|r|r.get(0))?;
+        if size + message.chars().count() as i64 > 6000 {
+            return Err("Контекст текстового профиля заполнен.".into());
+        }
+        tx.execute(
+            "INSERT INTO pending_updates(task_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4)",
+            params![task, request, message, snapshot],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn registered_status(
+        &self,
+        binding: &ChatBinding,
+    ) -> Result<Option<(String, String, i64)>> {
+        if !self.0.try_exists()? {
+            return Ok(None);
+        }
+        Ok(self.open()?.query_row(
+            "SELECT request_id,status,COALESCE((SELECT MAX(attempt) FROM task_runs r WHERE r.task_id=t.task_id),0)
+             FROM tasks t JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2 AND status IN ('queued','running','waiting_permission','approved')
+             ORDER BY (status='running') DESC,position LIMIT 1",params![binding.bot_id,binding.chat_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
     }
 
     pub fn current_run(&self, bot: &str, task: &str) -> Result<Option<i64>> {
@@ -480,6 +570,12 @@ impl TaskStore {
     pub fn take_updates(&self, run_id: i64) -> Result<Vec<String>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let messages = Self::deliver_updates(&tx, run_id)?;
+        tx.commit()?;
+        Ok(messages)
+    }
+
+    fn deliver_updates(tx: &rusqlite::Transaction<'_>, run_id: i64) -> Result<Vec<String>> {
         let task: String = tx.query_row(
             "SELECT task_id FROM task_runs WHERE id=?1 AND status='running'",
             [run_id],
@@ -488,7 +584,6 @@ impl TaskStore {
         let messages = tx.prepare("SELECT message FROM pending_updates WHERE task_id=?1 AND delivered_run IS NULL ORDER BY id")?
             .query_map([&task], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         tx.execute("UPDATE pending_updates SET delivered_run=?2 WHERE task_id=?1 AND delivered_run IS NULL", params![task,run_id])?;
-        tx.commit()?;
         Ok(messages)
     }
 

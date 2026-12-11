@@ -82,7 +82,7 @@ pub enum ModelAction {
     Reply,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessage {
     pub(crate) role: String,
