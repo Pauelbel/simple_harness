@@ -236,6 +236,16 @@ pub async fn chat_stream(
     max_input: Option<usize>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
+    #[cfg(windows)]
+    if let Some(id) = &bot_id {
+        if app
+            .state::<crate::task_store::TaskStore>()
+            .registered_bot(id)
+            .map_err(|_| "Не удалось проверить регистрацию бота.")?
+        {
+            return Err("Для зарегистрированного бота требуется запуск через очередь.".into());
+        }
+    }
     if max_tokens.is_some_and(|n| !(64..=4096).contains(&n)) {
         return Err("Некорректный лимит генерации.".into());
     }

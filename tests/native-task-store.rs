@@ -265,6 +265,8 @@ fn native_registration_keeps_folder_and_membership_without_creating_work() -> Re
         .register_new_bot(|| Ok(Some(dir.path().into())))?
         .unwrap();
     let store = TaskStore::in_app_data(dir.path().into());
+    assert!(store.registered_bot(&a.bot_id)?);
+    assert!(!store.registered_bot("old-bot")?);
     let sibling = store.register_sibling_chat(&a)?;
     assert_ne!(sibling.chat_id, a.chat_id);
     assert_eq!(sibling.bot_id, a.bot_id);

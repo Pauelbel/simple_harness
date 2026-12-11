@@ -134,6 +134,24 @@ impl TaskStore {
         Ok(db)
     }
 
+    /// Existing chat entry points must not execute a registered bot outside the queue.
+    pub(crate) fn registered_bot(&self, bot_id: &str) -> Result<bool> {
+        if !self.0.try_exists()? {
+            return Ok(false);
+        }
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        match version {
+            0 | 1 => Ok(false),
+            2 => Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM registered_bots WHERE bot_id=?1)",
+                [bot_id],
+                |r| r.get(0),
+            )?),
+            _ => Err("Unsupported task database version".into()),
+        }
+    }
+
     // Called only by the native folder-picker handler. A binding grants no file access.
     pub(crate) fn register_new_bot(
         &self,

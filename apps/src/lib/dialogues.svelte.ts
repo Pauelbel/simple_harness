@@ -1,4 +1,5 @@
 // Owns chat state and saved drafts; model transport and bot history migration live separately.
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { SvelteMap } from 'svelte/reactivity'
 import type { ModelLibrary } from './model-library.svelte'
 import { reply, type Answer, type Message, type Profile } from './model'
@@ -30,7 +31,8 @@ export const temperatures = [
   { label: 'Средний', value: 0.7 },
   { label: 'Высокий', value: 1 },
 ]
-const blank = (botId: string): Dialogue => ({ id: crypto.randomUUID(), botId, messages: [], draft: '', images: [], skill: 'auto' })
+type Binding = { botId:string; chatId:string }
+const blank = (botId: string, id:string = crypto.randomUUID()): Dialogue => ({ id, botId, messages: [], draft: '', images: [], skill: 'auto' })
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || (chat.botId ? 'Новый диалог' : 'Новый сеанс')).replace(/\s+/gu, ' ').trim().slice(0, 68)
 
@@ -96,15 +98,22 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     current = id
     save()
   }
-  function selectBot(id: string) {
+  async function newDialogue(botId: string) {
+    const first = bots.find(item => item.id === botId)?.registeredChatId
+    if (!first) return blank(botId)
+    const binding = await invoke<Binding>('chat_register_sibling', {existing:{botId, chatId:first}})
+    return blank(binding.botId, binding.chatId)
+  }
+
+  async function selectBot(id: string) {
     if (!visibleBots.some(item => item.id === id) || active.botId === id) return
     const existing = chats.find(chat => chat.botId === id)
     if (existing) return select(existing.id)
-    const chat = blank(id)
+    const chat = await newDialogue(id)
     chats.unshift(chat)
     select(chat.id)
   }
-  function storeBot(fields: BotFields, id?: string, modelId?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
+  async function storeBot(fields: BotFields, id?: string, modelId?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
     if (readOnly) throw Error('Хранилище открыто только для чтения.')
     const next = botFields(fields)
     budgetFor(contextWindow,providerWindow,tuning)
@@ -113,8 +122,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       if (!visibleBots.some(item => item.id === id)) throw Error('Бот не найден.')
       bots = bots.map(item => item.id === id ? {...item, ...next, modelId, contextWindow, providerWindow,tuning} : item)
     } else {
-      const created = {id:crypto.randomUUID(), ...next, memoryEnabled:true}
-      const first = blank(created.id)
+      const nativeWindows = isTauri() && navigator.userAgent.includes('Windows')
+      const binding = nativeWindows ? await invoke<Binding|null>('chat_register_new_bot') : null
+      if (nativeWindows && !binding) throw Error('Основная папка не выбрана. Бот не создан.')
+      const created = {id:binding?.botId ?? crypto.randomUUID(), ...next, memoryEnabled:true,
+        ...(binding ? {registeredChatId:binding.chatId} : {})}
+      const first = blank(created.id, binding?.chatId)
       bots.push(created)
       chats.unshift(first)
       current = first.id
@@ -151,24 +164,26 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     }
     memory.invalidate(id)
   }
-  function create(botId = active.botId, exclude?:string) {
+  async function create(botId = active.botId, exclude?:string) {
     if (readOnly || (botId && !visibleBots.some(item=>item.id===botId))) return
     const owned = chats.filter(chat => chat.botId === botId)
     const unused = owned.find(chat => chat.id!==exclude && !running.has(chat.id) && !chat.messages.length && !chat.draft && !chat.images.length && !chat.lastRun && chat.temperature===undefined && chat.skill==='auto')
     if (unused) return select(unused.id)
     if (owned.length >= 100) { error = 'Уже 100 диалогов. Удалите один из них.'; return }
-    const chat = blank(botId)
+    const chat = await newDialogue(botId)
     chats.unshift(chat)
     select(chat.id)
   }
-  function remove(id: string) {
+  async function remove(id: string) {
     if (running.has(id) || readOnly) return false
     const removed = chats.find(chat => chat.id === id)
     if (!removed) return false
+    const replacement = current === id && !chats.some(chat => chat.id !== id && chat.botId === removed.botId)
+      ? await newDialogue(removed.botId) : undefined
     const previous = {chats, current}
     chats = chats.filter(chat => chat.id !== id)
     if (current === id) {
-      const first = chats.find(chat => chat.botId === removed.botId) ?? blank(removed.botId)
+      const first = chats.find(chat => chat.botId === removed.botId) ?? replacement!
       if (!chats.some(chat => chat.id === first.id)) chats.unshift(first)
       current = first.id
     }
@@ -204,6 +219,10 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const owner = bot
     const prompt = chat.draft.trim()
     if (running.has(chat.id) || readOnly || !current || !profile.model || (!prompt && !chat.images.length)) return
+    if (owner?.registeredChatId) {
+      error = 'Отправка для нового бота недоступна до проверки разрешений очереди.'
+      return
+    }
     const images = chat.images.slice()
     const user: Entry = { role: 'user', content: prompt, images, turnId:crypto.randomUUID() }
     const goalCommand = owner && /^\/цель(?:\s|$)/iu.test(prompt)

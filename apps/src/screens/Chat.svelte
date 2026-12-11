@@ -93,9 +93,9 @@
     deleting = id
     dialog.showModal()
   }
-  function confirmDelete() {
-    if (!chat.remove(deleting)) {
-      deleteError = chat.error || 'Не удалось удалить диалог.'
+  async function confirmDelete() {
+    if (!await chat.remove(deleting).catch(e => { deleteError = String(e); return false })) {
+      deleteError = deleteError || chat.error || 'Не удалось удалить диалог.'
       return
     }
     tabIds = tabIds.filter(id => id !== deleting)
@@ -131,16 +131,16 @@
     tabIds = ids.filter(id => chat.chats.some(c => c.id === id))
     void tick().then(() => input?.focus())
   }
-  function selectBot(id: string) {
+  async function selectBot(id: string) {
     error = query = ''
     const previous = selected.id
-    chat.selectBot(id)
+    try { await chat.selectBot(id) } catch (e) { error = String(e); return }
     scope = 'bots'
     recordSelection(previous,chat.chats.filter(c=>c.botId===id).map(c=>c.id).reverse())
   }
-  function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
+  async function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
     const previous = selected.id
-    chat.storeBot(fields, id, model, contextWindow, providerWindow,tuning)
+    await chat.storeBot(fields, id, model, contextWindow, providerWindow,tuning)
     query = ''
     if (!id) { scope = 'bots'; recordSelection(previous) }
   }
@@ -151,24 +151,24 @@
     scope = chat.bot ? 'bots' : 'sessions'
     recordSelection(previous)
   }
-  function newChat(botId = '') {
+  async function newChat(botId = '') {
     error = query = ''
     const previous = selected.id
-    chat.create(botId)
+    try { await chat.create(botId) } catch (e) { error = String(e); return }
     recordSelection(previous)
   }
   function newFromHeader() {
     if (scope==='bots' && !bot) return botEditor.open()
     newChat(scope==='bots' ? bot?.id : '')
   }
-  function closeTab(id: string) {
+  async function closeTab(id: string) {
     tabIds = tabIds.filter(key => key !== id)
     if (id !== selected.id) return
     const fallback = tabIds.at(-1)
     if (fallback) {
       chat.select(fallback)
       scope = chat.bot ? 'bots' : 'sessions'
-    } else chat.create(selected.botId,id)
+    } else { try { await chat.create(selected.botId,id) } catch (e) { error = String(e) } }
     void tick().then(() => input?.focus())
   }
   async function pickModel() {
