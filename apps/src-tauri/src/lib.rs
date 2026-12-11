@@ -62,9 +62,9 @@ pub fn run() {
             #[cfg(feature = "models-candidate")]
             app.manage(models_host::ModelsHost::default());
             app.manage(settings::initialize(app.handle())?);
-            app.manage(task_store::TaskStore::in_app_data(
-                app.path().app_data_dir()?,
-            ));
+            let store = task_store::TaskStore::in_app_data(app.path().app_data_dir()?);
+            store.pause_interrupted().map_err(std::io::Error::other)?;
+            app.manage(store);
             #[cfg(all(windows, feature = "extensions"))]
             {
                 app.manage(agent::Tasks::default());
@@ -109,6 +109,8 @@ pub fn run() {
                     agent::chat_registered_text,
                     #[cfg(windows)]
                     agent::chat_registered_status,
+                    agent::chat_registered_recover,
+                    agent::chat_recovery_detail,
                     #[cfg(windows)]
                     agent::chat_registered_update,
                     #[cfg(windows)]

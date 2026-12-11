@@ -142,6 +142,59 @@ pub struct RegisteredReply {
 }
 
 #[tauri::command]
+pub fn chat_recovery_detail(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+) -> Result<Option<(String, Option<String>, Vec<String>)>, String> {
+    app.state::<crate::task_store::TaskStore>()
+        .recovery_detail(&binding)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn chat_registered_recover(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    request: String,
+    resume: bool,
+) -> Result<Option<ModelReply>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let tasks = app.state::<Tasks>();
+        let run = tasks.1.begin(&request)?;
+        app.state::<crate::task_store::TaskStore>()
+            .recover_text(
+                &binding,
+                &request,
+                resume,
+                || run.stopped(),
+                |snapshot, envelope, updates| {
+                    let (endpoint, model): (String, String) =
+                        serde_json::from_str(&snapshot.model_id).map_err(|_| FAILED)?;
+                    let server = crate::models::server::Server::local(&endpoint)?;
+                    let mut messages: Vec<ChatMessage> =
+                        serde_json::from_str(envelope).map_err(|_| FAILED)?;
+                    messages.extend(updates.iter().map(|content| ChatMessage {
+                        role: "user".into(),
+                        content: content.clone(),
+                    }));
+                    reply_attempt(
+                        &app,
+                        server,
+                        Some(model),
+                        messages,
+                        vec![],
+                        None,
+                        Some(&run),
+                    )
+                },
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| FAILED.to_string())?
+}
+
+#[tauri::command]
 pub async fn chat_registered_text(
     app: AppHandle,
     binding: crate::task_store::ChatBinding,

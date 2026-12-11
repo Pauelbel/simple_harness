@@ -66,7 +66,12 @@ pub fn close_window(app: AppHandle, quit: bool) -> Result<(), String> {
             .map_err(|e| e.to_string());
     }
     #[cfg(all(windows, feature = "extensions"))]
-    app.state::<crate::agent::Tasks>().shutdown();
+    {
+        app.state::<crate::task_store::TaskStore>()
+            .pause_interrupted()
+            .map_err(|e| e.to_string())?;
+        app.state::<crate::agent::Tasks>().shutdown();
+    }
     app.exit(0);
     Ok(())
 }

@@ -525,3 +525,74 @@ fn registered_update_is_delivered_once_at_model_return() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[test]
+fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
+    for after_write in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let store = TaskStore::in_app_data(dir.path().into());
+        let snapshot = settings(dir.path());
+        let owner = BotContext {
+            bot_id: "fixture",
+            chat_ids: &["chat".into()],
+            snapshot: &snapshot,
+        };
+        let id = store.enqueue(
+            &owner,
+            &Message {
+                request_id: "local",
+                chat_id: "chat",
+                text: "marker",
+            },
+        )?;
+        store.claim("fixture")?;
+        let run = store.current_run("fixture", &id)?.unwrap();
+        let marker = dir.path().join("marker");
+        let crashed = std::panic::catch_unwind(|| {
+            let _ = store.host_effect(
+                run,
+                "marker",
+                |_| unreachable!(),
+                |effect| {
+                    if after_write {
+                        fs::write(&marker, effect)?;
+                    }
+                    panic!("interrupt before acknowledgement")
+                },
+            );
+        });
+        assert!(crashed.is_err());
+        let store = TaskStore::in_app_data(dir.path().into());
+        let db = store.open()?;
+        db.execute("UPDATE tasks SET status='queued' WHERE task_id=?1", [&id])?;
+        store.claim("fixture")?;
+        let run = store.current_run("fixture", &id)?.unwrap();
+        let mut writes = 0;
+        let value = store.host_effect(
+            run,
+            "marker",
+            |effect| {
+                if !marker.try_exists()? {
+                    return Ok(None);
+                }
+                if fs::read_to_string(&marker)? == effect {
+                    Ok(Some(effect.to_string()))
+                } else {
+                    Err("Unknown marker".into())
+                }
+            },
+            |effect| {
+                writes += 1;
+                fs::write(&marker, effect)?;
+                Ok(effect.to_string())
+            },
+        )?;
+        assert_eq!(writes, usize::from(!after_write));
+        assert_eq!(fs::read_to_string(marker)?, value);
+        assert_eq!(
+            store.host_effect(run, "marker", |_| unreachable!(), |_| unreachable!())?,
+            value
+        );
+    }
+    Ok(())
+}

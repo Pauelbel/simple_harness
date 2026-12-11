@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {spawn,execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdtemp,writeFile,readFile,cp,readdir,stat,rename} from 'node:fs/promises'
+import {mkdtemp,writeFile,readFile,cp,readdir,stat,rename,unlink} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join,resolve,relative,isAbsolute} from 'node:path'
@@ -19,7 +19,7 @@ const model=createServer(async(req,res)=>{
   const body=JSON.parse(raw)
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
-  if(prompt==='A1'||prompt==='cancel'||prompt==='hold') return
+  if(prompt==='A1'||prompt==='cancel'||prompt==='hold'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
   res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
@@ -60,7 +60,14 @@ async function startTest(){
  async function dispatch({id,cmd,args}){
    try {
      let value
-     if(cmd==='update-from-form'){
+     if(cmd==='recovery-ui'){
+       const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===args.label)
+       if(!button) throw Error('Missing recovery action '+args.label)
+       if(args.click){button.click();button.click()}
+       value=true
+     }else if(cmd==='visible-text'){
+       value=document.body.innerText.includes(args.text)
+     }else if(cmd==='update-from-form'){
        const end=Date.now()+5000
        while(!document.querySelector('input[aria-label="Дополнение к задаче"]') && Date.now()<end)await new Promise(r=>setTimeout(r,50))
        const input=document.querySelector('input[aria-label="Дополнение к задаче"]')
@@ -83,11 +90,12 @@ async function startTest(){
      await record('reply-'+id+'.md',{value})
    }catch(e){await record('reply-'+id+'.md',{error:String(e)})}
  }
- let seq=1
+ let seq=Number(localStorage.getItem('ci-next')??1)
  async function poll(){
    try{
      const raw=await call('read_note',{path:'cmd-'+seq+'.md'})
      seq++
+     localStorage.setItem('ci-next',String(seq))
      void dispatch(JSON.parse(raw))
    }catch{}
    setTimeout(poll,50)
@@ -112,8 +120,9 @@ assert.equal(executables.length,1)
 const exe=join(destination,executables[0])
 assert.ok((await stat(join(destination,'agent-runtime','python.exe'))).isFile())
 console.log('Launching installed NSIS fixture:',exe)
-const app=spawn(exe,[],{cwd:destination,stdio:'inherit',env:{...process.env,
+const launch=()=>spawn(exe,[],{cwd:destination,stdio:'inherit',env:{...process.env,
   WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview')}})
+let app=launch()
 async function until(check,stage='fixture condition'){
   const deadline=Date.now()+60000
   while(!await check()){
@@ -186,6 +195,27 @@ with db:
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
   assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
   assert.ok(arrivals.every(x=>!x.body.tools))
+  const crashRequest=randomUUID()
+  const cmdId=++seq
+  const file=join(notes,'cmd-'+cmdId+'.md')
+  await writeFile(file+'.tmp',JSON.stringify({id:cmdId,cmd:'chat_registered_text',args:{
+    binding:a,server,model:'fixture',requestId:crashRequest,system:'',messages:[{role:'user',content:'restart'}]
+  }}))
+  await rename(file+'.tmp',file)
+  await until(()=>arrivals.some(x=>x.prompt==='restart'))
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
+  const panel='Задача приостановлена после закрытия приложения.'
+  await until(()=>invoke('visible-text',{text:panel}),'recovery prompt')
+  const capture=name=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/'+name+'.png')],{stdio:'inherit'})
+  capture('recovery-before')
+  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,1)
+  await invoke('recovery-ui',{label:'Продолжить задачу',click:true})
+  await until(()=>invoke('visible-text',{text:'fixture restart'}),'recovered reply')
+  assert.equal(arrivals.filter(x=>x.prompt==='restart').length,2)
+  capture('recovery-after')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){
   console.error('Native stages:',{pid:app.pid,exit:app.exitCode,

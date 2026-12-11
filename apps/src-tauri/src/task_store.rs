@@ -123,7 +123,7 @@ impl TaskStore {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version=1")?;
-        } else if !(1..=3).contains(&version) {
+        } else if !(1..=4).contains(&version) {
             return Err("Unsupported task database version".into());
         }
         if version < 2 {
@@ -141,6 +141,20 @@ impl TaskStore {
         if version < 3 {
             tx.execute_batch(include_str!("task_store_v3.sql"))?;
         }
+        if version < 4 {
+            tx.execute_batch(
+                "CREATE TABLE text_progress(
+                task_id TEXT PRIMARY KEY REFERENCES tasks(task_id),
+                paused INTEGER NOT NULL DEFAULT 0, resumed INTEGER NOT NULL DEFAULT 0, result TEXT
+            ); CREATE TABLE host_effects(
+                    effect_id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+                    task_id TEXT NOT NULL REFERENCES tasks(task_id), step TEXT NOT NULL,
+                    owner_run INTEGER NOT NULL REFERENCES task_runs(id), status TEXT NOT NULL
+                    CHECK(status IN ('intent','confirmed','effect_unknown')), result TEXT,
+                    UNIQUE(task_id,step)
+                ); PRAGMA user_version=4;",
+            )?;
+        }
         tx.commit()?;
         Ok(db)
     }
@@ -154,7 +168,7 @@ impl TaskStore {
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
             0 | 1 => Ok(false),
-            2 | 3 => Ok(db.query_row(
+            2..=4 => Ok(db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM registered_bots WHERE bot_id=?1)",
                 [bot_id],
                 |r| r.get(0),
@@ -317,7 +331,7 @@ impl TaskStore {
     }
 
     // Only this live sender can claim its own row. Reopening a database never drains it.
-    pub(crate) fn run_text_attempt<T>(
+    pub(crate) fn run_text_attempt<T: Serialize>(
         &self,
         binding: &ChatBinding,
         request_id: &str,
@@ -325,7 +339,7 @@ impl TaskStore {
         model: &str,
         system: &str,
         stopped: impl Fn() -> bool,
-        mut execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
+        execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
     ) -> Result<T> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -363,18 +377,117 @@ impl TaskStore {
             params![binding.bot_id,binding.chat_id,request_id,text,serde_json::to_string(&snapshot)?], |r| r.get(0)
         ).optional()?;
         let id = id.ok_or("Сообщение уже зарегистрировано. Повторная попытка не запущена.")?;
+        tx.execute("INSERT INTO text_progress(task_id) VALUES (?1)", [&id])?;
         tx.commit()?;
+        self.dispatch_text(db, binding, id, stopped, execute)
+    }
+
+    pub(crate) fn pause_interrupted(&self) -> Result<()> {
+        if !self.0.try_exists()? {
+            return Ok(());
+        }
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE text_progress SET paused=1 WHERE task_id IN
+            (SELECT task_id FROM tasks WHERE status IN ('queued','running'))",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET status='queued' WHERE status='running' AND task_id IN
+            (SELECT task_id FROM text_progress WHERE paused=1)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_detail(
+        &self,
+        binding: &ChatBinding,
+    ) -> Result<Option<(String, Option<String>, Vec<String>)>> {
+        if !self.0.try_exists()? {
+            return Ok(None);
+        }
+        let db = self.open()?;
+        let row=db.query_row("SELECT t.task_id,message,result FROM tasks t JOIN text_progress USING(task_id)
+            JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2
+            AND (paused=1 OR resumed=1 AND status='completed') ORDER BY paused DESC,position DESC LIMIT 1",
+            params![binding.bot_id,binding.chat_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
+        let Some((id, message, result)) = row else {
+            return Ok(None);
+        };
+        let updates = db
+            .prepare("SELECT message FROM pending_updates WHERE task_id=?1 ORDER BY id")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some((message, result, updates)))
+    }
+
+    pub(crate) fn recover_text<T: Serialize>(
+        &self,
+        binding: &ChatBinding,
+        request: &str,
+        resume: bool,
+        stopped: impl Fn() -> bool,
+        mut execute: impl FnMut(&Snapshot, &str, &[String]) -> std::result::Result<T, String>,
+    ) -> Result<Option<T>> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = tx.query_row("SELECT position,t.task_id,bot_id,chat_id,request_id,message,snapshot
+            FROM tasks t JOIN text_progress USING(task_id) JOIN registered_chats USING(bot_id,chat_id)
+            WHERE paused=1 AND status='queued' AND bot_id=?1 AND chat_id=?2 AND request_id=?3",
+            params![binding.bot_id,binding.chat_id,request], |r| Ok((r.get::<_,String>(1)?, r.get::<_,String>(5)?,r.get::<_,String>(6)?)))?;
+        let (id, message, snapshot) = task;
+        let snapshot: Snapshot = serde_json::from_str(&snapshot)?;
+        if resume {
+            let first: Option<String> = tx.query_row("SELECT task_id FROM ready_tasks WHERE bot_id=?1 ORDER BY (status='approved') DESC,position LIMIT 1",[&binding.bot_id],|r|r.get(0)).optional()?;
+            if first.as_ref() != Some(&id) {
+                return Err("Сначала завершите предыдущую задачу бота.".into());
+            }
+        } else {
+            tx.execute(
+                "UPDATE tasks SET status='cancelled' WHERE task_id=?1",
+                [&id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE text_progress SET paused=0,resumed=?2 WHERE task_id=?1",
+            params![id, resume],
+        )?;
+        let mut prior = tx.prepare("SELECT message FROM pending_updates WHERE task_id=?1 AND delivered_run IS NOT NULL ORDER BY id")?
+            .query_map([&id],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.commit()?;
+        if !resume {
+            return Ok(None);
+        }
+        self.dispatch_text(db, binding, id, stopped, |updates| {
+            prior.extend_from_slice(updates);
+            execute(&snapshot, &message, &prior)
+        })
+        .map(Some)
+    }
+
+    fn dispatch_text<T: Serialize>(
+        &self,
+        mut db: Connection,
+        binding: &ChatBinding,
+        id: String,
+        stopped: impl Fn() -> bool,
+        mut execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
+    ) -> Result<T> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             if stopped() || std::time::Instant::now() >= deadline {
                 db.execute(
-                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND status='queued'",
+                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND status='queued' AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)",
                     [&id],
                 )?;
                 return Err("Ожидание слота завершено. Попытка не запущена.".into());
             }
             if db.execute(
                 "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
+                AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)
                 AND position=(SELECT position FROM ready_tasks WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
                 params![id, binding.bot_id],
@@ -395,6 +508,12 @@ impl TaskStore {
                 execute(&updates)
             };
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Ok(value) = &result {
+                tx.execute(
+                    "UPDATE text_progress SET result=?2 WHERE task_id=?1",
+                    params![id, serde_json::to_string(value)?],
+                )?;
+            }
             let status = if stopped() {
                 "cancelled"
             } else if result.is_err() {
@@ -431,7 +550,7 @@ impl TaskStore {
                 "UPDATE tasks SET status='running' WHERE position=(
                     SELECT position FROM ready_tasks WHERE bot_id=?1
                     ORDER BY (status='approved') DESC,position LIMIT 1
-                 ) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
+                 ) AND task_id NOT IN (SELECT task_id FROM text_progress) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
                  RETURNING position,task_id,bot_id,chat_id,request_id,message,snapshot",
             )?;
             let mut rows = stmt.query([bot_id])?;
@@ -520,13 +639,69 @@ impl TaskStore {
         if version < 3 {
             return Ok(None);
         }
-        if version != 3 {
+        if version > 4 {
             return Err("Unsupported task database version".into());
         }
         Ok(db.query_row(
-            "SELECT request_id,status,COALESCE((SELECT MAX(attempt) FROM task_runs r WHERE r.task_id=t.task_id),0)
+            "SELECT request_id,CASE WHEN EXISTS(SELECT 1 FROM text_progress p WHERE p.task_id=t.task_id AND paused=1) THEN 'recovery' ELSE status END,COALESCE((SELECT MAX(attempt) FROM task_runs r WHERE r.task_id=t.task_id),0)
              FROM tasks t JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2 AND status IN ('queued','running','waiting_permission','approved')
              ORDER BY (status='running') DESC,position LIMIT 1",params![binding.bot_id,binding.chat_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
+    }
+
+    /// Host-only. A new attempt may execute a prior intent only after proving absence.
+    /// The caller checks the current grant at the point of execution.
+    pub(crate) fn host_effect(
+        &self,
+        run: i64,
+        step: &str,
+        observe: impl FnOnce(&str) -> Result<Option<String>>,
+        perform: impl FnOnce(&str) -> Result<String>,
+    ) -> Result<String> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task: String = tx.query_row(
+            "SELECT task_id FROM task_runs WHERE id=?1 AND status='running'",
+            [run],
+            |r| r.get(0),
+        )?;
+        let fresh = tx.execute(
+            "INSERT INTO host_effects(task_id,step,owner_run,status)
+            VALUES(?1,?2,?3,'intent') ON CONFLICT(task_id,step) DO NOTHING",
+            params![task, step, run],
+        )? == 1;
+        let (id,owner,status,result):(String,i64,String,Option<String>)=tx.query_row(
+            "SELECT effect_id,owner_run,status,result FROM host_effects WHERE task_id=?1 AND step=?2",
+            params![task,step],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        if status == "confirmed" {
+            return result.ok_or_else(|| "Missing confirmed result".into());
+        }
+        if status == "effect_unknown" {
+            return Err("effect_unknown".into());
+        }
+        if !fresh && owner == run {
+            return Err("Effect already in progress".into());
+        }
+        tx.execute(
+            "UPDATE host_effects SET owner_run=?2 WHERE effect_id=?1",
+            params![id, run],
+        )?;
+        tx.commit()?;
+        let outcome = if fresh {
+            perform(&id)
+        } else {
+            match observe(&id) {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => perform(&id),
+                Err(error) => Err(error),
+            }
+        };
+        let (status, result) = match &outcome {
+            Ok(value) => ("confirmed", Some(value)),
+            Err(_) => ("effect_unknown", None),
+        };
+        if db.execute("UPDATE host_effects SET status=?3,result=?4 WHERE effect_id=?1 AND owner_run=?2 AND status='intent'",
+            params![id,run,status,result])?!=1 {return Err("Effect ownership changed".into());}
+        outcome
     }
 
     pub fn current_run(&self, bot: &str, task: &str) -> Result<Option<i64>> {

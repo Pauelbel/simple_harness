@@ -56,11 +56,13 @@
   const waiting = $derived(chat.pending?.id === selected.id)
   type TaskStatus = [request:string, status:string, attempt:number]
   let task = $state<TaskStatus | null>(null)
+  let checkpoint = $state<{message:string,updates:string[],answer:string} | null>(null)
   let updateText = $state('')
   let submitting = $state(false)
   $effect(() => {
     const binding = {botId:bot?.id, chatId:selected.id}
     const live = chat.pending?.runId
+    checkpoint = null
     task = null
     updateText = ''
     if (!active || !desktop || !bot?.registeredChatId) return
@@ -68,13 +70,31 @@
     let timer: ReturnType<typeof setTimeout>
     async function refresh() {
       const value = await invoke<TaskStatus | null>('chat_registered_status',{binding}).catch(()=>null)
+      const detail = await invoke<[string,string|null,string[]]|null>('chat_recovery_detail',{binding}).catch(()=>null)
       if (closed) return
+      if(detail) {
+        const messages = JSON.parse(detail[0]) as {content:string}[]
+        checkpoint = {message:messages.at(-1)?.content ?? '',updates:detail[2],answer:detail[1] ? JSON.parse(detail[1]).content : ''}
+      }else checkpoint=null
       task = value
       if (live || value) timer = setTimeout(refresh, 750)
     }
     void refresh()
     return () => { closed = true; clearTimeout(timer) }
   })
+  let recovered = $state<{chatId:string,content:string} | null>(null)
+  async function recover(resume:boolean) {
+    if (!task || !bot || submitting) return
+    const chatId = selected.id
+    submitting = true
+    try {
+      const result = await invoke<{content:string} | null>('chat_registered_recover',{
+        binding:{botId:bot.id,chatId},request:task[0],resume
+      })
+      if (result) recovered = {chatId,content:result.content}
+    } catch (e) { error = String(e) }
+    finally { submitting = false }
+  }
   async function submitUpdate(event: SubmitEvent) {
     event.preventDefault()
     const message = updateText.trim()
@@ -379,7 +399,20 @@
           <summary>Неполный ответ</summary><ChatMarkdown content={selected.lastRun.partial}/>
         </details>{/if}
       {/if}
+      {#if checkpoint}
+        <section aria-label="Сохранённая задача">
+          <p>{checkpoint.message}</p>
+          {#each checkpoint.updates as update}<p>{update}</p>{/each}
+          {#if checkpoint.answer}<ChatMarkdown content={checkpoint.answer}/>{/if}
+        </section>
+      {/if}
+      {#if !checkpoint?.answer && recovered?.chatId === selected.id}<article class="answer"><ChatMarkdown content={recovered.content}/></article>{/if}
       {#if task}
+        {#if task[1] === 'recovery'}
+          <p role="status">Задача приостановлена после закрытия приложения.</p>
+          <button class="button" disabled={submitting || chat.readOnly} onclick={()=>recover(true)}>Продолжить задачу</button>
+          <button class="button" disabled={submitting || chat.readOnly} onclick={()=>recover(false)}>Отказаться</button>
+        {/if}
         <p class="hint" role="status">{task[1] === 'queued' ? 'Задача ожидает слота' : task[1] === 'waiting_permission' ? 'Задача ожидает разрешения' : task[1] === 'approved' ? 'Разрешение получено, задача ожидает слота' : 'Задача'}{task[2] ? ' · Попытка ' + task[2] : ''}</p>
         {#if task[1] === 'running' && task[0] === chat.pending?.runId}
           <form class="composer" onsubmit={submitUpdate}>
