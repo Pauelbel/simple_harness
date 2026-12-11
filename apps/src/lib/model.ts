@@ -47,7 +47,7 @@ function preview(onUpdate: (answer: Answer) => void) {
   return channel
 }
 
-type ReplyOptions = { images?: string[]; temperature?: number; onUpdate?: (answer: Answer) => void; runId?: string; signal?: AbortSignal; maxTokens?: number; botId?:string; maxInput?:number }
+type ReplyOptions = { images?: string[]; temperature?: number; onUpdate?: (answer: Answer) => void; runId?: string; signal?: AbortSignal; maxTokens?: number; botId?:string; maxInput?:number; reviewGoal?:boolean }
 
 export async function reply(profile: Profile, messages: Message[], options: ReplyOptions = {}) {
   const { images = [], temperature, onUpdate, runId, signal, maxTokens, botId, maxInput } = options
@@ -58,7 +58,7 @@ export async function reply(profile: Profile, messages: Message[], options: Repl
     signal?.addEventListener('abort', stop, {once:true})
     try {
       result = await invoke<Answer>(onUpdate ? 'chat_stream' : 'chat_request', {
-        ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate), temperature, runId, maxTokens, botId, maxInput } : { action: 'reply' }),
+        ...profile, messages, images, ...(onUpdate ? { progress: preview(onUpdate), temperature, runId, maxTokens, botId, maxInput, reviewGoal: options.reviewGoal } : { action: 'reply' }),
       })
     } finally { signal?.removeEventListener('abort', stop) }
   } else {

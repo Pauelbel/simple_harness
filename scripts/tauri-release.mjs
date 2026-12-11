@@ -45,6 +45,8 @@ function releaseUrl() {
 if (mode === 'prepare') {
   const url = releaseUrl()
   const config = {
+    // The E2E step already built and exercised this exact frontend.
+    build: { beforeBuildCommand: null },
     bundle: { createUpdaterArtifacts: true },
     plugins: {
       updater: {

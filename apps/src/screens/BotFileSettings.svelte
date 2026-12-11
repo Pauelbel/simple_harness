@@ -38,6 +38,7 @@
 <details class="bot-files-settings">
   <summary>Файлы и разрешения</summary>
   <p class="hint">Инструменты доступны с локальной моделью без вложений. Вложенная папка использует собственные права. Служебные папки закрыты.</p>
+  <p class="hint">Например, попросите бота обработать отчёт в Python и сохранить способ как навык. Для скрипта бот берёт копии выбранных входных файлов. Готовый файл можно проверить перед сохранением.</p>
   {#each roots as root,index (root.path)}
     <div class="folder-grant">
       <span title={root.path}>{root.path}</span>
@@ -51,7 +52,7 @@
     <p class="hint">Нет разрешённых папок.</p>
   {/each}
   <label><input type="checkbox" role="switch" bind:checked={ask} disabled={busy} onchange={()=>saved=''} /> Спрашивать перед обычным изменением</label>
-  <p class="hint">Для защищённых конфигураций подтверждение требуется всегда.</p>
+  <p class="hint">Сетевые запросы, установка библиотек, сохранение скриптов, навыков и защищённых конфигураций требуют разового разрешения.</p>
   <div class="file-policy-actions"><button type="button" class="button" disabled={busy} onclick={add}>Добавить папку</button>
     <button type="button" class="button primary" disabled={busy} onclick={save}>Сохранить права</button></div>
   {#if error}<p role="alert">{error}</p>{/if}

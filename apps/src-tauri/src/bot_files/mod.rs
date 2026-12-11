@@ -1,14 +1,24 @@
 //! The desktop owns folder grants and executes only typed, bounded tool requests.
+mod call;
+mod journal;
+mod network;
 mod operations;
+mod python;
+mod schema;
+pub(crate) use schema::schema;
+#[cfg(test)]
+#[path = "../../../../tests/native-bot-paths.rs"]
+mod path_tests;
 mod paths;
-use operations::Call;
+mod text_tools;
+use call::Call;
+use journal::{journal, logged, recent_tool_usage};
 use paths::{clean, inside, validate_directory};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::{Condvar, Mutex},
     time::{Duration, Instant},
@@ -171,6 +181,10 @@ fn critical(path: &Path) -> bool {
         .to_string_lossy()
         .to_ascii_lowercase();
     name.starts_with(".env")
+        || name.ends_with(".tool.json")
+        || name.ends_with(".skill.md")
+        || name.ends_with(".py")
+        || name.ends_with(".whl")
         || name == "package.json"
         || name.starts_with("tsconfig")
         || (name.ends_with(".json") && name.contains("config"))
@@ -237,116 +251,6 @@ pub fn chat_save_file_policy(app: AppHandle, bot: String, policy: Policy) -> Res
 pub fn chat_decide_file_approval(app: AppHandle, token: String, approved: bool) -> bool {
     app.state::<Service>().decide(&token, approved)
 }
-pub(super) fn schema(app: &AppHandle, bot: &str) -> Result<Vec<Value>, String> {
-    let policy = chat_file_policy(app.clone(), bot.to_owned())?;
-    if policy.roots.is_empty() {
-        return Ok(vec![]);
-    }
-    let roots = policy
-        .roots
-        .iter()
-        .map(|root| root.path.as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
-    let mut tools = vec![];
-    let mut add = |name: &str, description: &str, extras: Value, required: Vec<&str>| {
-        let mut props = extras.as_object().cloned().unwrap_or_default();
-        props.insert("path".into(),json!({"type":"string","description":format!("Точный абсолютный путь в одной из папок: {roots}")}));
-        let mut requirements = vec!["path"];
-        requirements.extend(required);
-        tools.push(json!({"type":"function","function":{"name":name,"description":description,
-          "parameters":{"type":"object","properties":props,"required":requirements,"additionalProperties":false}}}));
-    };
-    add(
-        "list_files",
-        "Показать файлы и папки одного каталога.",
-        json!({}),
-        vec![],
-    );
-    add(
-        "read_file",
-        "Прочитать часть текстового файла, offset и count в символах.",
-        json!({"offset":{"type":"integer"},"count":{"type":"integer","minimum":1,"maximum":2500}}),
-        vec!["offset", "count"],
-    );
-    add(
-        "search_files",
-        "Поиск точного текста в файлах одного каталога.",
-        json!({"query":{"type":"string"}}),
-        vec!["query"],
-    );
-    if policy.roots.iter().any(|root| root.writable) {
-        add(
-            "write_file",
-            "Создать новый текстовый файл. Не заменяет существующий.",
-            json!({"content":{"type":"string"}}),
-            vec!["content"],
-        );
-        add(
-            "edit_file",
-            "Заменить один существующий уникальный фрагмент.",
-            json!({"old":{"type":"string"},"replacement":{"type":"string"}}),
-            vec!["old", "replacement"],
-        );
-        add("create_directory", "Создать одну папку.", json!({}), vec![]);
-    }
-    Ok(tools)
-}
-fn journal(
-    app: &AppHandle,
-    bot: &str,
-    token: &str,
-    call: &Call,
-    status: &str,
-) -> Result<(), String> {
-    let file = Service::file(app)?.with_file_name("bot-tool-journal.jsonl");
-    fs::create_dir_all(file.parent().ok_or("Папка журнала недоступна.")?)
-        .map_err(|_| "Папка журнала недоступна.")?;
-    if fs::metadata(&file).is_ok_and(|m| m.len() > 4 * 1024 * 1024) {
-        return Err("Журнал действий переполнен; сохраните его копию перед продолжением.".into());
-    }
-    let mut log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
-        .map_err(|_| "Не удалось открыть журнал действий.")?;
-    writeln!(
-        log,
-        "{}",
-        json!({"bot":bot,"call":token,"operation":call.name(),"path":call.path(),"status":status})
-    )
-    .and_then(|_| log.sync_data())
-    .map_err(|_| "Не удалось сохранить журнал действий.".into())
-}
-fn logged(
-    app: &AppHandle,
-    bot: &str,
-    token: &str,
-    call: &Call,
-    action: impl FnOnce() -> Result<String, String>,
-) -> Result<String, String> {
-    journal(app, bot, token, call, "started")?;
-    let result = action();
-    if journal(
-        app,
-        bot,
-        token,
-        call,
-        if result.is_ok() {
-            "completed"
-        } else {
-            "failed"
-        },
-    )
-    .is_err()
-    {
-        return Err(
-            "Исход операции не удалось записать в журнал. Не повторяйте её без проверки файла."
-                .into(),
-        );
-    }
-    result
-}
 pub(super) fn execute(
     app: &AppHandle,
     bot: &str,
@@ -368,6 +272,19 @@ pub(super) fn execute(
         }
         Ok(current)
     };
+    let perform = |policy: &Policy, expected: Option<&str>| {
+        logged(app, bot, token, &call, || {
+            let usage = if matches!(call, Call::FindTextTools { .. }) {
+                let file = Service::file(app)?.with_file_name("bot-tool-journal.jsonl");
+                recent_tool_usage(&file, bot)
+            } else {
+                HashMap::new()
+            };
+            operations::execute(&call, &path, expected, &usage, &|candidate| {
+                grant(app, policy, candidate, false)
+            })
+        })
+    };
     let (version, ask) = {
         let _guard = service
             .policy_lock
@@ -379,13 +296,66 @@ pub(super) fn execute(
         } else {
             None
         };
-        let ask = call.writes() && (policy.ask || critical(&path));
+        let ask = call.needs_consent() || (call.writes() && (policy.ask || critical(&path)));
         if !ask {
-            return logged(app, bot, token, &call, || {
-                operations::execute(&call, &path, version.as_deref(), &|candidate| {
-                    grant(app, &policy, candidate, false)
-                })
-            });
+            if let Call::RunPython {
+                code,
+                input,
+                files,
+                output,
+                ..
+            } = &call
+            {
+                validate_directory(&path)?;
+                let target = output
+                    .as_deref()
+                    .map(|name| python::project_file(&path, name))
+                    .transpose()?;
+                if target
+                    .as_ref()
+                    .is_some_and(|p| !grant(app, &policy, p, true))
+                {
+                    return Err("Нет разрешения на выходной файл.".into());
+                }
+                drop(_guard);
+                return logged(app, bot, token, &call, || {
+                    let (result, bytes) = python::run(
+                        app,
+                        &path,
+                        code,
+                        input,
+                        files,
+                        output.as_deref(),
+                        &|p| check().is_ok_and(|policy| grant(app, &policy, p, false)),
+                        stopped,
+                    )?;
+                    if let (Some(target), Some(bytes)) = (target, bytes) {
+                        if text_tools::is_tool(&target) {
+                            text_tools::TextTool::parse(
+                                std::str::from_utf8(&bytes)
+                                    .map_err(|_| "Нужен текстовый инструмент UTF-8.")?,
+                            )?;
+                        }
+                        let digest = crate::validation::hex_digest(&bytes);
+                        let preview = std::str::from_utf8(&bytes)
+                            .ok()
+                            .filter(|s| s.len() <= 16_384 && !s.contains('\0'))
+                            .unwrap_or("");
+                        let change=format!("Создать новый файл результата Python ({} байт).\nSHA-256: {digest}\n{preview}", bytes.len());
+                        service.confirm(app,token,json!({"token":token,"bot":bot,"operation":"run_python","path":target,"change":change}),stopped)?;
+                        let _guard = service
+                            .policy_lock
+                            .lock()
+                            .map_err(|_| "Права недоступны.")?;
+                        if !grant(app, &check()?, &target, true) {
+                            return Err("Право записи отозвано.".into());
+                        }
+                        paths::Pinned::parent(target)?.write_new(&bytes)?;
+                    }
+                    Ok(result)
+                });
+            }
+            return perform(&policy, version.as_deref());
         }
         (version, ask)
     };
@@ -401,11 +371,32 @@ pub(super) fn execute(
         .lock()
         .map_err(|_| "Права недоступны.")?;
     let policy = check()?;
-    logged(app, bot, token, &call, || {
-        operations::execute(&call, &path, version.as_deref(), &|candidate| {
-            grant(app, &policy, candidate, false)
-        })
-    })
+    if call.needs_consent() {
+        validate_directory(&path)?;
+        drop(_guard);
+        return logged(app, bot, token, &call, || match &call {
+            Call::PreparePython { .. } => python::setup(app, stopped),
+            Call::HttpRequest {
+                url,
+                method,
+                body,
+                reason,
+                ..
+            } => network::request(url, method, body, reason),
+            Call::InstallPythonWheel { url, sha256, .. } => {
+                let name = network::wheel_name(url, sha256)?;
+                let data = python::download_wheel(url, sha256)?;
+                let _guard = service
+                    .policy_lock
+                    .lock()
+                    .map_err(|_| "Права недоступны.")?;
+                let current = check()?;
+                python::install(&path, &name, &data, &|p| grant(app, &current, p, true))
+            }
+            _ => Err("Неизвестный запрос подтверждения.".into()),
+        });
+    }
+    perform(&policy, version.as_deref())
 }
 #[cfg(test)]
 mod tests {
@@ -469,6 +460,7 @@ mod tests {
             },
             &clean,
             Some("stale"),
+            &HashMap::new(),
             &|_| true,
         );
         assert!(denied.is_err());
@@ -479,6 +471,7 @@ mod tests {
             },
             &clean,
             None,
+            &HashMap::new(),
             &|_| true,
         );
         assert!(denied.is_err());
@@ -491,6 +484,7 @@ mod tests {
             },
             &clean,
             Some("original"),
+            &HashMap::new(),
             &|_| true,
         );
         assert!(done.is_ok(), "{done:?}");

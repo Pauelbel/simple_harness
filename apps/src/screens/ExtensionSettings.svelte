@@ -1,10 +1,11 @@
 <script lang="ts">
   import DeleteDialog from '../lib/DeleteDialog.svelte'
-  import { pluginUpdates, type CatalogPlugin, type InstalledModule } from '../extensions/module-settings'
+  import type { CatalogPlugin, InstalledModule } from '../extensions/module-settings'
 
-  let { modules, catalog, catalogStatus, checking, disabled, onDisconnect, onDelete, onApply, onRefresh, onReconnect }: {
+  let { modules, catalog, updates, catalogStatus, checking, disabled, onDisconnect, onDelete, onApply, onRefresh, onReconnect }: {
     modules: readonly InstalledModule[]
     catalog: readonly CatalogPlugin[]
+    updates: readonly CatalogPlugin[]
     catalogStatus: string
     checking: boolean
     disabled: boolean
@@ -39,8 +40,6 @@
   function reconnect(entry: InstalledModule) {
     return runAction(() => onReconnect(entry))
   }
-
-  let updates = $derived(pluginUpdates(modules, catalog))
 
   async function runAction(action: () => void | Promise<void>) {
     if (busy) return

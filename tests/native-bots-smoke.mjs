@@ -44,6 +44,19 @@ await writeFile(note,'FIXTURE-ALPHA')
 await writeFile(config,'FIXTURE-ALPHA')
 await writeFile(outside,'OUTSIDE-MARKER')
 const requests=[]
+const recipePath=join(allowed,'count.tool.json')
+const recipe={description:'Count lines',steps:[{op:'count_lines'}],example:{input:'a\nb',expected:'2'}}
+const wheelUrl='https://files.pythonhosted.org/packages/45/7f/0e961cf3908bc4c1c3e027de2794f867c6c89fb4916fc7dba295a0e80a2d/boltons-25.0.0-py3-none-any.whl'
+const pythonCode=`import sys
+from boltons.iterutils import flatten
+print("WASI-CHECK", sum(flatten([[1, 2], [3]])), sys.stdin.read())
+with open("/project/sample.txt") as source, open("/output/result.txt", "w") as target:
+    target.write(source.read().lower())
+try:
+    open(${JSON.stringify(outside)}, "rb")
+except OSError:
+    print("outside-closed")
+`
 const server=createServer(async (req,res)=>{
   res.setHeader('content-type','application/json')
   let raw=''
@@ -53,7 +66,18 @@ const server=createServer(async (req,res)=>{
   const prior=body.messages?.findLast(m=>m.role==='user')?.content
   const last=body.messages?.at(-1)
   let message={content:'Terminal answer'}
-  if(last?.role==='tool') message={content:last.content}
+  const tool=(name,args)=>({tool_calls:[{id:name,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
+  if(prior==='/цель Verify fixture') message={content:'Проверю файл.'}
+  else if(prior?.startsWith('Сверь ответ') && last.role==='user') message=tool('read_file',{path:note,offset:0,count:50})
+  else if(prior==='Learn counter' && last?.role!=='tool') message=tool('write_file',{path:recipePath,content:JSON.stringify(recipe)})
+  else if(prior==='Learn counter' && last.tool_call_id==='write_file') message=tool('run_text_tool',{path:recipePath,input:'p\nq\nr'})
+  else if(prior==='Find counter' && last?.role!=='tool') message=tool('find_text_tools',{path:allowed,query:'count'})
+  else if(prior==='Check network consent' && last?.role!=='tool') message=tool('http_request',{path:allowed,url:'https://pypi.org/pypi/boltons/25.0.0/json',method:'GET',body:'',reason:'Уточнить версию библиотеки'})
+  else if(prior==='Set up sandbox' && last?.role!=='tool') message=tool('prepare_python',{path:allowed})
+  else if(prior==='Install wheel' && last?.role!=='tool') message=tool('install_python_wheel',{path:allowed,url:wheelUrl,sha256:'dc9fb38bf28985715497d1b54d00b62ea866eca3938938ea9043e254a3a6ca62'})
+  else if(prior==='Run Python' && last?.role!=='tool') message=tool('run_python',{path:allowed,code:pythonCode,input:'fixture',files:['sample.txt'],output:'result.txt'})
+  else if(prior==='Outside tool' && last?.role!=='tool') message=tool('run_text_tool',{path:join(other,'count.tool.json'),input:'a'})
+  else if(last?.role==='tool') message={content:last.content}
   else if(prior==='Read fixture') message={tool_calls:[{id:'read1',type:'function',function:{name:'read_file',
     arguments:JSON.stringify({path:note,offset:0,count:50})}}]}
   else if(prior==='Try outside') message={tool_calls:[{id:'read2',type:'function',function:{name:'read_file',
@@ -105,7 +129,7 @@ try {
     localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:'+port,model:'fixture'}))
     localStorage.setItem('simple-harness.skills.v1',JSON.stringify({items:[{id:'long',name:'Проверка длинного сценария с подробным названием',description:'',body:'Check.'}]}))
     localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots:[{id:bot,name:'qa',title:'QA bot',description:'Use tools.',memoryEnabled:false}],
-      chats:[{id:'chat',botId:bot,skill:'auto',images:[],draft:'',messages:[]}],current:'chat'}))
+      chats:[{id:'chat',botId:bot,skill:'auto',temperature:0.7,images:[],draft:'',messages:[]}],current:'chat'}))
   },{bot,port:server.address().port})
   await page.reload()
   const botRow=page.getByRole('button',{name:'QA bot',exact:true})
@@ -175,6 +199,8 @@ try {
   await policy(false,true)
   await send('Read fixture')
   await page.locator('.answer').getByText(/FIXTURE-ALPHA/).waitFor()
+  assert.equal(requests.find(r=>r.tools?.length)?.temperature,0.7)
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')).chats[0].toolLog?.some(e=>e.callId==='read1' && e.token))
   const attachment=page.getByRole('button',{name:'Добавить вложение',exact:true})
   const beforeImage=await page.getByRole('progressbar',{name:'Использование окна контекста'}).getAttribute('value')
   await attachment.click()
@@ -194,12 +220,12 @@ try {
   assert.equal(await page.getByText('OUTSIDE-MARKER').count(),0)
   await policy(true,true)
   await send('Edit denied')
-  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await page.getByRole('dialog',{name:'Подтверждение действия бота'}).waitFor()
   await button('Отказать').click()
   await page.locator('.answer').getByText(/не подтверждено/).waitFor()
   assert.equal(await readFile(note,'utf8'),'FIXTURE-ALPHA')
   await send('Edit allowed')
-  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await page.getByRole('dialog',{name:'Подтверждение действия бота'}).waitFor()
   await button('Разрешить один раз').click()
   await page.locator('.answer').getByText(/Точная правка сохранена/).waitFor()
   assert.equal(await readFile(note,'utf8'),'FIXTURE-BETA')
@@ -207,18 +233,34 @@ try {
   assert.ok(requests[0].tools.every(t=>!['edit_file','write_file'].includes(t.function.name)))
   await policy(true,false)
   await send('Edit config')
-  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await page.getByRole('dialog',{name:'Подтверждение действия бота'}).waitFor()
   await button('Отказать').click()
   await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
   assert.equal(await readFile(config,'utf8'),'FIXTURE-ALPHA')
   await policy(true,true)
   await send('Edit revoke')
-  await page.getByRole('dialog',{name:'Подтверждение изменения файла'}).waitFor()
+  await page.getByRole('dialog',{name:'Подтверждение действия бота'}).waitFor()
   await policy(false,true)
   await button('Разрешить один раз').click()
   await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
   assert.equal(await readFile(note,'utf8'),'FIXTURE-BETA')
   assert.match(await page.locator('.answer').last().innerText(),/не разрешены/)
+  await policy(true,false)
+  await send('Learn counter')
+  await page.getByRole('dialog',{name:'Подтверждение действия бота'}).waitFor()
+  await button('Разрешить один раз').click()
+  await page.locator('.answer').getByText('3',{exact:true}).waitFor()
+  assert.deepEqual(JSON.parse(await readFile(recipePath,'utf8')),recipe)
+  await policy(false,true)
+  await send('Find counter')
+  await page.locator('.answer').getByText(/successful_runs.*1/).waitFor()
+  await send('Outside tool')
+  await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]') && document.querySelectorAll('.answer').length>=9)
+  assert.match(await page.locator('.answer').last().innerText(),/не разрешены/)
+  await send('/цель Verify fixture')
+  await page.locator('.answer').last().getByText(/FIXTURE-BETA/).waitFor()
+  await page.getByText('Цель чата',{exact:true}).click()
+  await button('Снять цель').click()
   await button('Сеансы').click()
   await button('Новый сеанс').click()
   await send('Обычный диалог')
@@ -233,6 +275,34 @@ try {
   await page.getByRole('menuitem',{name:'Удалить чат'}).click()
   await page.getByRole('dialog',{name:'Удаление диалога'}).getByRole('button',{name:'Отмена'}).click()
   await tab.waitFor()
+  await policy(true,false)
+  await send('Check network consent')
+  const approval=page.getByRole('dialog',{name:'Подтверждение действия бота'})
+  await approval.getByText(/GET https:\/\/pypi.org/).waitFor()
+  await button('Отказать').click()
+  await page.locator('.answer').last().getByText(/не подтверждено/).waitFor()
+  if (process.env.HARNESS_VERIFY_PYTHON === '1') {
+    for (const [task,preview,expected] of [
+      ['Set up sandbox','python.org/ftp/python','Изолированный Python готов'],
+      ['Install wheel','boltons-25.0.0-py3-none-any.whl','Добавлена библиотека'],
+    ]) {
+      await send(task)
+      assert.ok((await approval.locator('pre').innerText()).includes(preview))
+      await button('Разрешить один раз').click()
+      await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'),{},{timeout:240000})
+      assert.match(await page.locator('.answer').last().innerText(),new RegExp(expected))
+    }
+    await send('Run Python')
+    await approval.getByText(/fixture-beta/).waitFor({timeout:120000})
+    await button('Разрешить один раз').click()
+    await page.locator('.answer').last().getByText(/WASI-CHECK 6 fixture.*outside-closed/).waitFor({timeout:120000})
+    assert.equal(await readFile(join(allowed,'result.txt'),'utf8'),'fixture-beta')
+    await send('Check network consent')
+    await approval.getByText(/GET https:\/\/pypi.org/).waitFor()
+    await button('Разрешить один раз').click()
+    await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'),{},{timeout:45000})
+    assert.match(await page.locator('.answer').last().innerText(),/Внешние данные.*boltons/s)
+  }
   console.log('Native: scoped read, outside denial, edit decision, protected config and revocation passed.')
 } finally {
   if(app.exitCode===null && app.signalCode===null)app.kill()

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { budgetFor, prepareContext, inputUnits } from '../apps/src/lib/context-budget.ts'
+import { budgetFor, prepareContext as prepare, inputUnits } from '../apps/src/lib/context-budget.ts'
+import {planBatch} from '../scripts/context-dev.mjs'
+const prepareContext = opts => prepare({...opts,plan:planBatch})
 
 const history = Array.from({length:48}, (_,i)=>({role:i%2?'assistant':'user',content:'turn-'+i+' '+ 'a'.repeat(90)}))
 const budget = budgetFor(4096,3072)

@@ -96,6 +96,10 @@ impl Server {
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
+    // Both constructors accept plain HTTP only for validated loopback origins.
+    pub fn is_local_http(&self) -> bool {
+        self.endpoint.starts_with("http://")
+    }
     pub(super) fn key(&self) -> Option<&str> {
         self.key.as_deref()
     }

@@ -3,7 +3,7 @@
   import { listen } from '@tauri-apps/api/event'
   import { onMount, tick } from 'svelte'
   type Approval={token:string;bot:string;operation:string;path:string;change:string}
-  type Result={runId:string;operation:string;status:string}
+  type Result={runId:string;operation:string;status:string;callId?:string;token?:string}
   let {title,record}:{title:(id:string)=>string; record:(event:Result)=>void}=$props()
   let queue=$state<Approval[]>([])
   let error=$state('')
@@ -33,9 +33,9 @@
   })
 </script>
 
-<dialog bind:this={dialog} aria-label="Подтверждение изменения файла" oncancel={e=>{e.preventDefault();void decide(false)}}>
+<dialog bind:this={dialog} aria-label="Подтверждение действия бота" oncancel={e=>{e.preventDefault();void decide(false)}}>
   {#if active}
-    <h2>Подтвердить изменение?</h2>
+    <h2>Разрешить действие бота?</h2>
     <p>{title(active.bot)} · {active.operation}</p>
     <p class="file-path">{active.path}</p>
     <pre>{active.change}</pre>

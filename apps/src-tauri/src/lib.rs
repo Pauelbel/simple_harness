@@ -8,6 +8,8 @@ extern "C" {}
 mod agent;
 #[cfg(all(windows, feature = "extensions"))]
 mod bot_files;
+#[cfg(all(windows, feature = "extensions"))]
+mod context_planner;
 #[cfg(feature = "extensions")]
 mod extensions;
 mod library;
@@ -103,6 +105,8 @@ pub fn run() {
                     bot_files::chat_save_file_policy,
                     #[cfg(windows)]
                     bot_files::chat_decide_file_approval,
+                    #[cfg(windows)]
+                    context_planner::chat_plan_compaction,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,

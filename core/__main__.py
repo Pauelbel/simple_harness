@@ -3,12 +3,12 @@
 import json
 import sys
 
-from .agent_loop import run
-from .events import Event
-from .models import ToolCall
-from .permissions import Permissions
-from .sessions import Session
-from .tools import Registry
+from .bots.agent_loop import DEFAULT_MODEL_STEPS, run
+from .bots.events import Event
+from .bots.models import ToolCall
+from .bots.permissions import Permissions
+from .bots.sessions import Session
+from .bots.tools import Registry
 
 
 def receive():
@@ -32,13 +32,22 @@ def complete(messages):
 
 
 def publish(event: Event):
-    send("event", session=event.session, kind=event.kind)
+    details = {"tool": event.tool, "callId": event.call_id} if event.tool else {}
+    send("event", session=event.session, kind=event.kind, **details)
 
 
 def main():
     request = receive()
     session = Session(request["session"], request["messages"])
     allowed = frozenset(request.get("tools", []))
+    if allowed and session.messages and session.messages[0].get("role") == "system":
+        session.messages[0]["content"] += (
+            "\n\nПодбери подходящий инструмент или сохранённый навык проекта. "
+            "При необходимости напиши Python-скрипт. Проверяй результат по данным задачи. "
+            "Когда проверенный способ стоит повторять, предложи сохранить краткую инструкцию "
+            "в файл *.skill.md проекта через write_file: приложение покажет её пользователю. "
+            "Уважай отказ и продолжай только разрешёнными действиями."
+        )
     registry = Registry()
     def broker(name):
         def invoke(**arguments):
@@ -47,7 +56,9 @@ def main():
         return invoke
     for name in allowed:
         registry.register(name, broker(name))
-    answer = run(session, complete, registry, Permissions(allowed), publish)
+    answer = run(session, complete, registry, Permissions(allowed), publish,
+                 goal_review_budget=request.get("goalReviewBudget", 0),
+                 max_model_steps=request.get("maxModelSteps", DEFAULT_MODEL_STEPS))
     send("result", content=answer)
 
 

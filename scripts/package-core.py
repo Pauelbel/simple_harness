@@ -38,11 +38,11 @@ def bundle(output: Path):
             for source in sorted(stdlib.glob("*.py")):
                 if source.stem in sys.stdlib_module_names:
                     archive.write(source, source.name)
-            for package in ("encodings", "collections", "json", "re", "importlib"):
-                for source in sorted((stdlib / package).glob("*.py")):
+            for package in ("encodings", "collections", "json", "re", "importlib", "zipfile", "pathlib", "urllib", "compression"):
+                for source in sorted((stdlib / package).rglob("*.py")):
                     archive.write(source, source.relative_to(stdlib).as_posix())
-            for source in sorted((ROOT / "core").glob("*.py")):
-                archive.write(source, "core/" + source.name)
+            for source in sorted((ROOT / "core").rglob("*.py")):
+                archive.write(source, source.relative_to(ROOT).as_posix())
         (stage / (VERSION + "._pth")).write_text("stdlib.zip\n", encoding="ascii")
         command = [str(stage / "python.exe"), "-I", "-S", "-B", "-m", "core"]
         frames = '{"session":"build","messages":[{"role":"user","content":"test"}]}\n{"content":"ok"}\n'

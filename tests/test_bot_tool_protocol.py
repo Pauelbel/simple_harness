@@ -5,7 +5,7 @@ import unittest
 
 
 class FileBrokerProtocolTests(unittest.TestCase):
-    def begin(self, tools):
+    def begin(self, tools, **options):
         process = subprocess.Popen([sys.executable, "-B", "-m", "core"], encoding="utf-8",
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def close():
@@ -18,7 +18,7 @@ class FileBrokerProtocolTests(unittest.TestCase):
             process.stdin.flush()
         def read():
             return json.loads(process.stdout.readline())
-        write({"session":"test","tools":tools,"messages":[{"role":"user","content":"Read the fixture"}]})
+        write({"session":"test","tools":tools,"messages":[{"role":"user","content":"Read the fixture"}],**options})
         self.assertEqual(read()["kind"],"started")
         self.assertEqual(read()["type"],"model")
         return write,read
@@ -28,7 +28,7 @@ class FileBrokerProtocolTests(unittest.TestCase):
         write({"call":{"id":"a","name":"read_file","arguments":{"path":"fixture.txt","count":20,"offset":0}}})
         self.assertEqual(read(),{"type":"tool","name":"read_file","arguments":{"count":20,"offset":0,"path":"fixture.txt"}})
         write({"result":"fixture text"})
-        self.assertEqual(read()["kind"],"tool")
+        self.assertEqual(read(),{"type":"event","session":"test","kind":"tool","tool":"read_file","callId":"a"})
         before,after=read()["messages"][-2:]
         self.assertEqual(before["tool_calls"][0]["id"],"a")
         self.assertEqual(after,{"role":"tool","tool_call_id":"a","content":"fixture text"})
@@ -39,6 +39,12 @@ class FileBrokerProtocolTests(unittest.TestCase):
     def test_unregistered_call_never_reaches_broker(self):
         write,read=self.begin(["read_file"])
         write({"call":{"id":"a","name":"write_file","arguments":{}}})
+        self.assertEqual(read()["kind"],"failed")
+        self.assertEqual(read()["type"],"error")
+
+    def test_host_can_limit_turn_to_one_model_request(self):
+        write,read=self.begin(["read_file"],maxModelSteps=1)
+        write({"call":{"id":"a","name":"read_file","arguments":{}}})
         self.assertEqual(read()["kind"],"failed")
         self.assertEqual(read()["type"],"error")
 

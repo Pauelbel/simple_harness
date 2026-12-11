@@ -62,3 +62,52 @@ test('stopping one bot does not stop another; errors and interruption are not re
   assert.equal(await input.inputValue(),'Перезапуск')
   assert.equal(requests.size,4)
 })
+
+test('a pinned goal survives reload, stays in one chat and can be cleared; recall uses that bot’s history', async t => {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => {
+    localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
+    const key = 'simple-harness.dialogues.v2'
+    if (localStorage.getItem(key)) return
+    const chat = (id,botId,content) => ({id,botId,draft:'',images:[],skill:'auto',messages:content ? [{role:'user',content}] : []})
+    localStorage.setItem(key,JSON.stringify({
+      bots:['A','B'].map(id=>({id,name:id,title:'Бот '+id,description:'Описание '+id,memoryEnabled:true})),
+      chats:[chat('here','A',''),chat('old','A','Бюджет сметы 42'),chat('hidden','B','Бюджет сметы 999')],
+      current:'here',
+    }))
+  })
+  const requests = []
+  await page.route('**/__msa-dev/models', async route => {
+    const {messages} = route.request().postDataJSON()
+    requests.push(messages)
+    await route.fulfill({json:{data:{content:'Ответ модели'}}})
+  })
+  const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+  async function send(text) {
+    await input.fill(text)
+    const reply = page.waitForRequest(r=>r.url().endsWith('/__msa-dev/models') && r.postDataJSON().messages.at(-1).content.startsWith(text))
+    await page.getByRole('button',{name:'Отправить',exact:true}).click()
+    await reply
+    await page.waitForFunction(text=>{
+      const {chats} = JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
+      return chats.find(chat=>chat.id==='here').messages.some(row=>row.content===text)
+    },text)
+  }
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  await send('/цель Подготовить смету')
+  await page.reload()
+  await send('/вспомни Бюджет')
+  const recall = requests.find(rows=>rows.at(-1).content.startsWith('/вспомни'))
+  assert.match(recall[0].content,/закрепил цель этого чата: Подготовить смету/)
+  assert.match(recall.at(-1).content,/Бюджет сметы 42/)
+  assert.doesNotMatch(JSON.stringify(recall),/999/)
+  await page.getByText('Цель чата',{exact:true}).click()
+  await page.getByRole('button',{name:'Снять цель'}).click()
+  await send('Другая задача')
+  assert.doesNotMatch(requests.find(rows=>rows.at(-1).content==='Другая задача')[0].content,/закрепил цель/)
+})

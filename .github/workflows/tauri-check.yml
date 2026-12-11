@@ -21,7 +21,28 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || inputs.release_tag || '' }}
 
 jobs:
+  select_build:
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.select.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        shell: bash
+        run: |
+          required=true
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/master ]]; then
+            tag="v$(node -p "require('./apps/package.json').version")"
+            refs=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+            if awk -v sha="$GITHUB_SHA" '$1 == sha { found=1 } END { exit !found }' <<<"$refs"; then
+              required=false
+            fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: select_build
+    if: needs.select_build.outputs.required == 'true'
     runs-on: windows-2025
     defaults:
       run:
@@ -54,10 +75,10 @@ jobs:
           key: ${{ env.TARGET }}
           cache-workspace-crates: "false"
           cache-bin: "false"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
       - run: npm ci
       - run: node ../scripts/build-plugin-packages.mjs --check
-      - run: python -B -m unittest discover -s tests -p test_agent.py
+      - run: python -B -m unittest discover -s tests -p 'test_*.py'
         working-directory: .
       - run: npm test
       - run: npm run check
@@ -71,7 +92,7 @@ jobs:
         run: node ../scripts/tauri-release.mjs prepare
       - name: Build test package
         if: env.RELEASE_TAG == ''
-        run: npm run tauri -- build --ci --target "$TARGET" -- --locked
+        run: npm run tauri -- build --ci --target "$TARGET" --config '{"build":{"beforeBuildCommand":null}}' -- --locked
       - name: Build signed package
         if: env.RELEASE_TAG != ''
         env:

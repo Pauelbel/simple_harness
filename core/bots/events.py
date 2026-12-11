@@ -3,10 +3,11 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class ToolCall:
-    name: str
-    arguments: dict
+class Event:
+    session: str
+    kind: str
+    tool: str | None = None
     call_id: str | None = None
 
 
-Model = Callable[[list[dict[str, str]]], str | ToolCall]
+Listener = Callable[[Event], None]

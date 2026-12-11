@@ -345,7 +345,7 @@
         {:else if settingsTab === 'models' && !packageLab}
           <div class="settings-content"><Models {library}/></div>
         {:else if packageLab && settingsTab === 'plugins'}
-          <ExtensionSettings modules={extensions.modules} catalog={extensions.catalog}
+          <ExtensionSettings modules={extensions.modules} catalog={extensions.catalog} updates={extensions.updates}
             catalogStatus={extensions.status} checking={extensions.checking} disabled={updating || settingsBusy}
             onReconnect={entry => extensions.enable(entry.manifest.id, true)}
             onDisconnect={id => extensions.enable(id, false)} onDelete={extensions.remove}

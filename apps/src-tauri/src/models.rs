@@ -20,11 +20,25 @@ pub(crate) struct ChatStream {
     pub run_id: Option<String>,
     pub max_tokens: Option<usize>,
     pub bot_id: Option<String>,
+    pub review_goal: bool,
     pub max_input: Option<usize>,
     pub temperature: Option<f64>,
 }
 
 type Result<T> = std::result::Result<T, String>;
+fn completion_body(
+    model: &str,
+    messages: &serde_json::Value,
+    max_tokens: usize,
+    stream: bool,
+    temperature: Option<f64>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({"model":model, "messages":messages, "max_tokens":max_tokens, "stream":stream});
+    if let Some(value) = temperature {
+        body["temperature"] = serde_json::json!(value);
+    }
+    body
+}
 const BAD_ENDPOINT: &str = "Введите локальный адрес HTTP, например http://127.0.0.1:11434.";
 
 fn normalize_endpoint(server: &str) -> Result<String> {
@@ -177,12 +191,13 @@ pub(crate) async fn request_with_messages(
                 last["content"] = serde_json::Value::Array(parts);
             }
             let request = |max_tokens| {
-                let mut body = serde_json::json!({
-                    "model": name, "messages": dialogue, "stream": progress.is_some(), "max_tokens": max_tokens,
-                });
-                if let Some(value) = stream.and_then(|s| s.temperature) {
-                    body["temperature"] = serde_json::json!(value);
-                }
+                let body = completion_body(
+                    name,
+                    &dialogue,
+                    max_tokens,
+                    progress.is_some(),
+                    stream.and_then(|s| s.temperature),
+                );
                 server
                     .authorize(client.post(format!("{endpoint}/chat/completions")))
                     .json(&body)

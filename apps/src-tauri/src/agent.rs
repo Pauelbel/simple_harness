@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager};
 const FAILED: &str = "Ядро агента не ответило. Повторите отправку.";
 const STOPPED: &str = "Приложение завершает работу.";
 const MAX_FRAME: u64 = 1024 * 1024;
+const MAX_MODEL_STEPS: usize = 9;
 
 #[derive(Default)]
 struct Active {
@@ -66,10 +67,23 @@ impl Drop for Turn<'_> {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Frame {
-    Event { session: String, kind: String },
-    Model { messages: Vec<Value> },
-    Tool { name: String, arguments: Value },
-    Result { content: String },
+    Event {
+        session: String,
+        kind: String,
+        tool: Option<String>,
+        #[serde(rename = "callId")]
+        call_id: Option<String>,
+    },
+    Model {
+        messages: Vec<Value>,
+    },
+    Tool {
+        name: String,
+        arguments: Value,
+    },
+    Result {
+        content: String,
+    },
 }
 
 fn write_frame(pipe: &mut impl Write, data: &serde_json::Value) -> Result<(), String> {
@@ -138,7 +152,7 @@ pub fn reply(
             })
     });
     let schema = if let Some((bot, _, _, _)) = &options {
-        if server.endpoint().starts_with("http://") && images.is_empty() {
+        if server.is_local_http() && images.is_empty() {
             crate::bot_files::schema(&app, bot)?
         } else {
             vec![]
@@ -150,17 +164,27 @@ pub fn reply(
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
+    // Reserve room for the tool schemas and the provider envelope before adding a goal review.
+    let review_budget = if !schema.is_empty() && stream.as_ref().is_some_and(|s| s.review_goal) {
+        options.as_ref().map_or(0, |(_, _, maximum, _)| {
+            maximum.saturating_sub(json!(schema).to_string().len() + 2048)
+        })
+    } else {
+        0
+    };
     write_frame(
         &mut input,
-        &json!({"session": session, "messages": messages, "tools":names}),
+        &json!({"session": session, "messages": messages, "tools":names, "goalReviewBudget":review_budget, "maxModelSteps": if schema.is_empty() {1} else {MAX_MODEL_STEPS}}),
     )?;
     let server = Arc::new(server);
+    let temperature = stream.as_ref().and_then(|s| s.temperature);
     let mut provider = Some((Arc::clone(&server), model.clone(), images, stream));
     let mut model_steps = 0;
     let mut tool_steps = 0;
     let mut changed = HashSet::new();
     let mut requested = false;
     let mut reasoning = None;
+    let mut pending_call = None;
     loop {
         if run.as_ref().is_some_and(|run| run.stopped()) {
             return Err("Запуск остановлен.".into());
@@ -174,14 +198,19 @@ pub fn reply(
             return Err(FAILED.into());
         }
         match serde_json::from_slice(&line).map_err(|_| FAILED)? {
-            Frame::Event { session: id, kind } if id == session => {
+            Frame::Event {
+                session: id,
+                kind,
+                tool,
+                call_id,
+            } if id == session => {
                 let _ = app.emit_to(
                     "main",
                     "agent-progress",
-                    json!({"session": id, "kind": kind}),
+                    json!({"session": id, "runId":options.as_ref().map(|(_,run,_,_)|run),"kind": kind, "tool":tool,"callId":call_id}),
                 );
             }
-            Frame::Model { messages } if !schema.is_empty() && model_steps < 9 => {
+            Frame::Model { messages } if !schema.is_empty() && model_steps < MAX_MODEL_STEPS => {
                 requested = true;
                 model_steps += 1;
                 let (_, _, maximum, reserve) = options.as_ref().ok_or(FAILED)?;
@@ -191,7 +220,14 @@ pub fn reply(
                 let name = model.clone().ok_or("Сначала выберите модель.")?;
                 let handle = tauri::async_runtime::spawn(async move {
                     crate::models::tool_requests::request(
-                        &server, &name, &messages, &schemas, reserve, maximum,
+                        &server,
+                        &name,
+                        &messages,
+                        &schemas,
+                        reserve,
+                        maximum,
+                        model_steps == MAX_MODEL_STEPS,
+                        temperature,
                     )
                     .await
                 });
@@ -202,12 +238,19 @@ pub fn reply(
                 let frame = tauri::async_runtime::block_on(handle)
                     .map_err(|_| "Запуск остановлен.".to_owned())??;
                 reasoning = frame["reasoning"].as_str().map(str::to_owned);
+                pending_call = frame.get("call").cloned();
                 write_frame(&mut input, &frame)?;
             }
-            Frame::Tool { name, arguments } if !schema.is_empty() && tool_steps < 8 => {
+            Frame::Tool { name, arguments }
+                if !schema.is_empty() && tool_steps < MAX_MODEL_STEPS - 1 =>
+            {
                 tool_steps += 1;
                 let (bot, id, _, _) = options.as_ref().ok_or(FAILED)?;
                 let token = format!("{id}:{tool_steps}");
+                let approved_call = pending_call.take().ok_or(FAILED)?;
+                if approved_call["name"] != name || approved_call["arguments"] != arguments {
+                    return Err(FAILED.into());
+                }
                 let call = json!({"name":name,"arguments":arguments});
                 let mutation = matches!(
                     name.as_str(),
@@ -228,7 +271,7 @@ pub fn reply(
                 let _ = app.emit_to(
                     "main",
                     "bot-file-result",
-                    json!({"runId":id,"operation":name,"status":status}),
+                    json!({"runId":id,"callId":approved_call["id"],"token":token,"operation":name,"status":status}),
                 );
                 let content = result.unwrap_or_else(|e| format!("Действие не выполнено: {e}"));
                 write_frame(&mut input, &json!({"result":content}))?;

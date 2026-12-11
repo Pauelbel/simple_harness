@@ -9,10 +9,10 @@ pub(crate) async fn request(
     tools: &[Value],
     reserve: usize,
     maximum: usize,
+    final_step: bool,
+    temperature: Option<f64>,
 ) -> Result<Value> {
-    if !server.endpoint().starts_with("http://127.0.0.1:")
-        && !server.endpoint().starts_with("http://[::1]:")
-    {
+    if !server.is_local_http() {
         return Err(
             "Файловые инструменты доступны только для локального HTTP-сервера модели.".into(),
         );
@@ -20,13 +20,17 @@ pub(crate) async fn request(
     if !label_ok(model, 200)
         || messages.is_empty()
         || messages.len() > 54
-        || tools.len() > 6
+        || tools.len() > 12
         || !(64..=4096).contains(&reserve)
         || !(512..=131072).contains(&maximum)
     {
         return Err("Неверные параметры вызова инструментов.".into());
     }
-    let body = json!({"model":model,"messages":messages,"tools":tools,"max_tokens":reserve,"stream":false,"parallel_tool_calls":false});
+    let mut body = super::completion_body(model, &json!(messages), reserve, false, temperature);
+    if !final_step {
+        body["tools"] = json!(tools);
+        body["parallel_tool_calls"] = json!(false);
+    }
     if body.to_string().len() > maximum {
         return Err("Схемы и результаты инструментов не помещаются в рабочее окно.".into());
     }
@@ -43,6 +47,9 @@ pub(crate) async fn request(
         .as_array()
         .filter(|calls| !calls.is_empty())
     {
+        if final_step {
+            return Err("Исчерпан лимит действий. Проверьте журнал перед продолжением.".into());
+        }
         if calls.len() != 1 {
             return Err("Модель должна запрашивать один инструмент за шаг.".into());
         }

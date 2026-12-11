@@ -29,6 +29,8 @@ struct FileInfo {
 }
 #[link(name = "kernel32")]
 extern "system" {
+    fn SetFileInformationByHandle(file: *mut c_void, class: i32, info: *const u8, size: u32)
+        -> i32;
     fn GetFileInformationByHandle(file: *mut c_void, info: *mut FileInfo) -> i32;
     fn GetFinalPathNameByHandleW(file: *mut c_void, path: *mut u16, length: u32, flags: u32)
         -> u32;
@@ -177,17 +179,33 @@ impl Pinned {
     pub fn directory(&self) -> Result<File, String> {
         open(&self.path, true, false)
     }
-    pub fn create(&self) -> Result<File, String> {
+    pub fn write_new(&self, bytes: &[u8]) -> Result<(), String> {
+        use std::io::Write;
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .share_mode(0)
+            .access_mode(0x40000000 | 0x00010000) // GENERIC_WRITE | DELETE for rollback
             .custom_flags(NO_FOLLOW)
             .open(&self.path)
             .map_err(|e| format!("Не удалось создать файл: {e}"))?;
         inspect(&file, false)?;
         check_name(&file, &self.path)?;
-        Ok(file)
+        // Mark only our newly created file for cleanup on close until its full contents are synced.
+        let disposition = |delete: u8| {
+            let ok = unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &delete, 1) };
+            if ok == 0 {
+                Err("Не удалось зафиксировать состояние нового файла.".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        disposition(1)?;
+        (&file)
+            .write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "Не удалось записать новый файл.")?;
+        disposition(0)
     }
 }
 pub(super) fn validate_directory(path: &Path) -> Result<(), String> {

@@ -4,11 +4,11 @@ import sys
 import unittest
 from pathlib import Path
 
-from core.agent_loop import run
-from core.models import ToolCall
-from core.permissions import Permissions
-from core.sessions import Session
-from core.tools import Registry
+from core.bots.agent_loop import run
+from core.bots.models import ToolCall
+from core.bots.permissions import Permissions
+from core.bots.sessions import Session
+from core.bots.tools import Registry
 
 
 class AgentTests(unittest.TestCase):
@@ -47,6 +47,18 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.execute(lambda _: ToolCall("lookup", {"word": "a"}), ["lookup"])
         self.assertLessEqual(len(self.calls), 8)
+
+    def test_goal_review_gives_the_model_one_chance_to_finish_an_unchecked_step(self):
+        replies = iter(["Проверю.", ToolCall("lookup", {"word":"пример"}), "Проверено."])
+        requests = []
+        def model(messages):
+            requests.append(list(messages))
+            return next(replies)
+        answer = run(self.session, model, self.tools, Permissions(frozenset(["lookup"])),
+                     self.events.append, goal_review_budget=8000)
+        self.assertEqual(answer, "Проверено.")
+        self.assertEqual(requests[1][-2]["content"], "Проверю.")
+        self.assertEqual(self.calls, ["пример"])
 
     def test_context_rejects_invalid_or_excessive_input_before_inference(self):
         for content in ["", "   ", "🙂" * 48001]:

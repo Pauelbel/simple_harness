@@ -1,5 +1,6 @@
 // Builds a bounded request from full history. The caller commits the returned checkpoint only on success.
 import type { Message } from './model'
+import { planBatch, type Batch } from './context-planner.ts'
 
 export type Summary = { covered:number; text:string }
 export type BudgetTuning = { trigger?:number; target?:number; reserve?:number; summaryLimit?:number; memoryLimit?:number }
@@ -7,6 +8,7 @@ type Budget = ReturnType<typeof budgetFor>
 type Context = {
   history:readonly Message[]; instructions:string; prompt:string; summary?:Summary; memory?:string
   budget:Budget; images?:number; summarize:(messages:Message[], limit:number)=>Promise<string>
+  plan?:(batch:Batch)=>Promise<number>
 }
 const protocolRows = 36
 const encoder = new TextEncoder()
@@ -54,11 +56,6 @@ export function displayedUnits(opts:Omit<Context,'summarize'>) {
 function compressRows(summary:Summary|undefined, rows:readonly Message[]):Message[] {
   return [{role:'system',content:lead},{role:'user',content:JSON.stringify({previous:summary?.text,dialogue:textRows(rows)})}]
 }
-function boundaries(rows:readonly Message[]) {
-  const cuts:number[] = []
-  for (let i=1;i<=rows.length;i++) if (i===rows.length || rows[i].role==='user') cuts.push(i)
-  return cuts
-}
 export async function prepareContext(opts:Context) {
   const {history,budget,images = 0} = opts
   const prompt = opts.prompt || 'Опиши изображение.'
@@ -77,17 +74,16 @@ export async function prepareContext(opts:Context) {
   for (let pass=0;pass<8;pass++) {
     const start = summary?.covered ?? 0
     const old = history.slice(start)
-    const cuts = boundaries(old)
-    // Keep at least the last completed group in its original form.
-    cuts.pop()
-    let last = 0
-    for (const cut of cuts) {
-      const probe = compressRows(summary,old.slice(0,cut))
-      if (inputUnits(probe) + budget.summaryLimit > budget.maximum || probe[1].content.length>90000) break
-      last = cut
-      const remaining: Message[] = [{role:'system',content:prefix(opts)},...textRows(old.slice(cut)),current]
-      if (remaining.length<=protocolRows && inputUnits(remaining,images)+budget.summaryLimit<=budget.target) break
-    }
+    const envelope = compressRows(summary,[])
+    const last = await (opts.plan ?? planBatch)({
+      rows:old.map(({role,content})=>{
+        const encoded=JSON.stringify({role,content})
+        return [role==='user',estimate(content)+12,estimate(encoded),encoded.length]
+      }),
+      fixed:inputUnits(required,images)+budget.summaryLimit,
+      envelopeBytes:inputUnits(envelope)+budget.summaryLimit,
+      envelopeChars:envelope[1].content.length, maximum:budget.maximum, target:budget.target,
+    })
     if (!last) break
     const answer = (await opts.summarize(compressRows(summary, old.slice(0,last)),budget.summaryLimit)).trim()
     if (!answer || estimate(answer)>budget.summaryLimit) throw Error('Модель не вернула выжимку нужного размера. История не изменена.')

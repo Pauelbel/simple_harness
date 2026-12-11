@@ -73,7 +73,7 @@
 
 Design changes to common controls belong in `apps/src/app.css`, not in a tab's scoped CSS:
 - Use `.button` and its modifiers for actions, `.accent-button` for compact icon actions,
-  `FieldFrame` or `.control-field` for fields, and `.settings-nav` / `.settings-card` for tabs and forms.
+  `.control-field` for fields, and `.settings-nav` / `.settings-card` for tabs and forms.
 - Use the global light/dark theme for surfaces, text, borders, radii, focus, and syntax highlighting.
   Notes and chat follow the same theme.
 - Keep only feature-specific layout in scoped CSS. If an interaction needs a new visual variant,

@@ -1,6 +1,7 @@
 //! Small, bounded text operations. Permission checks run before this module opens a handle.
+use super::call::Call;
 use super::paths::{clean, Pinned};
-use serde::Deserialize;
+use super::text_tools::{is_tool, TextTool};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
@@ -9,81 +10,6 @@ use std::{
 
 const READ_LIMIT: usize = 256 * 1024;
 const RESULT_LIMIT: usize = 3500;
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(
-    tag = "name",
-    content = "arguments",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub(super) enum Call {
-    ListFiles {
-        path: String,
-    },
-    ReadFile {
-        path: String,
-        offset: usize,
-        count: usize,
-    },
-    SearchFiles {
-        path: String,
-        query: String,
-    },
-    WriteFile {
-        path: String,
-        content: String,
-    },
-    EditFile {
-        path: String,
-        old: String,
-        replacement: String,
-    },
-    CreateDirectory {
-        path: String,
-    },
-}
-impl Call {
-    pub fn path(&self) -> &str {
-        match self {
-            Self::ListFiles { path }
-            | Self::ReadFile { path, .. }
-            | Self::SearchFiles { path, .. }
-            | Self::WriteFile { path, .. }
-            | Self::EditFile { path, .. }
-            | Self::CreateDirectory { path } => path,
-        }
-    }
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::ListFiles { .. } => "list_files",
-            Self::ReadFile { .. } => "read_file",
-            Self::SearchFiles { .. } => "search_files",
-            Self::WriteFile { .. } => "write_file",
-            Self::EditFile { .. } => "edit_file",
-            Self::CreateDirectory { .. } => "create_directory",
-        }
-    }
-    pub fn writes(&self) -> bool {
-        matches!(
-            self,
-            Self::WriteFile { .. } | Self::EditFile { .. } | Self::CreateDirectory { .. }
-        )
-    }
-    pub fn preview(&self) -> Result<String, String> {
-        let bounded = |text: &str| text.len() <= 16 * 1024 && !text.contains('\0');
-        match self {
-            Self::WriteFile { content, .. } if bounded(content) => Ok(content.clone()),
-            Self::EditFile {
-                old, replacement, ..
-            } if !old.is_empty() && bounded(old) && bounded(replacement) => {
-                Ok(format!("Было:\n{old}\n\nСтанет:\n{replacement}"))
-            }
-            Self::CreateDirectory { .. } => Ok("Создать папку, если она ещё не существует.".into()),
-            _ => Err("Недопустимый размер или формат изменения.".into()),
-        }
-    }
-}
 
 fn read(file: &mut fs::File) -> Result<String, String> {
     let mut bytes = Vec::new();
@@ -148,14 +74,86 @@ pub(super) fn version(path: &Path) -> Result<String, String> {
     let mut file = Pinned::parent(path.to_owned())?.file(false)?;
     read(&mut file)
 }
+fn find_tools(
+    pin: &Pinned,
+    query: &str,
+    permit: &dyn Fn(&Path) -> bool,
+    usage: &std::collections::HashMap<String, usize>,
+) -> Result<String, String> {
+    if query.len() > 240 {
+        return Err("Сократите запрос поиска до 240 байт.".into());
+    }
+    let _folder = pin.directory()?;
+    let query = query.to_lowercase();
+    let mut found = Vec::new();
+    for item in fs::read_dir(&pin.path)
+        .map_err(|_| "Не удалось открыть каталог.")?
+        .take(256)
+        .flatten()
+    {
+        let path = item.path();
+        let name = item.file_name().to_string_lossy().into_owned();
+        let skill = name.to_ascii_lowercase().ends_with(".skill.md");
+        if (!skill && !is_tool(&path)) || clean(&path.to_string_lossy()).is_err() || !permit(&path)
+        {
+            continue;
+        }
+        let Ok(source) = version(&path) else {
+            continue;
+        };
+        let description = if skill {
+            source
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("")
+                .chars()
+                .take(250)
+                .collect()
+        } else if let Ok(tool) = TextTool::parse(&source) {
+            tool.description
+        } else {
+            continue;
+        };
+        let label = format!("{name} {description}").to_lowercase();
+        let score = query
+            .split_whitespace()
+            .filter(|word| label.contains(word))
+            .count();
+        if score > 0 || query.trim().is_empty() {
+            let runs = usage
+                .get(path.to_string_lossy().as_ref())
+                .copied()
+                .unwrap_or_default();
+            found.push((
+                std::cmp::Reverse(score),
+                std::cmp::Reverse(runs),
+                name,
+                description,
+            ));
+        }
+    }
+    found.sort();
+    let entries: Vec<_> = found.into_iter().take(6).map(|(_, runs, name, description)| {
+        serde_json::json!({"file": name, "description": description, "successful_runs": runs.0})
+    }).collect();
+    Ok(serde_json::Value::Array(entries).to_string())
+}
 pub(super) fn execute(
     call: &Call,
     path: &Path,
     expected: Option<&str>,
+    usage: &std::collections::HashMap<String, usize>,
     permit: &dyn Fn(&Path) -> bool,
 ) -> Result<String, String> {
     let pin = Pinned::parent(path.to_owned())?;
     match call {
+        Call::FindTextTools { query, .. } => find_tools(&pin, query, permit, usage),
+        Call::RunTextTool { input, .. } => {
+            if !is_tool(path) {
+                return Err("Выберите файл с расширением .tool.json.".into());
+            }
+            TextTool::parse(&read(&mut pin.file(false)?)?)?.run(input)
+        }
         Call::ListFiles { .. } => listing(path, None, permit),
         Call::SearchFiles { query, .. } if !query.trim().is_empty() && query.len() <= 240 => {
             listing(path, Some(query), permit)
@@ -167,12 +165,10 @@ pub(super) fn execute(
         }
         Call::WriteFile { content, .. } => {
             call.preview()?;
-            let mut file = pin.create()?;
-            file.write_all(content.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(|_| {
-                    "Не удалось полностью записать новый файл. Проверьте его перед повтором."
-                })?;
+            if is_tool(path) {
+                TextTool::parse(content)?;
+            }
+            pin.write_new(content.as_bytes())?;
             Ok("Новый файл записан.".into())
         }
         Call::EditFile {
@@ -185,6 +181,9 @@ pub(super) fn execute(
                 return Err("Файл изменился или фрагмент не уникален. Правка не применена.".into());
             }
             let next = previous.replacen(old, replacement, 1);
+            if is_tool(path) {
+                TextTool::parse(&next)?;
+            }
             if next.len() > READ_LIMIT {
                 return Err("Правка превысит допустимый размер файла.".into());
             }
@@ -212,3 +211,7 @@ pub(super) fn execute(
         _ => Err("Неизвестный диапазон чтения или запрос поиска.".into()),
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/native-text-tools.rs"]
+mod tool_tests;

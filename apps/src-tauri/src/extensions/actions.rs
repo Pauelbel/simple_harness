@@ -232,6 +232,7 @@ pub async fn chat_stream(
     run_id: Option<String>,
     max_tokens: Option<usize>,
     bot_id: Option<String>,
+    review_goal: Option<bool>,
     max_input: Option<usize>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
@@ -255,6 +256,7 @@ pub async fn chat_stream(
             run_id,
             max_tokens,
             bot_id,
+            review_goal: review_goal.unwrap_or(false),
             max_input,
             temperature,
         }),

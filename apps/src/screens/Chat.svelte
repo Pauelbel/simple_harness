@@ -318,9 +318,17 @@
       <div class="greeting">
         <Icon name="assistant" size={32} />
         <h2>Чем помочь?</h2>
+        {#if bot}<p class="hint">/цель и текст задачи закрепят её в чате. /вспомни и тема найдут фрагменты прежних диалогов бота.</p>{/if}
       </div>
     {/if}
     <div class="composer-wrap">
+      {#if bot && selected.goal}
+        <details class="partial-reply">
+          <summary>Цель чата</summary>
+          <p>{selected.goal}</p>
+          <button type="button" class="button" disabled={waiting || chat.readOnly} onclick={()=>chat.clearGoal()}>Снять цель</button>
+        </details>
+      {/if}
       {#if selected.toolLog?.length}
         <details class="partial-reply">
           <summary>Действия с файлами</summary>
