@@ -36,6 +36,10 @@ const a={botId:randomUUID(),chatId:randomUUID()}, b={botId:randomUUID(),chatId:r
 const index=join(assets,'index.html')
 await writeFile(index,(await readFile(index,'utf8')).replace('<head>','<head><script src="/queue-test.js"></script>'))
 await writeFile(join(assets,'queue-test.js'),`
+const stage=document.createElement('output')
+stage.setAttribute('aria-live','polite')
+stage.textContent='CI driver loaded'
+document.documentElement.appendChild(stage)
 const testBot=${JSON.stringify(a)}
 localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:${JSON.stringify(server)},model:'fixture'}))
 localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testBot.chatId,
@@ -43,8 +47,10 @@ localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testB
  chats:[{id:testBot.chatId,botId:testBot.botId,messages:[],draft:'',skill:'auto',images:[]}]}))
 async function startTest(){
  const call=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args)
+ stage.textContent='CI native IPC started: '+location.origin
  const root=await call('get_notes_root')
- if(root!==${JSON.stringify(notes)}) throw Error('Unexpected test profile')
+ stage.textContent='CI native IPC returned: '+root
+ if(root!==${JSON.stringify(notes)}) throw Error('Unexpected test profile: '+root)
  const record=(path,value)=>call('save_note',{path,content:JSON.stringify(value)})
  await record('ready.md',{origin:location.origin,profile:root})
  async function dispatch({id,cmd,args}){
@@ -78,7 +84,7 @@ async function startTest(){
  }
  poll()
 }
-window.addEventListener('DOMContentLoaded',()=>startTest().catch(e=>document.title='CI error: '+String(e)))
+window.addEventListener('DOMContentLoaded',()=>startTest().catch(e=>stage.textContent='CI driver error: '+String(e)))
 `)
 const config={identifier,productName:'Queue acceptance fixture',build:{frontendDist:assets,beforeBuildCommand:null},
  app:{windows:[{label:'main',title:'Queue acceptance fixture',visible:true}]}}
@@ -163,8 +169,15 @@ with db:
     profileCreated:await stat(notes).then(()=>true,()=>false),
     webviewCreated:await stat(join(fixture,'webview')).then(()=>true,()=>false),
     modelCalls:arrivals.map(x=>x.prompt)})
-  execFileSync('powershell.exe',['-NoProfile','-Command',
-    `Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue | Select-Object MainWindowTitle,Responding; Get-CimInstance Win32_Process -Filter "ParentProcessId=${app.pid}" | Select-Object Name,ProcessId`],{stdio:'inherit'})
+  execFileSync('powershell.exe',['-NoProfile','-Command',`
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    $proc=Get-Process -Id ${app.pid}
+    Write-Host "Window:" $proc.MainWindowTitle $proc.Responding
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    $tree=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    $tree | Select-Object -First 60 | ForEach-Object { Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name }
+    Get-CimInstance Win32_Process -Filter "ParentProcessId=${app.pid}" | ForEach-Object {Write-Host "Child:" $_.Name}
+  `],{stdio:'inherit'})
   throw error
 }finally{
   app.kill()
