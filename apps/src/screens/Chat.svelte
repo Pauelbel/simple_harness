@@ -57,11 +57,21 @@
   type TaskStatus = [request:string, status:string, attempt:number]
   let task = $state<TaskStatus | null>(null)
   let checkpoint = $state<{message:string,updates:string[],answer:string} | null>(null)
+  type SaveCall = {request:number,attempt:number,decision:string|null,reason:string|null,status:string}
+  let saveCall = $state<SaveCall|null>(null)
+  let saveRefresh = $state(0)
+  const lastReplyRequest = $derived(selected.messages.at(-1)?.role === 'assistant'
+    ? selected.messages.slice().reverse().find(entry => entry.role === 'user' && entry.turnId)?.turnId : undefined)
+  let saveParent = $state<string | undefined>()
   let updateText = $state('')
   let submitting = $state(false)
   $effect(() => {
     const binding = {botId:bot?.id, chatId:selected.id}
     const live = chat.pending?.runId
+    const last = lastReplyRequest
+    void saveRefresh
+    saveCall = null
+    saveParent = undefined
     checkpoint = null
     task = null
     updateText = ''
@@ -71,7 +81,11 @@
     async function refresh() {
       const value = await invoke<TaskStatus | null>('chat_registered_status',{binding}).catch(()=>null)
       const detail = await invoke<{request:string,message:string,result:string|null,updates:string[],completed:boolean}|null>('chat_recovery_detail',{binding}).catch(()=>null)
+      const parent = value?.[0] ?? last
+      const call = parent ? await invoke<SaveCall|null>('chat_save_call',{binding,parent}).catch(()=>null) : null
       if (closed) return
+      saveParent = parent
+      saveCall = call
       if(detail) {
         const messages = JSON.parse(detail.message) as {content:string}[]
         const message=messages.at(-1)?.content ?? ''
@@ -89,6 +103,18 @@
     void refresh()
     return () => { closed = true; clearTimeout(timer) }
   })
+  async function saveResult(action:'request'|'approve'|'deny'|'resume') {
+    if (!bot || !saveParent || submitting) return
+    const binding = {botId:bot.id,chatId:selected.id}
+    const parent = saveParent
+    submitting = true
+    try {
+      if (action === 'request') await invoke('chat_request_save',{binding,parent})
+      else if (saveCall) await invoke('chat_resolve_save',{binding,parent,request:saveCall.request,
+        attempt:saveCall.attempt,approve:action === 'resume' ? null : action === 'approve'})
+    } catch (e) { if (selected.id === binding.chatId) error = String(e) }
+    finally { submitting = false; saveRefresh++ }
+  }
   async function recover(resume:boolean) {
     if (!task || !bot || submitting) return
     const chatId = selected.id
@@ -410,6 +436,21 @@
           {#each checkpoint.updates as update}<p>{update}</p>{/each}
           {#if checkpoint.answer}<ChatMarkdown content={checkpoint.answer}/>{/if}
         </section>
+      {/if}
+      {#if saveCall?.status === 'waiting_permission'}
+        <section aria-label="Сохранение результата">
+          <p>Сохранить текст ответа в хранилище этой задачи? Запрос №{saveCall.request}, попытка {saveCall.attempt}.</p>
+          {#if saveCall.decision}
+            <button class="button" disabled={submitting || chat.readOnly} onclick={()=>saveResult('resume')}>Продолжить обработку решения</button>
+          {:else}
+            <button class="button" disabled={submitting || chat.readOnly} onclick={()=>saveResult('approve')}>Разрешить сохранение</button>
+            <button class="button" disabled={submitting || chat.readOnly} onclick={()=>saveResult('deny')}>Отклонить сохранение</button>
+          {/if}
+        </section>
+      {:else if saveCall?.status === 'completed'}
+        <p role="status">{saveCall.reason ?? 'Результат сохранён в хранилище задачи.'}</p>
+      {:else if bot?.registeredChatId && desktop && !task && !waiting && saveParent && !saveCall}
+        <button class="button" disabled={submitting || chat.readOnly} onclick={()=>saveResult('request')}>Сохранить результат задачи</button>
       {/if}
       {#if task}
         {#if task[1] === 'recovery'}

@@ -112,6 +112,46 @@ pub fn reply(
 }
 
 #[tauri::command]
+pub fn chat_request_save(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    parent: String,
+) -> Result<(), String> {
+    app.state::<crate::task_store::TaskStore>()
+        .request_save(&binding, &parent)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_save_call(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    parent: String,
+) -> Result<Option<crate::task_store::SaveCall>, String> {
+    app.state::<crate::task_store::TaskStore>()
+        .save_call(&binding, &parent)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn chat_resolve_save(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    parent: String,
+    request: i64,
+    attempt: i64,
+    approve: Option<bool>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<crate::task_store::TaskStore>()
+            .resolve_save(&binding, &parent, request, attempt, approve)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| FAILED.to_string())?
+}
+
+#[tauri::command]
 pub fn chat_registered_status(
     app: AppHandle,
     binding: crate::task_store::ChatBinding,

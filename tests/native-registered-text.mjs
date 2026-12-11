@@ -4,6 +4,7 @@ import {spawn,execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {mkdtemp,writeFile,readFile,cp,readdir,stat,rename,unlink} from 'node:fs/promises'
 import {createServer} from 'node:http'
+import {DatabaseSync} from 'node:sqlite'
 import {tmpdir} from 'node:os'
 import {join,resolve,relative,isAbsolute} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
@@ -19,7 +20,7 @@ const model=createServer(async(req,res)=>{
   const body=JSON.parse(raw)
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
-  if(prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
+  if(prompt==='slot holder'||prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
   res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
@@ -232,6 +233,51 @@ with db:
   await invoke('recovery-ui',{label:'Отказаться',click:true})
   await until(async()=>!(await invoke('chat_registered_status',{binding:a})),'declined task')
   assert.equal(arrivals.filter(x=>x.prompt==='decline').length,1)
+  const audit=new DatabaseSync(db,{readOnly:true})
+  const effects=()=>audit.prepare("SELECT result FROM host_effects WHERE step='save_task_result' ORDER BY rowid").all().map(row=>row.result)
+  const click=label=>invoke('recovery-ui',{label,click:true})
+  const visible=text=>until(()=>invoke('visible-text',{text}),text)
+  async function requestSave(text){
+    await invoke('send-from-form',{text,expected:'fixture '+text})
+    await visible('Сохранить результат задачи')
+    await click('Сохранить результат задачи')
+    await visible('Разрешить сохранение')
+    const [parent,status]=await invoke('chat_registered_status',{binding:a})
+    assert.equal(status,'waiting_permission')
+    const call=await invoke('chat_save_call',{binding:a,parent})
+    return {binding:a,parent,request:call.request,attempt:call.attempt}
+  }
+  const pendingSave=await requestSave('first sample')
+  capture('permission-before')
+  const running=send(sibling,'slot holder')
+  await until(()=>arrivals.at(-1)?.prompt==='slot holder','sibling owns the slot')
+  await assert.rejects(invoke('chat_resolve_save',{...pendingSave,binding:sibling,approve:true}))
+  await assert.rejects(invoke('chat_resolve_save',{...pendingSave,attempt:pendingSave.attempt+1,approve:true}))
+  await click('Разрешить сохранение')
+  await until(async()=>(await invoke('chat_registered_status',{binding:a}))?.[1]==='approved','approved and queued')
+  assert.equal((await invoke('chat_registered_status',{binding:sibling}))[1],'running')
+  assert.deepEqual(effects(),[])
+  await assert.rejects(invoke('chat_resolve_save',{...pendingSave,approve:true}))
+  arrivals.at(-1).res.end(JSON.stringify({choices:[{message:{content:'fixture slot holder'}}]}))
+  await running
+  await visible('Результат сохранён в хранилище задачи.')
+  assert.deepEqual(effects(),['fixture first sample'])
+  const deniedSave=await requestSave('second sample')
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened permission window')
+  await visible('Отклонить сохранение')
+  assert.equal((await invoke('chat_save_call',{binding:a,parent:deniedSave.parent})).request,deniedSave.request)
+  assert.deepEqual(effects(),['fixture first sample'])
+  await assert.rejects(invoke('chat_resolve_save',{...pendingSave,approve:false}))
+  await click('Отклонить сохранение')
+  await visible('Пользователь отклонил сохранение результата.')
+  assert.deepEqual(effects(),['fixture first sample'])
+  await assert.rejects(invoke('chat_resolve_save',{...deniedSave,approve:true}))
+  assert.equal(arrivals.filter(x=>x.prompt==='second sample').length,1)
+  audit.close()
+  console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){
   console.error('Native stages:',{pid:app.pid,exit:app.exitCode,

@@ -110,6 +110,12 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_registered_status,
                     #[cfg(windows)]
+                    agent::chat_request_save,
+                    #[cfg(windows)]
+                    agent::chat_save_call,
+                    #[cfg(windows)]
+                    agent::chat_resolve_save,
+                    #[cfg(windows)]
                     agent::chat_registered_recover,
                     #[cfg(windows)]
                     agent::chat_recovery_detail,

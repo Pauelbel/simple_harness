@@ -92,6 +92,10 @@ fn read_task(row: &rusqlite::Row<'_>) -> Result<QueuedTask> {
     })
 }
 
+#[path = "task_save.rs"]
+mod task_save;
+pub use task_save::SaveCall;
+
 impl TaskStore {
     pub fn in_app_data(directory: PathBuf) -> Self {
         Self(directory.join("bot-tasks.sqlite3"))
@@ -403,6 +407,13 @@ impl TaskStore {
         drop(existing);
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saves = tx.execute(
+            "UPDATE tasks SET status='waiting_permission' WHERE status IN ('approved','queued')
+            AND EXISTS(SELECT 1 FROM task_runs r JOIN task_checkpoints c ON c.run_id=r.id
+              JOIN permission_requests p ON p.run_id=r.id WHERE r.task_id=tasks.task_id
+              AND instr(c.detail,'save_task_result'||char(10))=1 AND p.decision IS NOT NULL)",
+            [],
+        )?;
         let interrupted = tx.execute(
             "UPDATE text_progress SET paused=1 WHERE paused=0 AND task_id IN
             (SELECT task_id FROM tasks WHERE status IN ('queued','running'))",
@@ -414,7 +425,7 @@ impl TaskStore {
             [],
         )?;
         tx.commit()?;
-        Ok(interrupted != 0)
+        Ok(interrupted != 0 || saves != 0)
     }
 
     pub(crate) fn recovery_detail(&self, binding: &ChatBinding) -> Result<Option<RecoveryDetail>> {
@@ -624,7 +635,9 @@ impl TaskStore {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (task, snapshot, status): (String, String, String) = tx.query_row(
             "SELECT task_id,snapshot,status FROM tasks JOIN registered_chats USING(bot_id,chat_id)
-            WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3",
+            WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3 AND NOT EXISTS(
+                SELECT 1 FROM task_runs r JOIN task_checkpoints c ON c.run_id=r.id
+                WHERE r.task_id=tasks.task_id AND instr(c.detail,'save_task_result'||char(10))=1)",
             params![binding.bot_id, binding.chat_id, parent],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;

@@ -653,3 +653,127 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let a = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let b = store.register_sibling_chat(&a)?;
+    let prepare = |request: &str| -> Result<SaveCall> {
+        store.run_text_attempt(
+            &a,
+            request,
+            "message",
+            "fixture",
+            "",
+            || false,
+            |_| Ok(serde_json::json!({"content":"neutral sample"})),
+        )?;
+        store.request_save(&a, request)?;
+        Ok(store.save_call(&a, request)?.unwrap())
+    };
+    let call = prepare("first")?;
+    assert!(store
+        .resolve_save(&b, "first", call.request, call.attempt, Some(true))
+        .is_err());
+    assert!(store
+        .resolve_save(&a, "first", call.request, call.attempt + 1, Some(true))
+        .is_err());
+    let effects = || -> Result<Vec<String>> {
+        let db = store.open()?;
+        let mut query =
+            db.prepare("SELECT result FROM host_effects WHERE step='save_task_result'")?;
+        let rows = query
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let (started, active) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let store_ref = &store;
+        let sibling = scope.spawn(move || {
+            store_ref.run_text_attempt(
+                &b,
+                "second",
+                "message",
+                "fixture",
+                "",
+                || false,
+                |_| {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(())
+                },
+            )
+        });
+        active.recv_timeout(Duration::from_secs(5))?;
+        let approval =
+            scope.spawn(|| store.resolve_save(&a, "first", call.request, call.attempt, Some(true)));
+        for _ in 0..100 {
+            if store.save_call(&a, "first")?.unwrap().status == "approved" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store.save_call(&a, "first")?.unwrap().status, "approved");
+        assert!(effects()?.is_empty());
+        assert!(store
+            .resolve_save(&a, "first", call.request, call.attempt, Some(true))
+            .is_err());
+        release.send(())?;
+        sibling.join().unwrap()?;
+        approval.join().unwrap()?;
+        Ok(())
+    })?;
+    assert_eq!(effects()?, ["neutral sample"]);
+    let denied = prepare("denied")?;
+    let reopened = TaskStore::in_app_data(dir.path().into());
+    reopened.pause_interrupted()?;
+    assert_eq!(
+        reopened.save_call(&a, "denied")?.unwrap().request,
+        denied.request
+    );
+    let error = reopened
+        .resolve_save(&a, "denied", denied.request, denied.attempt, Some(false))
+        .unwrap_err();
+    assert_eq!(
+        reopened.save_call(&a, "denied")?.unwrap().reason,
+        Some(error.to_string())
+    );
+    assert!(reopened
+        .resolve_save(&a, "first", call.request, call.attempt, Some(true))
+        .is_err());
+    assert_eq!(effects()?, ["neutral sample"]);
+    // Simulate death immediately after the durable decision, before a worker claims it.
+    let pending = prepare("approved before restart")?;
+    store.decide(pending.request, None)?;
+    assert!(reopened.pause_interrupted()?);
+    let saved = reopened.save_call(&a, "approved before restart")?.unwrap();
+    assert_eq!(saved.status, "waiting_permission");
+    assert_eq!(saved.decision.as_deref(), Some("approved"));
+    assert_eq!(effects()?, ["neutral sample"]);
+    assert!(reopened
+        .resolve_save(
+            &a,
+            "approved before restart",
+            saved.request,
+            saved.attempt,
+            Some(true)
+        )
+        .is_err());
+    reopened.resolve_save(
+        &a,
+        "approved before restart",
+        saved.request,
+        saved.attempt,
+        None,
+    )?;
+    assert_eq!(effects()?, ["neutral sample", "neutral sample"]);
+    Ok(())
+}
