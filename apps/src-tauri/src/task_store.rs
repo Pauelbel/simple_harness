@@ -92,6 +92,8 @@ fn read_task(row: &rusqlite::Row<'_>) -> Result<QueuedTask> {
     })
 }
 
+#[path = "skill_draft.rs"]
+pub(crate) mod skill_draft;
 #[path = "task_save.rs"]
 mod task_save;
 pub use task_save::SaveCall;

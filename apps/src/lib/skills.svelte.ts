@@ -1,3 +1,4 @@
+import { skillSearch } from './skill-search.ts'
 export type Skill = { id: string; name: string; description: string; body: string }
 const key = 'simple-harness.skills.v1'
 
@@ -68,6 +69,7 @@ export function createSkills() {
   return {
     get items() { return items },
     get error() { return error },
+    search: skillSearch(() => items),
     save, resolve, remove: (id: string) => write(items.filter(s => s.id !== id)),
   }
 }
