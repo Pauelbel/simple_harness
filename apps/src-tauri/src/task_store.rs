@@ -492,13 +492,22 @@ impl TaskStore {
         if active {
             return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
         }
-        let id: Option<String> = tx.query_row(
-            "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,
+        let id: Option<String> = tx
+            .query_row(
+                "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,
              json_set(?5,'$.dependency_mode',coalesce(
                  (SELECT mode FROM dependency_settings WHERE bot_id=?1),'confirm')))
              ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
-            params![binding.bot_id,binding.chat_id,request_id,text,serde_json::to_string(&snapshot)?], |r| r.get(0)
-        ).optional()?;
+                params![
+                    binding.bot_id,
+                    binding.chat_id,
+                    request_id,
+                    text,
+                    serde_json::to_string(&snapshot)?
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
         let id = id.ok_or("Сообщение уже зарегистрировано. Повторная попытка не запущена.")?;
         tx.execute("INSERT INTO text_progress(task_id) VALUES (?1)", [&id])?;
         tx.commit()?;
