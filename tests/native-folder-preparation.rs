@@ -7,7 +7,12 @@ fn preparation_requires_the_bound_snapshot_and_current_explicit_grant() {
     let temp = tempfile::tempdir().unwrap();
     let selected = temp.path().join("selected");
     std::fs::create_dir(&selected).unwrap();
-    let raw = selected.to_str().unwrap().to_owned();
+    // Windows TEMP can contain a short name. Use the actual spelling of the
+    // neutral fixture before recording its explicit assignment.
+    let absolute = selected.canonicalize().unwrap();
+    let canonical = absolute.to_str().unwrap();
+    let raw = canonical.trim_start_matches(r"\\?\").to_owned();
+    let selected = PathBuf::from(&raw);
     let store = TaskStore::in_app_data(temp.path().into());
     let binding = store
         .register_new_bot(|| Ok(Some(selected.clone())))
