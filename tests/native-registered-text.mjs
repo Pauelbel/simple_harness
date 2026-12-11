@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto'
 import {mkdtemp,writeFile,readFile,cp,readdir,stat,rename} from 'node:fs/promises'
 import {createServer} from 'node:http'
 import {tmpdir} from 'node:os'
-import {join,resolve} from 'node:path'
+import {join,resolve,relative,isAbsolute} from 'node:path'
 import {setTimeout as pause} from 'node:timers/promises'
 
 if(process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true') throw Error('Requires an isolated Windows CI runner')
@@ -30,7 +30,11 @@ const server='http://127.0.0.1:'+model.address().port
 // Keep the real UI, with one test script in a private copy of the bundle.
 // Its controller exchanges files only through the isolated preview-notes root.
 const notes=join(process.env.APPDATA,identifier,'preview-notes')
-const assets=join(fixture,'frontend')
+// FrontendDist tries URL before Directory. On Windows, a drive-qualified
+// path parses as a URL with scheme 'c' or 'd', so no UI assets are embedded.
+const assets=await mkdtemp(resolve('src-tauri/target/queue-test-ui-'))
+const frontendDist=relative(resolve('src-tauri'),assets).replaceAll('\\','/')
+assert.ok(!isAbsolute(frontendDist) && frontendDist.startsWith('target/queue-test-ui-'))
 await cp(resolve('dist'),assets,{recursive:true})
 const a={botId:randomUUID(),chatId:randomUUID()}, b={botId:randomUUID(),chatId:randomUUID()}
 const index=join(assets,'index.html')
@@ -86,7 +90,7 @@ async function startTest(){
 }
 window.addEventListener('DOMContentLoaded',()=>startTest().catch(e=>stage.textContent='CI driver error: '+String(e)))
 `)
-const config={identifier,productName:'Queue acceptance fixture',build:{frontendDist:assets,beforeBuildCommand:null},
+const config={identifier,productName:'Queue acceptance fixture',build:{frontendDist,beforeBuildCommand:null},
  app:{windows:[{label:'main',title:'Queue acceptance fixture',visible:true}]}}
 const configPath=join(fixture,'tauri.test.json')
 await writeFile(configPath,JSON.stringify(config))
