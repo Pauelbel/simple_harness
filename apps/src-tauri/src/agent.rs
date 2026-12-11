@@ -142,10 +142,21 @@ pub struct RegisteredReply {
 }
 
 #[tauri::command]
+pub fn chat_acknowledge_result(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+    request: String,
+) -> Result<(), String> {
+    app.state::<crate::task_store::TaskStore>()
+        .acknowledge_result(&binding, &request)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn chat_recovery_detail(
     app: AppHandle,
     binding: crate::task_store::ChatBinding,
-) -> Result<Option<(String, Option<String>, Vec<String>)>, String> {
+) -> Result<Option<crate::task_store::RecoveryDetail>, String> {
     app.state::<crate::task_store::TaskStore>()
         .recovery_detail(&binding)
         .map_err(|e| e.to_string())

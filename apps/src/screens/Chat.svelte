@@ -70,28 +70,33 @@
     let timer: ReturnType<typeof setTimeout>
     async function refresh() {
       const value = await invoke<TaskStatus | null>('chat_registered_status',{binding}).catch(()=>null)
-      const detail = await invoke<[string,string|null,string[]]|null>('chat_recovery_detail',{binding}).catch(()=>null)
+      const detail = await invoke<{request:string,message:string,result:string|null,updates:string[],completed:boolean}|null>('chat_recovery_detail',{binding}).catch(()=>null)
       if (closed) return
       if(detail) {
-        const messages = JSON.parse(detail[0]) as {content:string}[]
-        checkpoint = {message:messages.at(-1)?.content ?? '',updates:detail[2],answer:detail[1] ? JSON.parse(detail[1]).content : ''}
+        const messages = JSON.parse(detail.message) as {content:string}[]
+        const message=messages.at(-1)?.content ?? ''
+        const answer=detail.result ? JSON.parse(detail.result) : null
+        checkpoint = {message,updates:detail.updates,answer:answer?.content ?? ''}
+        if(detail.completed && answer && !live && chat.saveRecovered(binding.chatId,detail.request,message,detail.updates,answer)){
+          await invoke('chat_acknowledge_result',{binding,request:detail.request})
+          if(closed) return
+          checkpoint=null
+        }
       }else checkpoint=null
       task = value
-      if (live || value) timer = setTimeout(refresh, 750)
+      if (live || value || detail?.completed) timer = setTimeout(refresh, 750)
     }
     void refresh()
     return () => { closed = true; clearTimeout(timer) }
   })
-  let recovered = $state<{chatId:string,content:string} | null>(null)
   async function recover(resume:boolean) {
     if (!task || !bot || submitting) return
     const chatId = selected.id
     submitting = true
     try {
-      const result = await invoke<{content:string} | null>('chat_registered_recover',{
+      await invoke('chat_registered_recover',{
         binding:{botId:bot.id,chatId},request:task[0],resume
       })
-      if (result) recovered = {chatId,content:result.content}
     } catch (e) { error = String(e) }
     finally { submitting = false }
   }
@@ -406,7 +411,6 @@
           {#if checkpoint.answer}<ChatMarkdown content={checkpoint.answer}/>{/if}
         </section>
       {/if}
-      {#if !checkpoint?.answer && recovered?.chatId === selected.id}<article class="answer"><ChatMarkdown content={recovered.content}/></article>{/if}
       {#if task}
         {#if task[1] === 'recovery'}
           <p role="status">Задача приостановлена после закрытия приложения.</p>

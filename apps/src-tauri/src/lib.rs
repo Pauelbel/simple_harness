@@ -109,8 +109,12 @@ pub fn run() {
                     agent::chat_registered_text,
                     #[cfg(windows)]
                     agent::chat_registered_status,
+                    #[cfg(windows)]
                     agent::chat_registered_recover,
+                    #[cfg(windows)]
                     agent::chat_recovery_detail,
+                    #[cfg(windows)]
+                    agent::chat_acknowledge_result,
                     #[cfg(windows)]
                     agent::chat_registered_update,
                     #[cfg(windows)]

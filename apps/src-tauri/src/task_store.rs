@@ -64,6 +64,15 @@ pub struct ChatBinding {
     pub chat_id: String,
 }
 
+#[derive(Serialize)]
+pub struct RecoveryDetail {
+    request: String,
+    message: String,
+    result: Option<String>,
+    updates: Vec<String>,
+    completed: bool,
+}
+
 pub enum Outcome {
     Completed,
     Failed,
@@ -145,7 +154,7 @@ impl TaskStore {
             tx.execute_batch(
                 "CREATE TABLE text_progress(
                 task_id TEXT PRIMARY KEY REFERENCES tasks(task_id),
-                paused INTEGER NOT NULL DEFAULT 0, resumed INTEGER NOT NULL DEFAULT 0, result TEXT
+                paused INTEGER NOT NULL DEFAULT 0, acknowledged INTEGER NOT NULL DEFAULT 0, result TEXT
             ); CREATE TABLE host_effects(
                     effect_id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
                     task_id TEXT NOT NULL REFERENCES tasks(task_id), step TEXT NOT NULL,
@@ -408,10 +417,7 @@ impl TaskStore {
         Ok(interrupted != 0)
     }
 
-    pub(crate) fn recovery_detail(
-        &self,
-        binding: &ChatBinding,
-    ) -> Result<Option<(String, Option<String>, Vec<String>)>> {
+    pub(crate) fn recovery_detail(&self, binding: &ChatBinding) -> Result<Option<RecoveryDetail>> {
         if !self.0.try_exists()? {
             return Ok(None);
         }
@@ -419,18 +425,31 @@ impl TaskStore {
         if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? != 4 {
             return Ok(None);
         }
-        let row=db.query_row("SELECT t.task_id,message,result FROM tasks t JOIN text_progress USING(task_id)
+        let row=db.query_row("SELECT t.task_id,message,result,request_id,status FROM tasks t JOIN text_progress USING(task_id)
             JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2
-            AND (paused=1 OR resumed=1 AND status='completed') ORDER BY paused DESC,CASE WHEN paused=1 THEN position ELSE -position END LIMIT 1",
-            params![binding.bot_id,binding.chat_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
-        let Some((id, message, result)) = row else {
+            AND (paused=1 OR acknowledged=0 AND status='completed') ORDER BY paused DESC,position LIMIT 1",
+            params![binding.bot_id,binding.chat_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?;
+        let Some((id, message, result, request, status)) = row else {
             return Ok(None);
         };
         let updates = db
             .prepare("SELECT message FROM pending_updates WHERE task_id=?1 ORDER BY id")?
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Some((message, result, updates)))
+        Ok(Some(RecoveryDetail {
+            message,
+            result,
+            updates,
+            request,
+            completed: status == "completed",
+        }))
+    }
+
+    pub(crate) fn acknowledge_result(&self, binding: &ChatBinding, request: &str) -> Result<()> {
+        self.open()?.execute("UPDATE text_progress SET acknowledged=1 WHERE task_id IN
+            (SELECT task_id FROM tasks JOIN registered_chats USING(bot_id,chat_id) WHERE status='completed'
+            AND bot_id=?1 AND chat_id=?2 AND request_id=?3)",params![binding.bot_id,binding.chat_id,request])?;
+        Ok(())
     }
 
     pub(crate) fn recover_text<T: Serialize>(
@@ -464,10 +483,7 @@ impl TaskStore {
                 [&id],
             )?;
         }
-        tx.execute(
-            "UPDATE text_progress SET paused=0,resumed=?2 WHERE task_id=?1",
-            params![id, resume],
-        )?;
+        tx.execute("UPDATE text_progress SET paused=0 WHERE task_id=?1", [&id])?;
         let mut prior = tx.prepare("SELECT message FROM pending_updates WHERE task_id=?1 AND delivered_run IS NOT NULL ORDER BY id")?
             .query_map([&id],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;

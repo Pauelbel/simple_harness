@@ -257,9 +257,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
             messages:[...history,user].map(({role,content})=>({role,content})),
           })
           controller.signal.throwIfAborted()
+          user.turnId = runId
           chat.messages = [...history,user,...(answer.updates ?? []).map(content=>({role:'user' as const,content})),{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]
           chat.draft = ''
           delete chat.lastRun
+          if (save()) await invoke('chat_acknowledge_result',{binding:{botId:owner.id,chatId:chat.id},request:runId}).catch(()=>{})
         } finally { controller.signal.removeEventListener('abort',cancel) }
         return
       }
@@ -328,6 +330,17 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     }
   }
 
+  function saveRecovered(chatId:string,request:string,prompt:string,updates:string[],answer:Answer) {
+    const target=chats.find(item=>item.id===chatId)
+    if(!target || readOnly) return false
+    if(!target.messages.some(item=>item.turnId===request)){
+      target.messages.push({role:'user',content:prompt,turnId:request},...updates.map(content=>({role:'user' as const,content})),
+        {role:'assistant',content:answer.content,reasoning:answer.reasoning})
+      if(target.draft===prompt) target.draft=''
+      delete target.lastRun
+    }
+    return save()
+  }
   return {
     get active() { return active },
     get bot() { return bot },
@@ -352,6 +365,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     get error() { return error },
     get memoryError() { return memory.error(bot) },
     get readOnly() { return readOnly },
-    save, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool, clearGoal,
+    save, saveRecovered, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool, clearGoal,
   }
 }
