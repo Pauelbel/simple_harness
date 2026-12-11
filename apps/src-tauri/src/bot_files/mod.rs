@@ -433,6 +433,60 @@ pub(super) fn execute(
 mod tests {
     use super::*;
     #[test]
+    fn scheduling_approval_does_not_reinstate_a_revoked_root() {
+        use crate::task_store::{BotContext, FolderGrant, Message, Snapshot, TaskStore};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store = TaskStore::in_app_data(root.clone());
+        let mut current = Policy {
+            ask: true,
+            roots: vec![Root {
+                path: root.to_string_lossy().into(),
+                writable: true,
+            }],
+        };
+        let snapshot = Snapshot {
+            model_id: "local".into(),
+            credential_target: None,
+            system_prompt: String::new(),
+            primary_folder: Some(root.clone()),
+            grants: vec![FolderGrant {
+                directory: root.clone(),
+                writable: true,
+            }],
+            ask_permission: true,
+            context_window: 8192,
+            output_limit: 4096,
+        };
+        let chats = ["chat".into()];
+        let task = store
+            .enqueue(
+                &BotContext {
+                    bot_id: "bot",
+                    chat_ids: &chats,
+                    snapshot: &snapshot,
+                },
+                &Message {
+                    chat_id: "chat",
+                    request_id: "fixture",
+                    text: "neutral permission fixture",
+                },
+            )
+            .unwrap();
+        store.claim("bot").unwrap().unwrap();
+        let first = store.current_run("bot", &task).unwrap().unwrap();
+        let request = store
+            .wait_for_permission(first, "check a local grant")
+            .unwrap();
+        current.roots.clear();
+        store.decide(request, None).unwrap();
+        let resumed = store.claim("bot").unwrap().unwrap();
+        assert_eq!(resumed.task_id, task);
+        assert_eq!(resumed.snapshot, snapshot);
+        assert!(!folder_allows(&current, &root, true));
+    }
+
+    #[test]
     fn most_specific_grant_denies_writes_and_does_not_authorize_siblings() {
         let policy = Policy {
             ask: false,

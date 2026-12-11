@@ -340,6 +340,15 @@ impl TaskStore {
             context_window: 8192,
             output_limit: 4096,
         };
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND chat_id=?2
+            AND status IN ('running','waiting_permission','approved'))",
+            params![binding.bot_id, binding.chat_id],
+            |r| r.get(0),
+        )?;
+        if active {
+            return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
+        }
         let id: Option<String> = tx.query_row(
             "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES (?1,?2,?3,?4,?5)
              ON CONFLICT(request_id) DO NOTHING RETURNING task_id",
@@ -485,7 +494,15 @@ impl TaskStore {
         if !self.0.try_exists()? {
             return Ok(None);
         }
-        Ok(self.open()?.query_row(
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 3 {
+            return Ok(None);
+        }
+        if version != 3 {
+            return Err("Unsupported task database version".into());
+        }
+        Ok(db.query_row(
             "SELECT request_id,status,COALESCE((SELECT MAX(attempt) FROM task_runs r WHERE r.task_id=t.task_id),0)
              FROM tasks t JOIN registered_chats USING(bot_id,chat_id) WHERE bot_id=?1 AND chat_id=?2 AND status IN ('queued','running','waiting_permission','approved')
              ORDER BY (status='running') DESC,position LIMIT 1",params![binding.bot_id,binding.chat_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
@@ -588,6 +605,18 @@ impl TaskStore {
     }
 
     pub fn finish(&self, bot_id: &str, task_id: &str, outcome: Outcome) -> Result<()> {
+        // The P1.2 API addresses only the original attempt.
+        let db = self.open()?;
+        let run: i64 = db.query_row(
+            "SELECT r.id FROM task_runs r JOIN tasks t USING(task_id)
+            WHERE bot_id=?1 AND task_id=?2 AND attempt=1",
+            params![bot_id, task_id],
+            |r| r.get(0),
+        )?;
+        self.finish_run(run, outcome)
+    }
+
+    pub fn finish_run(&self, run: i64, outcome: Outcome) -> Result<()> {
         let status = match outcome {
             Outcome::Completed => "completed",
             Outcome::Failed => "failed",
@@ -596,8 +625,9 @@ impl TaskStore {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if tx.execute(
-            "UPDATE tasks SET status=?3 WHERE bot_id=?1 AND task_id=?2 AND status='running'",
-            params![bot_id, task_id, status],
+            "UPDATE tasks SET status=?2 WHERE task_id=(SELECT task_id FROM task_runs WHERE id=?1 AND status='running') AND status='running'
+             AND (?2 != 'completed' OR NOT EXISTS(SELECT 1 FROM pending_updates p WHERE p.task_id=tasks.task_id AND delivered_run IS NULL))",
+            params![run,status],
         )? != 1
         {
             return Err("Task is not running for this bot".into());

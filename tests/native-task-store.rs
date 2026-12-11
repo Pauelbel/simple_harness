@@ -434,6 +434,8 @@ fn permission_boundary_preserves_attempts_updates_and_order() -> Result<()> {
     assert_eq!(reopened.claim("bot")?.unwrap().task_id, a);
     let second = reopened.current_run("bot", &a)?.unwrap();
     assert_ne!(run, second);
+    assert!(reopened.finish_run(run, Outcome::Failed).is_err());
+    assert!(reopened.finish_run(second, Outcome::Completed).is_err());
     assert!(reopened.take_updates(run).is_err());
     assert_eq!(reopened.take_updates(second)?, vec!["update"]);
     assert!(reopened.take_updates(second)?.is_empty());
