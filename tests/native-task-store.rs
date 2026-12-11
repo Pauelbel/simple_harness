@@ -528,6 +528,29 @@ fn registered_update_is_delivered_once_at_model_return() -> Result<()> {
 
 #[test]
 fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
+    // Only the child process terminates abruptly. The parent owns the temporary profile.
+    if let Some(directory) = std::env::var_os("HARNESS_TEST_MARKER_DIRECTORY") {
+        let directory = PathBuf::from(directory);
+        let store = TaskStore::in_app_data(directory.clone());
+        let task = store.claim("fixture")?.unwrap();
+        let run = store.current_run("fixture", &task.task_id)?.unwrap();
+        store.host_effect(
+            run,
+            "marker",
+            || Ok(()),
+            |_| unreachable!(),
+            |effect| {
+                if std::env::var_os("HARNESS_TEST_AFTER_WRITE").is_some() {
+                    use std::io::Write;
+                    let mut marker = fs::File::create_new(directory.join("marker"))?;
+                    marker.write_all(effect.as_bytes())?;
+                    marker.sync_all()?;
+                }
+                std::process::exit(42)
+            },
+        )?;
+        unreachable!();
+    }
     for after_write in [false, true] {
         let dir = tempfile::tempdir()?;
         let store = TaskStore::in_app_data(dir.path().into());
@@ -545,29 +568,33 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
                 text: "marker",
             },
         )?;
-        store.claim("fixture")?;
-        let run = store.current_run("fixture", &id)?.unwrap();
         let marker = dir.path().join("marker");
-        let crashed = std::panic::catch_unwind(|| {
-            let _ = store.host_effect(
-                run,
-                "marker",
-                || Ok(()),
-                |_| unreachable!(),
-                |effect| {
-                    if after_write {
-                        fs::write(&marker, effect)?;
-                    }
-                    panic!("interrupt before acknowledgement")
-                },
-            );
-        });
-        assert!(crashed.is_err());
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        child
+            .args([
+                "--exact",
+                "task_store::tests::reconciles_interrupted_local_marker_without_replay",
+            ])
+            .env("HARNESS_TEST_MARKER_DIRECTORY", dir.path())
+            .env_remove("HARNESS_TEST_AFTER_WRITE");
+        if after_write {
+            child.env("HARNESS_TEST_AFTER_WRITE", "1");
+        }
+        assert_eq!(child.status()?.code(), Some(42));
         let store = TaskStore::in_app_data(dir.path().into());
         let db = store.open()?;
         db.execute("UPDATE tasks SET status='queued' WHERE task_id=?1", [&id])?;
         store.claim("fixture")?;
         let run = store.current_run("fixture", &id)?.unwrap();
+        assert!(store
+            .host_effect(
+                run,
+                "marker",
+                || Err("Access revoked".into()),
+                |_| unreachable!(),
+                |_| unreachable!()
+            )
+            .is_err());
         let mut writes = 0;
         let value = store.host_effect(
             run,
@@ -591,6 +618,28 @@ fn reconciles_interrupted_local_marker_without_replay() -> Result<()> {
         )?;
         assert_eq!(writes, usize::from(!after_write));
         assert_eq!(fs::read_to_string(marker)?, value);
+        assert!(store
+            .host_effect(
+                run,
+                "ambiguous",
+                || Ok(()),
+                |_| unreachable!(),
+                |_| Err("No receipt".into())
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .host_effect(
+                    run,
+                    "ambiguous",
+                    || unreachable!(),
+                    |_| unreachable!(),
+                    |_| unreachable!()
+                )
+                .unwrap_err()
+                .to_string(),
+            "effect_unknown"
+        );
         assert_eq!(
             store.host_effect(
                 run,

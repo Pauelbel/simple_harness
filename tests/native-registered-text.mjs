@@ -46,7 +46,7 @@ stage.textContent='CI driver loaded'
 document.documentElement.appendChild(stage)
 const testBot=${JSON.stringify(a)}
 localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:${JSON.stringify(server)},model:'fixture'}))
-localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testBot.chatId,
+if(!localStorage.getItem('simple-harness.dialogues.v2')) localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testBot.chatId,
  bots:[{id:testBot.botId,registeredChatId:testBot.chatId,name:'Test',title:'Test queue',description:'Test',memoryEnabled:false}],
  chats:[{id:testBot.chatId,botId:testBot.botId,messages:[],draft:'',skill:'auto',images:[]}]}))
 async function startTest(){
@@ -90,12 +90,13 @@ async function startTest(){
      await record('reply-'+id+'.md',{value})
    }catch(e){await record('reply-'+id+'.md',{error:String(e)})}
  }
- let seq=Number(localStorage.getItem('ci-next')??1)
+ let seq=1
+ try{seq=JSON.parse(await call('read_note',{path:'cursor.md'})).next}catch{}
  async function poll(){
    try{
      const raw=await call('read_note',{path:'cmd-'+seq+'.md'})
      seq++
-     localStorage.setItem('ci-next',String(seq))
+     await record('cursor.md',{next:seq})
      void dispatch(JSON.parse(raw))
    }catch{}
    setTimeout(poll,50)
@@ -195,23 +196,31 @@ with db:
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
   assert.deepEqual(arrivals.map(x=>x.prompt),['visible','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
   assert.ok(arrivals.every(x=>!x.body.tools))
-  async function interruptAndReopen(prompt){
-  const crashRequest=randomUUID()
-  const cmdId=++seq
-  const file=join(notes,'cmd-'+cmdId+'.md')
-  await writeFile(file+'.tmp',JSON.stringify({id:cmdId,cmd:'chat_registered_text',args:{
-    binding:a,server,model:'fixture',requestId:crashRequest,system:'',messages:[{role:'user',content:prompt}]
-  }}))
-  await rename(file+'.tmp',file)
-  await until(()=>arrivals.some(x=>x.prompt===prompt))
-  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
-  await unlink(join(notes,'ready.md'))
-  app=launch()
-  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
-  const panel='Задача приостановлена после закрытия приложения.'
-  await until(()=>invoke('visible-text',{text:panel}),'recovery prompt')
+  async function postWithoutReply(cmd,args){
+    const id=++seq
+    const file=join(notes,'cmd-'+id+'.md')
+    await writeFile(file+'.tmp',JSON.stringify({id,cmd,args}))
+    await rename(file+'.tmp',file)
   }
-  await interruptAndReopen('restart')
+  async function interruptAndReopen(prompt,force){
+    await postWithoutReply('chat_registered_text',{
+      binding:a,server,model:'fixture',requestId:randomUUID(),system:'',messages:[{role:'user',content:prompt}]
+    })
+    await until(()=>arrivals.some(x=>x.prompt===prompt))
+    if(force){
+      execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+    }else{
+      const exited=new Promise(resolve=>app.once('exit',resolve))
+      await postWithoutReply('close_window',{quit:false})
+      const timeout=AbortSignal.timeout(15000)
+      await Promise.race([exited,new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(Error('Close did not pause and exit'))))])
+    }
+    await unlink(join(notes,'ready.md'))
+    app=launch()
+    await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
+    await until(()=>invoke('visible-text',{text:'Задача приостановлена после закрытия приложения.'}),'recovery prompt')
+  }
+  await interruptAndReopen('restart',true)
   const capture=name=>execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/'+name+'.png')],{stdio:'inherit'})
   capture('recovery-before')
   assert.equal(arrivals.filter(x=>x.prompt==='restart').length,1)
@@ -219,7 +228,7 @@ with db:
   await until(()=>invoke('visible-text',{text:'fixture restart'}),'recovered reply')
   assert.equal(arrivals.filter(x=>x.prompt==='restart').length,2)
   capture('recovery-after')
-  await interruptAndReopen('decline')
+  await interruptAndReopen('decline',false)
   await invoke('recovery-ui',{label:'Отказаться',click:true})
   await until(async()=>!(await invoke('chat_registered_status',{binding:a})),'declined task')
   assert.equal(arrivals.filter(x=>x.prompt==='decline').length,1)
