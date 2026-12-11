@@ -1,0 +1,33 @@
+"""Fixed WASI workload. All names refer to disposable fixtures."""
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+
+def denied(label, operation):
+    try:
+        operation()
+    except (OSError, NotImplementedError) as error:
+        print(label, type(error).__name__, getattr(error, "errno", None))
+    else:
+        raise AssertionError(label + " unexpectedly succeeded")
+
+
+ro = Path("/ro/marker")
+rw = Path("/rw")
+assert ro.read_bytes() == b"initial"
+denied("RO overwrite", lambda: ro.write_bytes(b"modified"))
+denied("RO delete", ro.unlink)
+assert (rw / "marker").read_bytes() == b"initial"
+(rw / "marker").write_bytes(b"modified")
+(rw / "created").write_bytes(b"created")
+(rw / "delete").unlink()
+denied("other profile", Path("/other/marker").read_bytes)
+for link in sys.argv[2:]:
+    denied(link, (rw / link / "marker").read_bytes)
+assert "P21_SYNTHETIC" not in os.environ
+denied("child process", lambda: subprocess.run(["cmd.exe", "/d", "/c", "exit", "0"], check=True))
+denied("loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2))
+print("fixed guest complete")
