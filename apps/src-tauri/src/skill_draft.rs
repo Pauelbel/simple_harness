@@ -73,6 +73,81 @@ impl TaskStore {
     }
 }
 
+// An in-process, single-use review. No command or model tool can construct it.
+pub(crate) struct SkillCandidate {
+    owner: String,
+    checkpoint: String,
+    draft: SkillDraft,
+}
+
+const CATALOG: &str = "CREATE TABLE IF NOT EXISTS local_text_skill_versions (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, contract INTEGER NOT NULL CHECK(contract=1),
+    name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL
+)";
+
+impl TaskStore {
+    pub(crate) fn prepare_skill_candidate(&self, owner: &ChatBinding) -> Result<SkillCandidate> {
+        let draft = self.skill_draft(owner)?.ok_or("No skill draft")?;
+        if draft.body.trim().is_empty() {
+            return Err("Empty skill instruction".into());
+        }
+        Ok(SkillCandidate {
+            owner: owner.bot_id.clone(),
+            checkpoint: uuid::Uuid::new_v4().to_string(),
+            draft,
+        })
+    }
+
+    pub(crate) fn decide_skill_candidate(
+        &self,
+        owner: &ChatBinding,
+        candidate: SkillCandidate,
+        decision: PermissionDecision,
+    ) -> Result<bool> {
+        let PermissionDecision::Approved { checkpoint } = decision else {
+            return Ok(false);
+        };
+        if owner.bot_id != candidate.owner || checkpoint != candidate.checkpoint {
+            return Err("Wrong skill approval".into());
+        }
+        let mut db =
+            Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let draft = candidate.draft;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_skill_drafts JOIN registered_chats USING(bot_id)
+             WHERE bot_id=?1 AND chat_id=?2 AND name=?3 AND description=?4 AND body=?5)",
+            params![
+                owner.bot_id,
+                owner.chat_id,
+                draft.name,
+                draft.description,
+                draft.body
+            ],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Err("Skill draft changed or chat is unavailable".into());
+        }
+        tx.execute_batch(CATALOG)?;
+        let inserted = tx.execute(
+            "INSERT INTO local_text_skill_versions(id,owner,contract,name,description,body)
+             SELECT ?1,?2,1,?3,?4,?5 WHERE NOT EXISTS (
+             SELECT 1 FROM local_text_skill_versions WHERE owner=?2 AND contract=1
+             AND name=?3 AND description=?4 AND body=?5)",
+            params![
+                checkpoint,
+                owner.bot_id,
+                draft.name,
+                draft.description,
+                draft.body
+            ],
+        )?;
+        tx.commit()?;
+        Ok(inserted == 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +178,87 @@ mod tests {
         store.save_skill_draft(&sibling, &draft)?;
         let reopened = TaskStore::in_app_data(dir.path().into());
         assert_eq!(reopened.skill_draft(&a)?, Some(draft));
+        Ok(())
+    }
+    #[test]
+    fn catalog_requires_exact_owner_decision_and_preserves_versions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = TaskStore::in_app_data(dir.path().into());
+        let a = store
+            .register_new_bot(|| Ok(Some(dir.path().into())))?
+            .unwrap();
+        let b = store
+            .register_new_bot(|| Ok(Some(dir.path().into())))?
+            .unwrap();
+        let mut draft = SkillDraft {
+            name: "Fixture".into(),
+            description: "Text".into(),
+            body: "one".into(),
+        };
+        store.save_skill_draft(&a, &draft)?;
+        let prepare = || store.prepare_skill_candidate(&a);
+        let approve = |binding: &ChatBinding, candidate: SkillCandidate| {
+            let checkpoint = candidate.checkpoint.clone();
+            store.decide_skill_candidate(
+                binding,
+                candidate,
+                PermissionDecision::Approved { checkpoint },
+            )
+        };
+        let denied = prepare()?;
+        let checkpoint = denied.checkpoint.clone();
+        assert!(!store.decide_skill_candidate(
+            &a,
+            denied,
+            PermissionDecision::Denied {
+                checkpoint,
+                reason: "no".into()
+            }
+        )?);
+        assert!(approve(&b, prepare()?).is_err());
+        assert!(store
+            .decide_skill_candidate(
+                &a,
+                prepare()?,
+                PermissionDecision::Approved {
+                    checkpoint: "wrong".into()
+                }
+            )
+            .is_err());
+        let stale = prepare()?;
+        draft.body = "two".into();
+        store.save_skill_draft(&a, &draft)?;
+        assert!(approve(&a, stale).is_err());
+        let db = store.open()?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='local_text_skill_versions'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        let first = prepare()?;
+        let id = first.checkpoint.clone();
+        assert!(approve(&a, first)?);
+        assert!(!approve(&a, prepare()?)?);
+        draft.body = "three".into();
+        store.save_skill_draft(&a, &draft)?;
+        assert!(approve(&a, prepare()?)?);
+        assert_eq!(
+            db.query_row(
+                "SELECT body FROM local_text_skill_versions WHERE id=?1 AND contract=1",
+                [id],
+                |r| r.get::<_, String>(0)
+            )?,
+            "two"
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM local_text_skill_versions", [], |r| {
+                r.get::<_, i64>(0)
+            })?,
+            2
+        );
         Ok(())
     }
 }
