@@ -27,6 +27,7 @@ tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14"
 tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 walkdir = "2.5"
 rusqlite = { version = "0.37", features = ["bundled"] }
 base64 = { version = '0.23', optional = true }

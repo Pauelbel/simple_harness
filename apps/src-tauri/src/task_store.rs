@@ -50,6 +50,13 @@ pub struct QueuedTask {
     pub snapshot: Snapshot,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatBinding {
+    pub bot_id: String,
+    pub chat_id: String,
+}
+
 pub enum Outcome {
     Completed,
     Failed,
@@ -76,6 +83,7 @@ impl TaskStore {
     fn open(&self) -> Result<Connection> {
         fs::create_dir_all(self.0.parent().ok_or("Missing app data directory")?)?;
         let mut db = Connection::open(&self.0)?;
+        db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version == 0 {
@@ -107,11 +115,67 @@ impl TaskStore {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version=1")?;
-        } else if version != 1 {
+        } else if version != 1 && version != 2 {
             return Err("Unsupported task database version".into());
+        }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE registered_bots (
+                    bot_id TEXT PRIMARY KEY NOT NULL, primary_folder TEXT NOT NULL
+                 );
+                 CREATE TABLE registered_chats (
+                    chat_id TEXT PRIMARY KEY NOT NULL,
+                    bot_id TEXT NOT NULL REFERENCES registered_bots(bot_id)
+                 );
+                 PRAGMA user_version=2;",
+            )?;
         }
         tx.commit()?;
         Ok(db)
+    }
+
+    // Called only by the native folder-picker handler. A binding grants no file access.
+    pub(crate) fn register_new_bot(
+        &self,
+        pick: impl FnOnce() -> Result<Option<PathBuf>>,
+    ) -> Result<Option<ChatBinding>> {
+        let Some(folder) = pick()? else {
+            return Ok(None);
+        };
+        let folder = folder.to_str().ok_or("Invalid primary folder")?;
+        let binding = ChatBinding {
+            bot_id: uuid::Uuid::new_v4().to_string(),
+            chat_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO registered_bots VALUES (?1,?2)",
+            params![binding.bot_id, folder],
+        )?;
+        tx.execute(
+            "INSERT INTO registered_chats VALUES (?1,?2)",
+            params![binding.chat_id, binding.bot_id],
+        )?;
+        tx.commit()?;
+        Ok(Some(binding))
+    }
+
+    pub(crate) fn register_sibling_chat(&self, existing: &ChatBinding) -> Result<ChatBinding> {
+        let db = self.open()?;
+        let chat_id = uuid::Uuid::new_v4().to_string();
+        let count = db.execute(
+            "INSERT INTO registered_chats(chat_id,bot_id)
+             SELECT ?1,bot_id FROM registered_chats WHERE chat_id=?2 AND bot_id=?3",
+            params![chat_id, existing.chat_id, existing.bot_id],
+        )?;
+        if count != 1 {
+            return Err("Unknown bot/chat binding".into());
+        }
+        Ok(ChatBinding {
+            chat_id,
+            bot_id: existing.bot_id.clone(),
+        })
     }
 
     pub fn enqueue(&self, owner: &BotContext, message: &Message) -> Result<String> {

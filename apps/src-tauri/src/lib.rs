@@ -106,6 +106,10 @@ pub fn run() {
                     #[cfg(windows)]
                     bot_files::chat_choose_file_root,
                     #[cfg(windows)]
+                    bot_files::chat_register_new_bot,
+                    #[cfg(windows)]
+                    bot_files::chat_register_sibling,
+                    #[cfg(windows)]
                     bot_files::chat_save_file_policy,
                     #[cfg(windows)]
                     bot_files::chat_decide_file_approval,

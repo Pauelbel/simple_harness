@@ -248,3 +248,45 @@ fn migration_preserves_the_p11_row_and_identity() -> Result<()> {
     assert!(store.claim("legacy")?.is_none());
     Ok(())
 }
+
+#[test]
+fn native_registration_keeps_folder_and_membership_without_creating_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    assert!(store.register_new_bot(|| Ok(None))?.is_none());
+    assert!(store
+        .register_new_bot(|| Err("invalid selection".into()))
+        .is_err());
+    assert!(!store.0.exists());
+    let a = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let b = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    let store = TaskStore::in_app_data(dir.path().into());
+    let sibling = store.register_sibling_chat(&a)?;
+    assert_ne!(sibling.chat_id, a.chat_id);
+    assert_eq!(sibling.bot_id, a.bot_id);
+    for bot_id in [b.bot_id, "legacy".into()] {
+        assert!(store
+            .register_sibling_chat(&ChatBinding {
+                bot_id,
+                chat_id: a.chat_id.clone()
+            })
+            .is_err());
+    }
+    let db = store.open()?;
+    let folder: String = db.query_row(
+        "SELECT primary_folder FROM registered_bots JOIN registered_chats USING(bot_id) WHERE chat_id=?1",
+        [sibling.chat_id], |row| row.get(0)
+    )?;
+    assert_eq!(Path::new(&folder), dir.path());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM registered_chats", [], |r| r
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert!(store.claim(&a.bot_id)?.is_none());
+    Ok(())
+}
