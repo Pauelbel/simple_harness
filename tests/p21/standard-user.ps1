@@ -26,6 +26,12 @@ try {
     $proc = Start-Process $python -Credential $credential -LoadUserProfile -WorkingDirectory $root -PassThru -Wait `
         -ArgumentList "-I `"$check`" `"$data`" $sid" -RedirectStandardOutput "$root/out" -RedirectStandardError "$root/err"
     Get-Content "$root/out", "$root/err"
+    # Retain the measured token and link outcomes in the job's Checks API record.
+    foreach ($line in (Get-Content "$root/out")) {
+        if ($line -match 'admin token:|^fixture user created |^symlink creation unavailable:|^host verified:') {
+            Write-Output "::notice::$line"
+        }
+    }
     if ($proc.ExitCode -ne 0) { throw "Standard-user host exited $($proc.ExitCode)" }
 } finally {
     Remove-LocalUser -SID $user.SID
