@@ -2,7 +2,8 @@ use super::*;
 #[test]
 fn wheel_is_project_local_and_can_be_reused_after_install() {
     let project = tempfile::tempdir().unwrap();
-    let path = clean(project.path().to_str().unwrap()).unwrap();
+    let full = fs::canonicalize(project.path()).unwrap();
+    let path = clean(full.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap();
     let name = "fixture-1.0-py3-none-any.whl";
     let data = b"PK\x03\x04fixture";
     assert!(install(&path, name, data, &|_| false).is_err());
