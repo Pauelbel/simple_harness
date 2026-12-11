@@ -251,7 +251,11 @@ with db:
   assert.equal(await invoke('send-from-form'),'fixture visible')
   const selectedAtEnqueue=message=>{
     const conn=new DatabaseSync(db,{readOnly:true})
-    try { return JSON.parse(conn.prepare('SELECT snapshot FROM tasks WHERE message=? AND bot_id=?').get(message,a.botId).snapshot).text_skill_versions }
+    try {
+      const rows=conn.prepare("SELECT snapshot FROM tasks WHERE bot_id=? AND chat_id=? AND json_extract(message,'$[#-1].content')=?").all(a.botId,a.chatId,message)
+      assert.equal(rows.length,1,'Expected one registered task for '+message)
+      return JSON.parse(rows[0].snapshot).text_skill_versions
+    }
     finally {conn.close()}
   }
   assert.deepEqual(selectedAtEnqueue('visible'),[secondVersion])
