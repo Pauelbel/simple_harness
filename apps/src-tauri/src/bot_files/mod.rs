@@ -120,10 +120,11 @@ impl Service {
         if accepted && !stopped() {
             Ok(())
         } else {
-            Err("Изменение не подтверждено и не выполнено.".into())
+            Err(DENIED.into())
         }
     }
 }
+pub(crate) const DENIED: &str = "Изменение не подтверждено и не выполнено.";
 fn valid_bot(bot: &str) -> bool {
     bot.len() == 36 && bot.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
 }

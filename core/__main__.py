@@ -3,7 +3,7 @@
 import json
 import sys
 
-from .bots.agent_loop import DEFAULT_MODEL_STEPS, run
+from .bots.agent_loop import run
 from .bots.events import Event
 from .bots.models import ToolCall
 from .bots.permissions import Permissions
@@ -31,6 +31,11 @@ def complete(messages):
     return response["content"]
 
 
+def summarize(messages):
+    send("model", messages=messages, summary=True)
+    return receive()["content"]
+
+
 def publish(event: Event):
     details = {"tool": event.tool, "callId": event.call_id} if event.tool else {}
     send("event", session=event.session, kind=event.kind, **details)
@@ -46,6 +51,9 @@ def main():
             "При необходимости напиши Python-скрипт. Проверяй результат по данным задачи. "
             "Когда проверенный способ стоит повторять, предложи сохранить краткую инструкцию "
             "в файл *.skill.md проекта через write_file: приложение покажет её пользователю. "
+            "После каждого результата выполняй следующий доступный шаг самостоятельно. "
+            "Когда результат готов, сообщи его. Если нужны данные пользователя, кратко укажи, "
+            "что уже выполнено, и задай конкретный вопрос. "
             "Уважай отказ и продолжай только разрешёнными действиями."
         )
     registry = Registry()
@@ -58,13 +66,14 @@ def main():
         registry.register(name, broker(name))
     answer = run(session, complete, registry, Permissions(allowed), publish,
                  goal_review_budget=request.get("goalReviewBudget", 0),
-                 max_model_steps=request.get("maxModelSteps", DEFAULT_MODEL_STEPS))
+                 max_model_steps=request.get("maxModelSteps"), context_budget=request.get("contextBudget", 0),
+                 summarize=summarize, summary_budget=request.get("summaryBudget", 0))
     send("result", content=answer)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, TypeError, RuntimeError, PermissionError):
-        send("error")
+    except (ValueError, KeyError, TypeError, RuntimeError, PermissionError) as error:
+        send("error", message=str(error)[:500])
         sys.exit(1)

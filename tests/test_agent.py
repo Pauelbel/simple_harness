@@ -43,10 +43,22 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.calls, [])
             self.assertEqual(self.session.status, "failed")
 
-    def test_loop_limit(self):
-        with self.assertRaises(RuntimeError):
-            self.execute(lambda _: ToolCall("lookup", {"word": "a"}), ["lookup"])
+    def test_repeated_actions_without_progress_stop_with_the_last_observation(self):
+        report = self.execute(lambda _: ToolCall("lookup", {"word": "a"}), ["lookup"])
+        self.assertIn("найдено", report)
         self.assertLessEqual(len(self.calls), 8)
+
+    def test_runs_past_multiple_eight_call_boundaries_until_a_question_or_result(self):
+        for final in ("Проверены все части.", "Какой лист использовать для итогов?"):
+            self.setUp()
+            def model(messages):
+                index = len(self.calls)
+                self.assertIn(self.session.messages[0], messages)
+                if index == 25:
+                    return final
+                return ToolCall("lookup", {"word": str(index)}, f"part-{index}")
+            self.assertEqual(self.execute(model, ["lookup"]), final)
+            self.assertEqual(self.calls, list(map(str, range(25))))
 
     def test_goal_review_gives_the_model_one_chance_to_finish_an_unchecked_step(self):
         replies = iter(["Проверю.", ToolCall("lookup", {"word":"пример"}), "Проверено."])

@@ -44,6 +44,8 @@ await writeFile(note,'FIXTURE-ALPHA')
 await writeFile(config,'FIXTURE-ALPHA')
 await writeFile(outside,'OUTSIDE-MARKER')
 const requests=[]
+const waitingForStop=Promise.withResolvers()
+const cancelledRequest=Promise.withResolvers()
 const recipePath=join(allowed,'count.tool.json')
 const recipe={description:'Count lines',steps:[{op:'count_lines'}],example:{input:'a\nb',expected:'2'}}
 const wheelUrl='https://files.pythonhosted.org/packages/45/7f/0e961cf3908bc4c1c3e027de2794f867c6c89fb4916fc7dba295a0e80a2d/boltons-25.0.0-py3-none-any.whl'
@@ -67,7 +69,23 @@ const server=createServer(async (req,res)=>{
   const last=body.messages?.at(-1)
   let message={content:'Terminal answer'}
   const tool=(name,args)=>({tool_calls:[{id:name,type:'function',function:{name,arguments:JSON.stringify(args)}}]})
-  if(prior==='/цель Verify fixture') message={content:'Проверю файл.'}
+  if(body.messages?.[0]?.content?.startsWith('Обнови краткую рабочую сводку')) message={content:'Прочитаны предыдущие части, учтены решения о доступе.'}
+  else if(prior==='Process thirty parts' || prior==='Stop during continuation') {
+    const part=last.role==='tool' ? Number(last.tool_call_id.split('-')[1])+1 : 1
+    if(prior==='Stop during continuation' && part===9) {
+      res.once('close',cancelledRequest.resolve)
+      waitingForStop.resolve()
+      return
+    }
+    if(part>30) message={content:'Какой раздел включить в итоговый отчёт?'}
+    else {
+      message=part===9 || part===10
+        ? tool('edit_file',{path:config,old:'FIXTURE-ALPHA',replacement:'Unapproved change'})
+        : tool('read_file',{path:note,offset:part-1,count:1})
+      message.tool_calls[0].id='part-'+part
+    }
+  }
+  else if(prior==='/цель Verify fixture') message={content:'Проверю файл.'}
   else if(prior?.startsWith('Сверь ответ') && last.role==='user') message=tool('read_file',{path:note,offset:0,count:50})
   else if(prior==='Learn counter' && last?.role!=='tool') message=tool('write_file',{path:recipePath,content:JSON.stringify(recipe)})
   else if(prior==='Learn counter' && last.tool_call_id==='write_file') message=tool('run_text_tool',{path:recipePath,input:'p\nq\nr'})
@@ -281,6 +299,15 @@ try {
   await approval.getByText(/GET https:\/\/pypi.org/).waitFor()
   await button('Отказать').click()
   await page.locator('.answer').last().getByText(/не подтверждено/).waitFor()
+  await send('Process thirty parts')
+  await approval.getByText(/Unapproved change/).waitFor()
+  await button('Отказать').click()
+  await page.locator('.answer').last().getByText('Какой раздел включить в итоговый отчёт?').waitFor({timeout:30000})
+  const parts=requests.filter(r=>r.messages?.findLast(m=>m.role==='user')?.content==='Process thirty parts')
+  assert.equal(parts.length,31)
+  assert.ok(parts.every(r=>r.tools?.length && r.messages.length<=54))
+  assert.ok(parts.some(r=>r.messages.some(m=>m.content?.startsWith('Сводка работы по текущей задаче:'))))
+  assert.equal(await readFile(config,'utf8'),'FIXTURE-ALPHA')
   if (process.env.HARNESS_VERIFY_PYTHON === '1') {
     for (const [task,preview,expected] of [
       ['Set up sandbox','python.org/ftp/python','Изолированный Python готов'],
@@ -303,6 +330,14 @@ try {
     await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'),{},{timeout:45000})
     assert.match(await page.locator('.answer').last().innerText(),/Внешние данные.*boltons/s)
   }
+  await send('Stop during continuation')
+  const timeout=AbortSignal.timeout(30000)
+  const expired=new Promise((_,reject)=>timeout.addEventListener('abort',()=>reject(timeout.reason),{once:true}))
+  await Promise.race([waitingForStop.promise,expired])
+  await button('Остановить ответ').click()
+  await Promise.race([cancelledRequest.promise,expired])
+  await page.waitForFunction(()=>!document.querySelector('.answer[aria-busy=true]'))
+  assert.equal(requests.filter(r=>r.messages?.findLast(m=>m.role==='user')?.content==='Stop during continuation').length,9)
   console.log('Native: scoped read, outside denial, edit decision, protected config and revocation passed.')
 } finally {
   if(app.exitCode===null && app.signalCode===null)app.kill()

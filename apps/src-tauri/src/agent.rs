@@ -16,7 +16,6 @@ use tauri::{AppHandle, Emitter, Manager};
 const FAILED: &str = "Ядро агента не ответило. Повторите отправку.";
 const STOPPED: &str = "Приложение завершает работу.";
 const MAX_FRAME: u64 = 1024 * 1024;
-const MAX_MODEL_STEPS: usize = 9;
 
 #[derive(Default)]
 struct Active {
@@ -76,6 +75,8 @@ enum Frame {
     },
     Model {
         messages: Vec<Value>,
+        #[serde(default)]
+        summary: bool,
     },
     Tool {
         name: String,
@@ -83,6 +84,9 @@ enum Frame {
     },
     Result {
         content: String,
+    },
+    Error {
+        message: String,
     },
 }
 
@@ -164,24 +168,42 @@ pub fn reply(
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
-    // Reserve room for the tool schemas and the provider envelope before adding a goal review.
-    let review_budget = if !schema.is_empty() && stream.as_ref().is_some_and(|s| s.review_goal) {
-        options.as_ref().map_or(0, |(_, _, maximum, _)| {
-            maximum.saturating_sub(json!(schema).to_string().len() + 2048)
-        })
+    let temperature = stream.as_ref().and_then(|s| s.temperature);
+    let (context_budget, summary_budget) = match &options {
+        Some((_, _, maximum, reserve)) if !schema.is_empty() => {
+            let name = model.as_deref().ok_or("Сначала выберите модель.")?;
+            let budget = |tools: &[Value], output| {
+                crate::models::tool_requests::message_budget(
+                    name,
+                    tools,
+                    output,
+                    *maximum,
+                    temperature,
+                )
+            };
+            (
+                budget(&schema, *reserve)?,
+                budget(&[], (*reserve).min(1024))?,
+            )
+        }
+        _ => (0, 0),
+    };
+    let review_budget = if stream.as_ref().is_some_and(|s| s.review_goal) {
+        context_budget
     } else {
         0
     };
     write_frame(
         &mut input,
-        &json!({"session": session, "messages": messages, "tools":names, "goalReviewBudget":review_budget, "maxModelSteps": if schema.is_empty() {1} else {MAX_MODEL_STEPS}}),
+        &json!({"session": session, "messages": messages, "tools":names, "goalReviewBudget":review_budget,
+            "contextBudget":context_budget,"summaryBudget":summary_budget,
+            "maxModelSteps":schema.is_empty().then_some(1)}),
     )?;
     let server = Arc::new(server);
-    let temperature = stream.as_ref().and_then(|s| s.temperature);
     let mut provider = Some((Arc::clone(&server), model.clone(), images, stream));
-    let mut model_steps = 0;
-    let mut tool_steps = 0;
+    let mut tool_steps = 0_u64;
     let mut changed = HashSet::new();
+    let mut denied = HashSet::new();
     let mut requested = false;
     let mut reasoning = None;
     let mut pending_call = None;
@@ -210,12 +232,11 @@ pub fn reply(
                     json!({"session": id, "runId":options.as_ref().map(|(_,run,_,_)|run),"kind": kind, "tool":tool,"callId":call_id}),
                 );
             }
-            Frame::Model { messages } if !schema.is_empty() && model_steps < MAX_MODEL_STEPS => {
+            Frame::Model { messages, summary } if !schema.is_empty() && pending_call.is_none() => {
                 requested = true;
-                model_steps += 1;
                 let (_, _, maximum, reserve) = options.as_ref().ok_or(FAILED)?;
                 let (maximum, reserve) = (*maximum, *reserve);
-                let schemas = schema.clone();
+                let schemas = if summary { vec![] } else { schema.clone() };
                 let server = Arc::clone(&server);
                 let name = model.clone().ok_or("Сначала выберите модель.")?;
                 let handle = tauri::async_runtime::spawn(async move {
@@ -224,9 +245,8 @@ pub fn reply(
                         &name,
                         &messages,
                         &schemas,
-                        reserve,
+                        if summary { reserve.min(1024) } else { reserve },
                         maximum,
-                        model_steps == MAX_MODEL_STEPS,
                         temperature,
                     )
                     .await
@@ -241,9 +261,7 @@ pub fn reply(
                 pending_call = frame.get("call").cloned();
                 write_frame(&mut input, &frame)?;
             }
-            Frame::Tool { name, arguments }
-                if !schema.is_empty() && tool_steps < MAX_MODEL_STEPS - 1 =>
-            {
+            Frame::Tool { name, arguments } if !schema.is_empty() => {
                 tool_steps += 1;
                 let (bot, id, _, _) = options.as_ref().ok_or(FAILED)?;
                 let token = format!("{id}:{tool_steps}");
@@ -256,13 +274,20 @@ pub fn reply(
                     name.as_str(),
                     "write_file" | "edit_file" | "create_directory"
                 );
-                let result = if mutation && !changed.insert(call.to_string()) {
+                let signature =
+                    crate::validation::hex_digest(&serde_json::to_vec(&call).map_err(|_| FAILED)?);
+                let result = if denied.contains(&signature) {
+                    Err(crate::bot_files::DENIED.into())
+                } else if mutation && !changed.insert(signature.clone()) {
                     Err("То же изменение уже запрашивалось в этом запуске.".into())
                 } else {
                     crate::bot_files::execute(&app, bot, &token, call, &|| {
                         run.as_ref().is_some_and(|run| run.stopped())
                     })
                 };
+                if matches!(&result, Err(error) if error == crate::bot_files::DENIED) {
+                    denied.insert(signature);
+                }
                 let status = if result.is_ok() {
                     "completed"
                 } else {
@@ -276,7 +301,10 @@ pub fn reply(
                 let content = result.unwrap_or_else(|e| format!("Действие не выполнено: {e}"));
                 write_frame(&mut input, &json!({"result":content}))?;
             }
-            Frame::Model { messages } if !requested => {
+            Frame::Model {
+                messages,
+                summary: false,
+            } if !requested && schema.is_empty() => {
                 let messages: Vec<ChatMessage> = messages
                     .into_iter()
                     .map(serde_json::from_value)
@@ -320,9 +348,10 @@ pub fn reply(
                 reasoning = details;
                 write_frame(&mut input, &json!({"content": content}))?;
             }
-            Frame::Result { content } if requested => {
+            Frame::Result { content } if requested && pending_call.is_none() => {
                 return Ok(ModelReply::Answer { content, reasoning })
             }
+            Frame::Error { message } => return Err(message),
             _ => return Err(FAILED.into()),
         }
     }

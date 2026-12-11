@@ -2,6 +2,38 @@
 use super::{http_client, label_ok, model_json, server::Server, split_answer, Result};
 use serde_json::{json, Value};
 
+fn request_body(
+    model: &str,
+    messages: &[Value],
+    tools: &[Value],
+    reserve: usize,
+    temperature: Option<f64>,
+) -> Value {
+    let mut body = super::completion_body(model, &json!(messages), reserve, false, temperature);
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+        body["parallel_tool_calls"] = json!(false);
+    }
+    body
+}
+
+pub(crate) fn message_budget(
+    model: &str,
+    tools: &[Value],
+    reserve: usize,
+    maximum: usize,
+    temperature: Option<f64>,
+) -> Result<usize> {
+    let overhead = request_body(model, &[], tools, reserve, temperature)
+        .to_string()
+        .len()
+        - 2;
+    maximum
+        .checked_sub(overhead)
+        .filter(|space| *space > 0)
+        .ok_or_else(|| "Для инструментов требуется большее окно модели.".to_owned())
+}
+
 pub(crate) async fn request(
     server: &Server,
     model: &str,
@@ -9,7 +41,6 @@ pub(crate) async fn request(
     tools: &[Value],
     reserve: usize,
     maximum: usize,
-    final_step: bool,
     temperature: Option<f64>,
 ) -> Result<Value> {
     if !server.is_local_http() {
@@ -26,11 +57,7 @@ pub(crate) async fn request(
     {
         return Err("Неверные параметры вызова инструментов.".into());
     }
-    let mut body = super::completion_body(model, &json!(messages), reserve, false, temperature);
-    if !final_step {
-        body["tools"] = json!(tools);
-        body["parallel_tool_calls"] = json!(false);
-    }
+    let body = request_body(model, messages, tools, reserve, temperature);
     if body.to_string().len() > maximum {
         return Err("Схемы и результаты инструментов не помещаются в рабочее окно.".into());
     }
@@ -47,9 +74,6 @@ pub(crate) async fn request(
         .as_array()
         .filter(|calls| !calls.is_empty())
     {
-        if final_step {
-            return Err("Исчерпан лимит действий. Проверьте журнал перед продолжением.".into());
-        }
         if calls.len() != 1 {
             return Err("Модель должна запрашивать один инструмент за шаг.".into());
         }
