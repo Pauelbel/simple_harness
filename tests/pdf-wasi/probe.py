@@ -62,7 +62,7 @@ def fixture():
     return bytes(pdf)
 
 
-def worker(root):
+def worker(root, cache=False):
     if resource.getrlimit(resource.RLIMIT_AS) != (HOST_BYTES, HOST_BYTES):
         raise RuntimeError("missing host address-space limit")
     from wasi_python import Grant, run
@@ -71,7 +71,7 @@ def worker(root):
                  grants=[Grant(selected,'/selected'), Grant(trusted,'/trusted')],
                  import_path=['/trusted/'+WHEEL], env={}, fuel=5_000_000_000,
                  deadline_s=20, memory_bytes=384*1024*1024, output_bytes=4096,
-                 cache_dir=False)
+                 cache_dir=cache)
     if result.exit_code or result.trapped or any(result.truncated):
         raise RuntimeError((result.exit_code, result.trapped, result.truncated, result.stderr[-1000:]))
     assert json.loads(result.stdout) == [12, 'late quartz sample']
