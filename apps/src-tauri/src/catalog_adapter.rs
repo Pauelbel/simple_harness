@@ -37,6 +37,55 @@ fn decode(
 }
 
 impl TaskStore {
+    // Called by the native owner of the running attempt before handing it off.
+    // The normal registered route remains text-only until native acceptance.
+    pub(crate) fn review_catalog_query(
+        &self,
+        app: &tauri::AppHandle,
+        binding: &ChatBinding,
+        task: &str,
+        run: i64,
+        query: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        if query.trim().is_empty()
+            || query.chars().count() > 160
+            || query.chars().any(char::is_control)
+        {
+            return Err("Недопустимый запрос поиска.".into());
+        }
+        let valid = |db: &Connection| -> rusqlite::Result<i64> {
+            db.query_row(
+                include_str!("catalog_review.sql"),
+                params![binding.bot_id, binding.chat_id, task, run],
+                |r| r.get(0),
+            )
+        };
+        valid(&self.open()?)?;
+        let approved = crate::bot_files::confirm_catalog(app, &binding.bot_id, query, stopped);
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        valid(&tx)?;
+        let detail: String = tx.query_row(
+            "SELECT json_object('scope','search_published_skills','query',?)",
+            [query],
+            |r| r.get(0),
+        )?;
+        let request = Self::record_permission_request(&tx, run, &detail)?;
+        let accepted = approved && !stopped();
+        Self::record_decision(
+            &tx,
+            request,
+            if accepted {
+                None
+            } else {
+                Some("Поиск не подтверждён.")
+            },
+        )?;
+        tx.commit()?;
+        Ok(accepted)
+    }
+
     pub(crate) fn dispatch_catalog_model(
         &self,
         db: Connection,

@@ -7,6 +7,7 @@
   let {title,record}:{title:(id:string)=>string; record:(event:Result)=>void}=$props()
   let queue=$state<Approval[]>([])
   let error=$state('')
+  let deciding=$state(false)
   let dialog:HTMLDialogElement
   const active=$derived(queue[0])
   function hide(token:string){
@@ -14,15 +15,22 @@
     if(!queue.length && dialog?.open) dialog.close()
   }
   async function decide(approved:boolean){
-    if(!active)return
+    if(!active || deciding)return
     const token=active.token
-    try {await invoke('chat_decide_file_approval',{token,approved});hide(token);error=''}
-    catch(e){error=String(e)}
+    deciding=true
+    try {
+      const accepted=await invoke<boolean>('chat_decide_file_approval',{token,approved})
+      hide(token)
+      error=accepted?'':'Запрос подтверждения истёк.'
+    }
+    catch(e){error=String(e)}finally{deciding=false}
   }
   onMount(()=>{
     if(!isTauri())return
     const events=[
       listen<Approval>('bot-file-approval', ({payload})=>{
+        if(queue.some(item=>item.token===payload.token))return
+        error=''
         queue=[...queue,payload]
         void tick().then(()=>{if(queue.length&&!dialog.open)dialog.showModal()})
       }),
@@ -40,8 +48,8 @@
     <p class="file-path">{active.path}</p>
     <pre>{active.change}</pre>
     {#if error}<p role="alert">{error}</p>{/if}
-    <footer><button type="button" class="button" onclick={()=>decide(false)}>Отказать</button>
-      <button type="button" class="button primary" onclick={()=>decide(true)}>Разрешить один раз</button></footer>
+    <footer><button disabled={deciding} type="button" class="button" onclick={()=>decide(false)}>Отказать</button>
+      <button disabled={deciding} type="button" class="button primary" onclick={()=>decide(true)}>Разрешить один раз</button></footer>
   {/if}
 </dialog>
 <style>

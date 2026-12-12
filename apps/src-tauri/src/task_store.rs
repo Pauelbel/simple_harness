@@ -1298,6 +1298,16 @@ impl TaskStore {
     pub fn wait_for_permission(&self, run_id: i64, checkpoint: &str) -> Result<i64> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let request = Self::record_permission_request(&tx, run_id, checkpoint)?;
+        tx.commit()?;
+        Ok(request)
+    }
+
+    fn record_permission_request(
+        tx: &rusqlite::Transaction<'_>,
+        run_id: i64,
+        checkpoint: &str,
+    ) -> Result<i64> {
         let task_id: String = tx.query_row(
             "SELECT task_id FROM task_runs WHERE id=?1 AND status='running'",
             [run_id],
@@ -1324,7 +1334,6 @@ impl TaskStore {
             "UPDATE tasks SET status='waiting_permission' WHERE task_id=?1 AND status='running'",
             [task_id],
         )?;
-        tx.commit()?;
         Ok(request)
     }
 
@@ -1333,13 +1342,23 @@ impl TaskStore {
         if denial.is_some_and(|s| s.trim().is_empty()) {
             return Err("A denial needs a reason".into());
         }
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::record_decision(&tx, request, denial)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn record_decision(
+        tx: &rusqlite::Transaction<'_>,
+        request: i64,
+        denial: Option<&str>,
+    ) -> Result<()> {
         let decision = if denial.is_some() {
             "denied"
         } else {
             "approved"
         };
-        let mut db = self.open()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (task, prior, reason): (String, Option<String>, Option<String>) = tx.query_row(
             "SELECT task_id,decision,reason FROM permission_requests p JOIN task_runs r ON r.id=p.run_id WHERE p.id=?1",
             [request], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
@@ -1367,7 +1386,6 @@ impl TaskStore {
         {
             return Err("Task is no longer waiting".into());
         }
-        tx.commit()?;
         Ok(())
     }
 

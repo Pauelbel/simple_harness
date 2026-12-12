@@ -135,6 +135,24 @@ impl Service {
         }
     }
 }
+pub(crate) fn confirm_catalog(
+    app: &AppHandle,
+    bot: &str,
+    query: &str,
+    stopped: &dyn Fn() -> bool,
+) -> bool {
+    let token = uuid::Uuid::new_v4().to_string();
+    app.state::<Service>()
+        .confirm(
+            app,
+            &token,
+            json!({"token":token,"bot":bot,
+        "operation":"Поиск по метаданным опубликованных навыков","path":"","change":query}),
+            stopped,
+        )
+        .is_ok()
+}
+
 pub(crate) const DENIED: &str = "Изменение не подтверждено и не выполнено.";
 fn valid_bot(bot: &str) -> bool {
     bot.len() == 36 && bot.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
