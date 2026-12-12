@@ -260,7 +260,7 @@ impl TaskStore {
             |r| r.get(0),
         )?;
         let sql = if migrated {
-            "SELECT v.id,v.name,v.description FROM text_skill_heads h JOIN local_text_skill_versions v ON v.id=h.id WHERE v.contract=1 ORDER BY v.rowid DESC"
+            include_str!("published_metadata.sql")
         } else {
             "SELECT id,name,description FROM local_text_skill_versions WHERE rowid IN
             (SELECT max(rowid) FROM local_text_skill_versions WHERE contract=1 GROUP BY owner,name) ORDER BY rowid DESC"
