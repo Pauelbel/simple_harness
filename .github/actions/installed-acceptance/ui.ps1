@@ -56,12 +56,20 @@ if($Phase -eq 'setup'){
     if(!$dialog){Start-Sleep -Milliseconds 100}
   }while(!$dialog -and [datetime]::UtcNow -lt $deadline)
   if(!$dialog){throw 'Folder picker unavailable'}
-  $field=$dialog.FindAll($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$kind::Edit)) | Where-Object {!$_.Current.IsOffscreen -and $_.Current.IsEnabled} | Select-Object -Last 1
-  $field.SetFocus()
+  $dialog.SetFocus()
+  [Windows.Forms.SendKeys]::SendWait('%d')
+  Start-Sleep -Milliseconds 250
   [Windows.Forms.Clipboard]::SetText($Folder)
-  [Windows.Forms.SendKeys]::SendWait('^a');[Windows.Forms.SendKeys]::SendWait('^v')
-  $button=$dialog.FindFirst($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty,'1'))
-  $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+  [Windows.Forms.SendKeys]::SendWait('^v')
+  [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  $deadline=[datetime]::UtcNow.AddSeconds(8)
+  do {
+    $address=$dialog.FindAll($scope::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+      Where-Object {$_.Current.Name -like "Address: *$(Split-Path -Leaf $Folder)"} | Select-Object -First 1
+    if(!$address){Start-Sleep -Milliseconds 120}
+  }while(!$address -and [datetime]::UtcNow -lt $deadline)
+  if(!$address){throw 'Folder picker did not navigate to the synthetic primary folder'}
+  Press 'Select Folder' $kind::Button
   OpenEditor
   Press 'Расписание текстовой задачи'
   Fill 'Задача' 'Ответь словом минута'

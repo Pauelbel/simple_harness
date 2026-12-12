@@ -17,6 +17,7 @@ const state=join(process.env.APPDATA,'ai.mysimple.desktop')
 assert.ok(!existsSync(state),'Runner must have a fresh application profile')
 const fixture=await mkdtemp(join(tmpdir(),'installed-acceptance-'))
 const destination=join(fixture,'installed')
+const primaryFolder=await mkdtemp(join(process.env.RUNNER_TEMP,'acceptance-bot-'))
 const installers=(await readdir('saved-package')).filter(name=>name.endsWith('-setup.exe'))
 assert.equal(installers.length,1)
 execFileSync(resolve('saved-package',installers[0]),['/S','/D='+destination],{timeout:120000})
@@ -52,7 +53,7 @@ function launch(){
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--force-renderer-accessibility'}})
 }
 async function controls(phase){
-  const proc=spawn('pwsh.exe',['-NoProfile','-STA','-File',resolve('.github/actions/installed-acceptance/ui.ps1'),String(app.pid),phase,server,join(fixture,'bot')],{stdio:'inherit'})
+  const proc=spawn('pwsh.exe',['-NoProfile','-STA','-File',resolve('.github/actions/installed-acceptance/ui.ps1'),String(app.pid),phase,server,primaryFolder],{stdio:'inherit'})
   assert.equal((await once(proc,'exit'))[0],0,'Windows UI failed: '+phase)
 }
 async function stop(){
@@ -61,7 +62,6 @@ async function stop(){
   await end
 }
 try {
-  await mkdir(join(fixture,'bot'))
   launch()
   await controls('setup')
   db=new DatabaseSync(database)
