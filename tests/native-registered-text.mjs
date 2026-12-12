@@ -191,6 +191,11 @@ async function startTest(){
        automatic.scrollIntoView({block:'center'})
        if(!automatic.getClientRects().length) throw Error('Dependency setting hidden')
        value=true
+     }else if(cmd==='schedule-screen'){
+       const summary=[...document.querySelectorAll('dialog[open] summary')].find(el=>el.textContent.includes('Расписание текстовой задачи'))
+       summary.parentElement.open=true
+       summary.scrollIntoView({block:'center'})
+       value=true
      }else if(cmd==='close-dependency-settings'){
        document.querySelector('dialog[open][aria-label="Настройки бота"]').close()
        value=true
@@ -311,6 +316,30 @@ with db:
   db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
   assert.equal(await invoke('dependency-settings'),true)
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
+  const schedule=operation=>invoke('chat_schedule',{binding:a,operation})
+  const fixed=Math.floor(Date.now()/86400000)*86400-86400
+  const saved=await schedule({action:'save',minute:0,text:'schedule fixture',model:'fixture',server})
+  await assert.rejects(schedule({action:'save',minute:0,text:'fixture',model:'fixture',server:'https://example.invalid'}))
+  const testState=new DatabaseSync(db)
+  testState.prepare('UPDATE text_schedules SET next=? WHERE bot=?').run(fixed-86400,a.botId)
+  assert.equal(await invoke('schedule-screen'),true)
+  await until(()=>invoke('visible-text',{text:'Есть пропущенная задача.'}))
+  execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/schedule.png')],{stdio:'inherit'})
+  const occurrence=Math.floor(Date.now()/86400000)*86400
+  assert.equal(arrivals.filter(x=>x.prompt==='schedule fixture').length,0)
+  await schedule({action:'skip',occurrence,revision:saved.revision})
+  await assert.rejects(schedule({action:'confirm',occurrence,revision:saved.revision}))
+  testState.prepare('UPDATE text_schedules SET next=? WHERE bot=?').run(fixed,a.botId)
+  await schedule({action:'confirm',occurrence,revision:saved.revision})
+  await assert.rejects(schedule({action:'confirm',occurrence,revision:saved.revision}))
+  assert.equal(arrivals.filter(x=>x.prompt==='schedule fixture').length,1)
+  const activity=await invoke('chat_task_activity',{bot:a.botId})
+  assert.equal(activity[0].status,'completed')
+  assert.deepEqual(Object.keys(activity[0]).sort(),['approvals','denials','pending','position','status'])
+  await invoke('chat_acknowledge_result',{binding:a,request:'schedule-'+saved.revision+'-'+occurrence})
+  await schedule({action:'disable',revision:saved.revision})
+  assert.equal(await schedule({action:'read'}),null)
+  testState.close()
   assert.equal(await invoke('close-dependency-settings'),true)
   const skillDraft={name:'Текстовая фикстура',description:'Проверка версии',body:'Строка один.\nСтрока два.'}
   await invoke('chat_save_skill_draft',{binding:a,draft:skillDraft})
@@ -450,7 +479,7 @@ with db:
   const second=send(sibling,'A2')
   await until(()=>execFileSync('python',['-c',"import sys,sqlite3; print(sqlite3.connect(sys.argv[1]).execute(\"SELECT count(*) FROM tasks WHERE status='queued'\").fetchone()[0])",db],{encoding:'utf8'}).trim()==='1')
   assert.equal((await send(b,'B')).content,'fixture B')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','restart','restart','hold','continue','A1','B'])
+  assert.deepEqual(arrivals.map(x=>x.prompt),['schedule fixture','visible','restart','restart','hold','continue','A1','B'])
   arrivals.find(x=>x.prompt==='A1').res.end(JSON.stringify({choices:[{message:{content:'fixture A1'}}]}))
   await Promise.all([first,second])
   await assert.rejects(send(a,'fail'))
@@ -462,7 +491,7 @@ with db:
   await assert.rejects(send(a,'cancel',run))
   assert.equal((await send(a,'after')).content,'fixture after')
   assert.equal((await invoke('chat_request',{server,model:'fixture',action:'reply',messages:[{role:'user',content:'ordinary'}]})).content,'fixture ordinary')
-  assert.deepEqual(arrivals.map(x=>x.prompt),['visible','restart','restart','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
+  assert.deepEqual(arrivals.map(x=>x.prompt),['schedule fixture','visible','restart','restart','hold','continue','A1','B','A2','fail','cancel','after','ordinary'])
   assert.deepEqual(docsFor('continue'),[[firstBody]])
   for(const prompt of ['A1','A2','B','after','ordinary']) assert.deepEqual(docsFor(prompt),[[]])
   assert.ok(arrivals.every(x=>!x.body.tools?.length))
@@ -816,6 +845,32 @@ with db:
     assert.deepEqual((await searchFacts('индиго')).map(f=>f.id),[color.id])
     assert.deepEqual(await compact(a,createSummary(anchor)),summary)
   }
+  for (const [binding,decline] of [[a,true],[a,false],[b,false]]) {
+    const count=Number(testCount(binding))
+    const pending=invoke('chat_read_queue_report',{binding})
+    await pause(250)
+    clickConfirmation(binding.botId,'-BrowserReport',...(decline?['-Decline']:[]))
+    assert.equal(await pending,decline?null:count)
+    if (!decline) assert.ok((await stat(join(stateDir,'browser-report-'+binding.botId))).isDirectory())
+  }
+  function testCount(binding){
+    const audit=new DatabaseSync(db,{readOnly:true})
+    try{return audit.prepare('SELECT count(*) AS n FROM tasks WHERE bot_id=?').get(binding.botId).n}
+    finally{audit.close()}
+  }
+  const original='Только текстовая фикстура'
+  assert.equal(await invoke('chat_prompt_proposal',{server,model:'fixture',original}),'fixture '+original)
+  await assert.rejects(invoke('chat_prompt_proposal',{server:'https://example.invalid',model:'fixture',original}))
+  const failed=randomUUID()
+  await assert.rejects(send(a,'fail'))
+  await assert.rejects(send(a,'fail',failed))
+  const advisor={source:a,consultant:b,failedRequest:failed,server,model:'fixture'}
+  assert.ok((await invoke('chat_text_consultation',advisor)).content)
+  assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
+  assert.equal(arrivals.at(-1).body.tools,undefined)
+  await assert.rejects(invoke('chat_text_consultation',advisor))
+  await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
+  console.log('PASS: offline per-bot browser reports, text advice and prompt proposals')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

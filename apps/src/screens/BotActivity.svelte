@@ -19,6 +19,11 @@
     try {report=await invoke<number|null>('chat_read_queue_report',{binding:{botId:bot,chatId:chat}})}
     catch(e){error=String(e)}
   }
+  let exported=$state(false)
+  async function exportReport(){
+    try{exported=await invoke<boolean>('chat_export_activity',{binding:{botId:bot,chatId:chat}})}
+    catch(e){error=String(e)}
+  }
   async function copy() {
     try { await navigator.clipboard.writeText(JSON.stringify({version:1, tasks:rows}, null, 2)); copied = true }
     catch { error = 'Буфер обмена недоступен.' }
@@ -31,6 +36,8 @@
   <button class="button" type="button" onclick={refresh} disabled={loading}>Обновить</button>
   <button class="button" type="button" onclick={copy} disabled={!loaded || loading}>Копировать JSON</button>
   <button class="button" type="button" onclick={browse}>Прочитать отчёт очереди в браузере</button>
+  <button class="button" type="button" onclick={exportReport}>Экспортировать отчёт JSON</button>
+  {#if exported}<p role="status">Отчёт записан.</p>{/if}
   {#if report!==null}<p role="status">На странице отчёта задач: {report}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if copied}<p role="status">Отчёт скопирован.</p>{/if}

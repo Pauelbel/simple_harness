@@ -27,7 +27,7 @@ test('dev-only Models settings discover, recover, restore after reload and delet
   })
   assert.equal(rejected.status, 403)
   assert.equal(replies, 0)
-  const browser = await chromium.launch({ channel: 'msedge' })
+  const browser = await chromium.launch(process.env.HARNESS_CHROMIUM ? {executablePath:process.env.HARNESS_CHROMIUM} : {channel:'msedge'})
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   await page.route('https://raw.githubusercontent.com/**', route => route.abort())
@@ -71,7 +71,7 @@ test('chat and memory have independent dev tabs and work without enabling Models
   t.after(() => vite.close())
   await vite.listen()
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port
-  const browser = await chromium.launch({ channel: 'msedge' })
+  const browser = await chromium.launch(process.env.HARNESS_CHROMIUM ? {executablePath:process.env.HARNESS_CHROMIUM} : {channel:'msedge'})
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   await page.route('https://raw.githubusercontent.com/**', route => route.abort())

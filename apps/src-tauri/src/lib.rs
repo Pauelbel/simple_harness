@@ -125,6 +125,8 @@ pub fn run() {
                     #[cfg(windows)]
                     schedules::chat_schedule,
                     #[cfg(windows)]
+                    agent::chat_export_activity,
+                    #[cfg(windows)]
                     agent::chat_task_activity,
                     #[cfg(windows)]
                     agent::chat_registered_status,

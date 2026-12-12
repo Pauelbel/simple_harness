@@ -161,6 +161,7 @@ jobs:
         with:
           name: queue-attempt
           path: |
+            apps/src-tauri/target/schedule.png
             apps/src-tauri/target/manual-memory.png
             apps/src-tauri/target/memory-delivery.png
             apps/src-tauri/target/skill-version-selected.png

@@ -291,7 +291,12 @@ pub async fn chat_registered_recover(
                     }));
                     if request.starts_with("schedule-") || request.starts_with("consult-") {
                         return tauri::async_runtime::block_on(request_with_messages(
-                            ModelAction::Reply, &server, Some(&model), Some(&messages), &[], None,
+                            ModelAction::Reply,
+                            &server,
+                            Some(&model),
+                            Some(&messages),
+                            &[],
+                            None,
                         ));
                     }
                     reply_attempt(
@@ -307,7 +312,8 @@ pub async fn chat_registered_recover(
                 },
             )
             .map_err(|e| e.to_string())?;
-        if reply.is_some() && !request.starts_with("schedule-") && !request.starts_with("consult-") {
+        if reply.is_some() && !request.starts_with("schedule-") && !request.starts_with("consult-")
+        {
             crate::manual_memory::extraction::after(&store, &binding, &request, false);
         }
         Ok(reply)
@@ -712,22 +718,43 @@ pub fn chat_task_activity(
     store: tauri::State<'_, crate::task_store::TaskStore>,
     bot: String,
 ) -> Result<Vec<TaskActivity>, String> {
+    activity(&store, &bot)
+}
+
+fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskActivity>, String> {
     let db = store.open().map_err(|_| "Журнал недоступен.")?;
-    let mut stmt = db.prepare(include_str!("task_activity.sql")).map_err(|_| "Журнал недоступен.")?;
-    let rows = stmt.query_map([bot], |r| Ok(TaskActivity {
-        position: r.get(0)?, status: r.get(1)?, approvals: r.get(2)?,
-        denials: r.get(3)?, pending: r.get(4)?,
-    })).map_err(|_| "Журнал недоступен.")?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "Не удалось прочитать журнал.".into())
+    let mut stmt = db
+        .prepare(include_str!("task_activity.sql"))
+        .map_err(|_| "Журнал недоступен.")?;
+    let rows = stmt
+        .query_map([bot], |r| {
+            Ok(TaskActivity {
+                position: r.get(0)?,
+                status: r.get(1)?,
+                approvals: r.get(2)?,
+                denials: r.get(3)?,
+                pending: r.get(4)?,
+            })
+        })
+        .map_err(|_| "Журнал недоступен.")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "Не удалось прочитать журнал.".into())
 }
 
 #[tauri::command]
 pub async fn chat_text_consultation(
-    app:AppHandle, source:crate::task_store::ChatBinding, consultant:crate::task_store::ChatBinding,
-    failed_request:String, server:String, model:String,
-) -> Result<Option<ModelReply>,String> {
-    let server=crate::models::server::Server::local(&server)?;
-    if source.bot_id==consultant.bot_id || failed_request.starts_with("consult-") || failed_request.starts_with("schedule-") {
+    app: AppHandle,
+    source: crate::task_store::ChatBinding,
+    consultant: crate::task_store::ChatBinding,
+    failed_request: String,
+    server: String,
+    model: String,
+) -> Result<Option<ModelReply>, String> {
+    let server = crate::models::server::Server::local(&server)?;
+    if source.bot_id == consultant.bot_id
+        || failed_request.starts_with("consult-")
+        || failed_request.starts_with("schedule-")
+    {
         return Err("Недопустимая связь консультантов.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -747,12 +774,58 @@ pub async fn chat_text_consultation(
 }
 
 #[tauri::command]
-pub async fn chat_prompt_proposal(server:String,model:String,original:String)->Result<String,String>{
-    let server=crate::models::server::Server::local(&server)?;
-    if original.trim().is_empty() || original.chars().count()>4000{return Err("Проверьте длину инструкции.".into())}
-    let messages=[ChatMessage{role:"system".into(),content:"Предложи более ясную редакцию инструкции, сохрани её цель и ограничения. Верни только новый текст.".into()},ChatMessage{role:"user".into(),content:original}];
-    match request_with_messages(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None).await? {
-        ModelReply::Answer{content,..} if !content.trim().is_empty() && content.chars().count()<=4000=>Ok(content),
-        _=>Err("Модель не вернула подходящую редакцию.".into())
+pub async fn chat_prompt_proposal(
+    server: String,
+    model: String,
+    original: String,
+) -> Result<String, String> {
+    let server = crate::models::server::Server::local(&server)?;
+    if original.trim().is_empty() || original.chars().count() > 4000 {
+        return Err("Проверьте длину инструкции.".into());
     }
+    let messages=[ChatMessage{role:"system".into(),content:"Предложи более ясную редакцию инструкции, сохрани её цель и ограничения. Верни только новый текст.".into()},ChatMessage{role:"user".into(),content:original}];
+    match request_with_messages(
+        ModelAction::Reply,
+        &server,
+        Some(&model),
+        Some(&messages),
+        &[],
+        None,
+    )
+    .await?
+    {
+        ModelReply::Answer { content, .. }
+            if !content.trim().is_empty() && content.chars().count() <= 4000 =>
+        {
+            Ok(content)
+        }
+        _ => Err("Модель не вернула подходящую редакцию.".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn chat_export_activity(
+    app: AppHandle,
+    binding: crate::task_store::ChatBinding,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool,String> {
+        let store=app.state::<crate::task_store::TaskStore>();
+        let memory=store.memory_path(&binding).map_err(|_|"Неизвестный бот.")?;
+        let tasks=activity(&store,&binding.bot_id)?;
+        let db=store.open().map_err(|_|"Журнал недоступен.")?;
+        let minute:Option<i64>=db.query_row("SELECT min(minute) FROM text_schedules WHERE bot=?",[&binding.bot_id],|r|r.get(0)).map_err(|_|"Расписание недоступно.")?;
+        let skills:u64=db.query_row("SELECT count(*) FROM text_skill_heads WHERE owner=?",[&binding.bot_id],|r|r.get(0)).map_err(|_|"Каталог недоступен.")?;
+        let facts:u64=if memory.is_file(){
+            let memory=rusqlite::Connection::open_with_flags(memory,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"Память недоступна.")?;
+            memory.query_row("SELECT count(*) FROM facts",[],|r|r.get(0)).map_err(|_|"Память недоступна.")?
+        }else{0};
+        let report=json!({"version":1,"daily_utc_minute":minute,"memory_entries":facts,"local_text_skills":skills,"tasks":tasks});
+        let data=serde_json::to_vec_pretty(&report).map_err(|_|"Не удалось сформировать отчёт.")?;
+        let Some(file)=app.dialog().file().add_filter("JSON",&["json"]).set_file_name("bot-report.json").blocking_save_file() else{return Ok(false)};
+        let path=file.into_path().map_err(|_|"Выберите локальный файл.")?;
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|_|"Выберите новое имя файла в доступной папке.")?;
+        file.write_all(&data).and_then(|_|file.sync_all()).map_err(|_|"Не удалось записать отчёт полностью.")?;
+        Ok(true)
+    }).await.map_err(|_|"Экспорт прерван.")?
 }

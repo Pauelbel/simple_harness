@@ -1,7 +1,7 @@
 // Owns chat state and saved drafts; model transport and bot history migration live separately.
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { SvelteMap } from 'svelte/reactivity'
-import type { ModelLibrary } from './model-library.svelte'
+import { modelId, type ModelLibrary } from './model-library.svelte'
 import { reply, type Answer, type Message, type Profile } from './model'
 import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'

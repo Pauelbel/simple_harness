@@ -1,4 +1,4 @@
-﻿param([int]$AppProcess, [guid]$Version, [guid]$Current = [guid]::Empty, [switch]$Decline, [switch]$CopyDraft)
+﻿param([int]$AppProcess, [guid]$Version, [guid]$Current = [guid]::Empty, [switch]$Decline, [switch]$CopyDraft, [switch]$BrowserReport)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Requires a disposable GitHub-hosted Windows runner'
@@ -46,6 +46,7 @@ public static class SkillDialogFixture {
 $expected = "Подтверждение владельца — $Version"
 if ($Current -ne [guid]::Empty) { $expected = "Выбор версии — $Current → $Version" }
 if ($CopyDraft) { $expected = "Сохранить в черновик — $Version" }
+if ($BrowserReport) { $expected = "Доступ к отчёту очереди" }
 $button = if ($Decline) { 2 } else { 1 }
 $deadline = [DateTime]::UtcNow.AddSeconds(20)
 while ([DateTime]::UtcNow -lt $deadline) {
