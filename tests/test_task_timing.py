@@ -46,6 +46,8 @@ class TaskTimingTest(unittest.TestCase):
                 INSERT INTO task_checkpoints SELECT id,'save_task_result'||char(10)||'private fixture' FROM task_runs;
             """)
             query = (ROOT / 'open_save_requests.sql').read_text()
-            self.assertEqual(db.execute(query, ('owner',)).fetchall(), [('owner','sibling',7,12,2)])
+            self.assertEqual(db.execute(query, ('owner',)).fetchall(), [('owner','sibling',7,12,2,0)])
             db.execute("UPDATE permission_requests SET decision='approved' WHERE id=12")
+            self.assertEqual(db.execute(query, ('owner',)).fetchall(), [('owner','sibling',7,12,2,1)])
+            db.execute("UPDATE tasks SET status='completed' WHERE task_id='a'")
             self.assertEqual(db.execute(query, ('owner',)).fetchall(), [])

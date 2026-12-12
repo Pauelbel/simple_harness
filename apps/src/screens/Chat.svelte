@@ -486,7 +486,7 @@
       {/if}
       {#if task}
         {#if task[1] === 'recovery'}
-          <p role="status">Задача приостановлена после закрытия приложения.</p>
+          <p role="status">Задача приостановлена. Можно продолжить её с контрольной точки.</p>
           <button class="button" disabled={submitting || chat.readOnly} onclick={()=>recover(true)}>Продолжить задачу</button>
           <button class="button" disabled={submitting || chat.readOnly} onclick={()=>recover(false)}>Отказаться</button>
         {/if}

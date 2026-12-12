@@ -13,7 +13,7 @@ class TextUsageTests(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE registered_bots(bot_id TEXT PRIMARY KEY);
             CREATE TABLE tasks(task_id TEXT PRIMARY KEY,bot_id TEXT,position INTEGER,status TEXT);
-            CREATE TABLE task_runs(id INTEGER PRIMARY KEY,task_id TEXT);
+            CREATE TABLE task_runs(id INTEGER PRIMARY KEY,task_id TEXT,attempt INTEGER);
             CREATE TABLE task_checkpoints(run_id INTEGER PRIMARY KEY, detail TEXT);
             CREATE TABLE permission_requests(id INTEGER,run_id INTEGER,decision TEXT);
             CREATE TABLE text_progress(task_id TEXT PRIMARY KEY);
@@ -33,13 +33,24 @@ class TextUsageTests(unittest.TestCase):
     def test_checkpoint_codes_are_scoped_and_redacted(self):
         self.db.executescript("""
             INSERT INTO tasks VALUES('three','a',3,'queued');
-            INSERT INTO task_runs VALUES(1,'one'),(2,'two'),(3,'one'),(4,'one'),(5,'three');
+            INSERT INTO task_runs VALUES(1,'one',1),(2,'two',1),(3,'one',2),(4,'one',3),(5,'three',1);
             INSERT INTO task_checkpoints VALUES(1,'text_limit:time'),(2,'text_limit:tokens'),
                 (3,'text_limit:steps'),(4,'text_limit:private-marker'),(5,'private-path-marker');
         """)
         rows=self.db.execute((ROOT/'task_activity.sql').read_text(),('a',)).fetchall()
         self.assertEqual([(r[0],r[-1]) for r in rows],[(3,None),(1,'text_limit:steps')])
         self.assertNotIn('marker',repr(rows))
+
+    def test_only_current_waiting_attempt_counts_as_pending(self):
+        self.db.executescript("""
+            INSERT INTO task_runs VALUES(1,'one',1),(2,'one',2);
+            INSERT INTO permission_requests VALUES(10,1,NULL),(20,2,NULL);
+            UPDATE tasks SET status='waiting_permission' WHERE task_id='one';
+        """)
+        query = (ROOT / 'task_activity.sql').read_text()
+        self.assertEqual(self.db.execute(query, ('a',)).fetchone()[4], 1)
+        self.db.execute("UPDATE permission_requests SET decision='approved' WHERE id=20")
+        self.assertEqual(self.db.execute(query, ('a',)).fetchone()[2:5], (1,0,0))
 
     def test_partial_missing_and_zero_are_distinct(self):
         self.record('one',1,{'usage':{'prompt_tokens':0,'completion_tokens':4}})

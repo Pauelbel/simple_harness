@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  type OpenRequest={bot:string;chat:string;position:number;request:number;attempt:number}
+  type OpenRequest={bot:string;chat:string;position:number;request:number;attempt:number;decided:boolean}
   let {bot,chat,openChat}: {bot:string;chat:string;openChat?:(bot:string,chat:string)=>boolean} = $props()
   const checkpoints = new Map([
     ['text_limit:steps','лимит шагов'], ['text_limit:attempts','лимит попыток'],
@@ -15,7 +15,7 @@
   async function go(item:OpenRequest){
     try{
       requests=(await readRequests()).filter(r=>r.bot===bot)
-      if(!requests.some(r=>r.chat===item.chat && r.position===item.position && r.request===item.request && r.attempt===item.attempt)){
+      if(!requests.some(r=>r.chat===item.chat && r.position===item.position && r.request===item.request && r.attempt===item.attempt && r.decided===item.decided)){
         error='Запрос уже закрыт или изменился.'
       }else if(!openChat?.(bot,item.chat)){error='Чат запроса недоступен.'}
     }catch{error='Не удалось проверить запрос.'}
@@ -73,7 +73,7 @@
   {#if loading}<p role="status">Загрузка…</p>
   {:else if loaded}
     {#each requests as item (item.request)}
-      <p>Сохранение результата задачи № {item.position} · Запрос № {item.request} · Попытка {item.attempt}
+      <p>Сохранение результата задачи № {item.position} · Запрос № {item.request} · Попытка {item.attempt} · {item.decided ? 'Решение сохранено, ожидает обработки' : 'Ожидает решения'}
         <button class="button" type="button" onclick={()=>go(item)}>Открыть чат запроса № {item.request}</button></p>
     {/each}
     {#each rows as row (row.position)}

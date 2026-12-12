@@ -80,7 +80,8 @@ impl TaskStore {
             FROM tasks t JOIN registered_chats USING(bot_id,chat_id)
             JOIN task_runs r USING(task_id) JOIN task_checkpoints c ON c.run_id=r.id
             JOIN permission_requests p ON p.run_id=r.id
-            WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3 AND instr(c.detail,?4)=1",
+            WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3 AND instr(c.detail,?4)=1
+            AND r.attempt=(SELECT MAX(attempt) FROM task_runs WHERE task_id=t.task_id)",
                 params![binding.bot_id, binding.chat_id, parent, PREFIX],
                 |r| {
                     Ok(SaveCall {

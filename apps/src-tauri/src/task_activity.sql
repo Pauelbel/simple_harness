@@ -5,7 +5,9 @@ WITH recent AS (
 SELECT t.position, t.status,
        count(CASE WHEN p.decision = 'approved' THEN 1 END),
        count(CASE WHEN p.decision = 'denied' THEN 1 END),
-       count(CASE WHEN p.id IS NOT NULL AND p.decision IS NULL THEN 1 END),
+       count(CASE WHEN p.id IS NOT NULL AND p.decision IS NULL
+                  AND t.status='waiting_permission'
+                  AND r.attempt=(SELECT max(last.attempt) FROM task_runs last WHERE last.task_id=t.task_id) THEN 1 END),
        u.input_tokens,u.output_tokens,
        (SELECT c.detail FROM task_runs step JOIN task_checkpoints c ON c.run_id=step.id
         WHERE step.task_id=t.task_id AND c.detail IN

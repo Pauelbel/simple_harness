@@ -21,7 +21,7 @@ test('task details show only the recorded checkpoint on its own row',async t=>{
     const {mount}=await import('/node_modules/.vite/deps/svelte.js')
     window.__TAURI_INTERNALS__={invoke:async(command)=>{
       if(command==='chat_open_save_requests')return [
-        {bot:'owner',chat:'sibling',position:1,request:5,attempt:2},
+        {bot:'owner',chat:'sibling',position:1,request:5,attempt:2,decided:!!window.decision},
         {bot:'foreign',chat:'private-marker',position:9,request:6,attempt:1}]
       const rows=[{position:1,last_limit_checkpoint:'text_limit:loop'},{position:2,last_limit_checkpoint:'private-marker'}]
       if(command==='chat_task_activity')return rows.map(row=>({...row,status:'queued',pending:0,approvals:0,denials:0}))
@@ -34,6 +34,11 @@ test('task details show only the recorded checkpoint on its own row',async t=>{
   assert.equal(await page.getByRole('button',{name:'Открыть чат запроса № 6'}).count(),0)
   await page.getByRole('button',{name:'Открыть чат запроса № 5'}).click()
   assert.deepEqual(await page.evaluate(()=>window.target),['owner','sibling'])
+  await page.evaluate(()=>{window.decision=true;window.target=null})
+  await page.getByRole('button',{name:'Открыть чат запроса № 5'}).click()
+  await page.getByText('Запрос уже закрыт или изменился.').waitFor()
+  assert.equal(await page.evaluate(()=>window.target),null)
+  await page.getByText(/Решение сохранено, ожидает обработки/).waitFor()
   const first=page.locator('details').filter({has:page.getByText('Подробности задачи № 1',{exact:true})}).last()
   await first.locator('summary').click()
   await first.getByText('Последняя контрольная точка ограничения — обнаружен повтор.').waitFor()

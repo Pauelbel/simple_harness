@@ -837,6 +837,7 @@ fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskA
 
 #[derive(serde::Serialize)]
 pub struct OpenSaveRequest {
+    decided: bool,
     bot: String,
     chat: String,
     position: i64,
@@ -859,6 +860,7 @@ pub fn chat_open_save_requests(
     let rows = stmt
         .query_map([binding.bot_id], |r| {
             Ok(OpenSaveRequest {
+                decided: r.get(5)?,
                 bot: r.get(0)?,
                 chat: r.get(1)?,
                 position: r.get(2)?,
@@ -922,10 +924,7 @@ fn take_consultation(
         .map_err(|_| FAILED)?;
     let row: Option<(String, bool, String)> = tx
         .query_row(
-            "SELECT l.source_task,l.consumed,json_extract(p.result,'$.content')
-        FROM tasks s JOIN consultation_links l ON l.source_task=s.task_id
-        JOIN text_progress p ON p.task_id=l.advice_task
-        WHERE s.bot_id=? AND s.chat_id=? AND s.request_id=? AND s.status='running'",
+            include_str!("consultation_reference.sql"),
             rusqlite::params![b.bot_id, b.chat_id, request],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -982,6 +981,9 @@ pub async fn chat_text_consultation(
         if tx.execute(include_str!("consultation_link.sql"),rusqlite::params![source.bot_id,source.chat_id,failed_request,consultant.bot_id,consultant.chat_id,content]).map_err(|_|FAILED)?!=1 {
             return Err("Совет больше не применим к этой задаче.".into());
         }
+        tx.execute("UPDATE text_progress SET acknowledged=1 WHERE task_id=(
+            SELECT advice_task FROM consultation_links JOIN tasks ON tasks.task_id=source_task
+            WHERE tasks.request_id=?)",[&failed_request]).map_err(|_|FAILED)?;
         tx.execute("UPDATE text_progress SET paused=1 WHERE task_id=(SELECT task_id FROM tasks WHERE request_id=?)",[&failed_request]).map_err(|_|FAILED)?;
         tx.execute("UPDATE tasks SET status='queued' WHERE request_id=? AND status='failed'",[&failed_request]).map_err(|_|FAILED)?;
         tx.commit().map_err(|_|FAILED)?;

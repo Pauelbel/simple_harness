@@ -369,6 +369,7 @@ with db:
   const advisor={source:a,consultant:b,failedRequest:failed,server,model:'fixture'}
   const recommendation=(await invoke('chat_text_consultation',advisor)).content
   assert.ok(recommendation)
+  assert.notEqual((await invoke('chat_recovery_detail',{binding:b}))?.request,'consult-'+failed)
   assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
   assert.equal(arrivals.at(-1).body.tools,undefined)
   assert.equal(await invoke('chat_text_consultation',advisor),null)
@@ -651,7 +652,7 @@ with db:
     await unlink(join(notes,'ready.md'))
     app=launch()
     await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened installed window')
-    await until(()=>invoke('visible-text',{text:'Задача приостановлена после закрытия приложения.'}),'recovery prompt')
+    await until(()=>invoke('visible-text',{text:'Задача приостановлена. Можно продолжить её с контрольной точки.'}),'recovery prompt')
   }
   await interruptAndReopen('decline',false)
   await invoke('recovery-ui',{label:'Отказаться',click:true})
