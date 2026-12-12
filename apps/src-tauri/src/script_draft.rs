@@ -14,9 +14,7 @@ pub fn chat_read_script_draft(
     binding: ChatBinding,
 ) -> Result<String, String> {
     let db = store.open().map_err(|_| "Хранилище недоступно.")?;
-    db.query_row(READ, params![binding.bot_id, binding.chat_id], |r| {
-        r.get(0)
-    })
+    db.query_row(READ, params![binding.bot_id, binding.chat_id], |r| r.get(0))
         .map_err(|_| "Черновик этого бота недоступен.".into())
 }
 

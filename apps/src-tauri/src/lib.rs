@@ -19,8 +19,6 @@ mod extensions;
 mod library;
 #[cfg(all(windows, feature = "extensions"))]
 mod manual_memory;
-#[cfg(all(windows, feature = "extensions"))]
-mod script_draft;
 mod memory;
 #[cfg(feature = "extensions")]
 mod models;
@@ -32,6 +30,8 @@ mod platform;
 mod registered_summary;
 #[cfg(all(windows, feature = "extensions"))]
 mod schedules;
+#[cfg(all(windows, feature = "extensions"))]
+mod script_draft;
 mod settings;
 mod storage;
 pub mod task_store;

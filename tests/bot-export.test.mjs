@@ -7,7 +7,7 @@ const {createServer}=await import(pathToFileURL(requireApp.resolve('vite')).href
 const {chromium}=requireApp('playwright-core')
 
 test('bot export reviews saved fields and handles refusal and save-dialog cancellation',async t=>{
-  const vite=await createServer({mode:'package-lab',server:{host:'127.0.0.1',port:0,hmr:false}})
+  const vite=await createServer({mode:'package-lab',server:{host:'127.0.0.1',port:0,strictPort:false,hmr:false}})
   t.after(()=>vite.close())
   await vite.listen()
   const browser=await chromium.launch(process.env.HARNESS_CHROMIUM?{executablePath:process.env.HARNESS_CHROMIUM}:{channel:'msedge'})

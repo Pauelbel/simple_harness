@@ -18,6 +18,12 @@ struct CatalogCheckpoint {
     metadata: String,
 }
 
+#[derive(Clone, Copy)]
+enum TextClaim {
+    Queued,
+    ApprovedCatalog,
+}
+
 enum TextStep<T> {
     Final(T),
     CatalogSearch { call_id: String, query: String },
@@ -851,12 +857,19 @@ impl TaskStore {
         stopped: impl Fn() -> bool,
         mut execute: impl FnMut(&[String], Option<std::time::Instant>) -> std::result::Result<T, String>,
     ) -> Result<T> {
-        self.dispatch_text_steps(db, binding, id, stopped, |updates, deadline, phase| {
-            if phase.is_some() {
-                return Err("Продолжение поиска требует зарегистрированного адаптера.".into());
-            }
-            execute(updates, deadline).map(TextStep::Final)
-        })
+        self.dispatch_text_steps(
+            db,
+            binding,
+            id,
+            TextClaim::Queued,
+            stopped,
+            |updates, deadline, phase| {
+                if phase.is_some() {
+                    return Err("Продолжение поиска требует зарегистрированного адаптера.".into());
+                }
+                execute(updates, deadline).map(TextStep::Final)
+            },
+        )
     }
 
     fn catalog_scope(db: &Connection, binding: &ChatBinding, id: &str) -> Result<Option<String>> {
@@ -874,6 +887,7 @@ impl TaskStore {
         mut db: Connection,
         binding: &ChatBinding,
         id: String,
+        claim: TextClaim,
         stopped: impl Fn() -> bool,
         mut execute: impl FnMut(
             &[String],
@@ -882,24 +896,34 @@ impl TaskStore {
         ) -> std::result::Result<TextStep<T>, String>,
     ) -> Result<T> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let initial = match claim {
+            TextClaim::Queued => "queued",
+            TextClaim::ApprovedCatalog => "approved",
+        };
         loop {
             if stopped() || std::time::Instant::now() >= deadline {
                 db.execute(
-                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND status='queued' AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)",
-                    [&id],
+                    "UPDATE tasks SET status='cancelled' WHERE task_id=?1 AND bot_id=?2 AND chat_id=?3 AND status='queued' AND ?4='queued' AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)",
+                    params![id,binding.bot_id,binding.chat_id,initial],
                 )?;
                 return Err("Ожидание слота завершено. Попытка не запущена.".into());
             }
-            if db.execute(
-                "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if tx.execute(
+                "UPDATE tasks SET status='running' WHERE task_id=?1 AND bot_id=?2 AND chat_id=?3 AND status=?4
                 AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)
                 AND position=(SELECT position FROM ready_text_budget WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
-                params![id, binding.bot_id],
+                params![id, binding.bot_id,binding.chat_id,initial],
             )? == 1
             {
+                if matches!(claim, TextClaim::ApprovedCatalog) && Self::catalog_scope(&tx, binding, &id)?.is_none() {
+                    return Err("Нет разрешения владельца на поиск.".into());
+                }
+                tx.commit()?;
                 break;
             }
+            drop(tx);
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let run = self

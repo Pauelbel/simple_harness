@@ -49,61 +49,70 @@ impl TaskStore {
     ) -> Result<Value> {
         let id = task.clone();
         let mut history = messages.to_vec();
-        self.dispatch_text_steps(db, binding, task, &stopped, |updates, deadline, phase| {
-            let read = self.open().map_err(|e| e.to_string())?;
-            let scope = Self::catalog_scope(&read, binding, &id)
-                .map_err(|e| e.to_string())?
-                .ok_or("Нет разрешения владельца на поиск.")?;
-            let mut outbound = history.clone();
-            let mut tools = Vec::new();
-            if let Some(saved) = phase {
-                if saved.query != scope {
-                    return Err("Разрешение изменилось.".into());
-                }
-                outbound.push(json!({"role":"assistant","content":null,"tool_calls":[{
+        self.dispatch_text_steps(
+            db,
+            binding,
+            task,
+            TextClaim::ApprovedCatalog,
+            &stopped,
+            |updates, deadline, phase| {
+                let read = self.open().map_err(|e| e.to_string())?;
+                let scope = Self::catalog_scope(&read, binding, &id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Нет разрешения владельца на поиск.")?;
+                let mut outbound = history.clone();
+                let mut tools = Vec::new();
+                if let Some(saved) = phase {
+                    if saved.query != scope {
+                        return Err("Разрешение изменилось.".into());
+                    }
+                    outbound.push(json!({"role":"assistant","content":null,"tool_calls":[{
                     "id":saved.call_id,"type":"function","function":{"name":NAME,
                     "arguments":json!({"query":saved.query}).to_string()}}]}));
-                outbound.push(
+                    outbound.push(
                     json!({"role":"tool","tool_call_id":saved.call_id,"content":saved.metadata}),
                 );
-            } else {
-                tools.push(
-                    json!({"type":"function","function":{"name":NAME,"parameters":{
+                } else {
+                    tools.push(
+                        json!({"type":"function","function":{"name":NAME,"parameters":{
                     "type":"object","additionalProperties":false,"required":["query"],
                     "properties":{"query":{"type":"string","enum":[scope]}}}}}),
-                );
-            }
-            for update in updates {
-                let message = json!({"role":"user","content":update});
-                history.push(message.clone());
-                outbound.push(message);
-            }
-            let end = deadline
-                .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(120));
-            if stopped() || std::time::Instant::now() >= end {
-                return Err(TEXT_DEADLINE.into());
-            }
-            let reply = tauri::async_runtime::block_on(async {
-                let mut pending = Box::pin(tool_requests::request(
-                    server, model, &outbound, &tools, 512, 8192, None,
-                ));
-                loop {
-                    if stopped() {
-                        return Err("Запуск остановлен.".to_owned());
-                    }
-                    let now = std::time::Instant::now();
-                    if now >= end {
-                        return Err(TEXT_DEADLINE.to_owned());
-                    }
-                    let poll = end.min(now + std::time::Duration::from_millis(50));
-                    if let Ok(result) = tokio::time::timeout_at(poll.into(), pending.as_mut()).await
-                    {
-                        return result;
-                    }
+                    );
                 }
-            })?;
-            decode(reply, &scope, phase.is_some())
-        })
+                for update in updates {
+                    let message = json!({"role":"user","content":update});
+                    history.push(message.clone());
+                    outbound.push(message);
+                }
+                let end = deadline.unwrap_or_else(|| {
+                    std::time::Instant::now() + std::time::Duration::from_secs(120)
+                });
+                if stopped() || std::time::Instant::now() >= end {
+                    return Err(TEXT_DEADLINE.into());
+                }
+                let reply = tauri::async_runtime::block_on(async {
+                    let mut pending = Box::pin(tool_requests::request(
+                        server, model, &outbound, &tools, 512, 8192, None,
+                    ));
+                    loop {
+                        if stopped() {
+                            return Err("Запуск остановлен.".to_owned());
+                        }
+                        let now = std::time::Instant::now();
+                        if now >= end {
+                            return Err(TEXT_DEADLINE.to_owned());
+                        }
+                        let poll = end.min(now + std::time::Duration::from_millis(50));
+                        if let Ok(result) =
+                            tokio::time::timeout_at(poll.into(), pending.as_mut()).await
+                        {
+                            return result;
+                        }
+                    }
+                })?;
+                decode(reply, &scope, phase.is_some())
+            },
+        )
     }
 }
 

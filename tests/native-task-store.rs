@@ -934,22 +934,20 @@ fn catalog_phase_counts_steps_and_survives_a_limit() -> Result<()> {
             [],
         )?;
         let id = TaskStore::enqueue_text(&tx, &binding, "fixture", "[]", "local", "", None)?;
-        tx.execute(
-            "INSERT INTO task_runs(task_id,attempt,status) VALUES(?,1,'waiting_permission')",
-            [&id],
-        )?;
-        let approved_run = tx.last_insert_rowid();
-        tx.execute("INSERT INTO task_checkpoints VALUES (?,json_object('scope','search_published_skills','query','fixture'))",[approved_run])?;
-        tx.execute(
-            "INSERT INTO permission_requests(run_id,decision) VALUES (?,'approved')",
-            [approved_run],
-        )?;
         tx.commit()?;
+        db.execute("UPDATE tasks SET status='running' WHERE task_id=?", [&id])?;
+        let run = store.current_run(&binding.bot_id, &id)?.unwrap();
+        let approval = store.wait_for_permission(
+            run,
+            r#"{"scope":"search_published_skills","query":"fixture"}"#,
+        )?;
+        store.decide(approval, None)?;
         let mut calls = 0;
         let result = store.dispatch_text_steps(
             db,
             &binding,
             id.clone(),
+            TextClaim::ApprovedCatalog,
             || false,
             |_, _, phase| {
                 calls += 1;
