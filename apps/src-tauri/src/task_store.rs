@@ -118,8 +118,11 @@ impl TaskStore {
         checkpoint: bool,
     ) -> Result<(String, String)> {
         let db = self.open()?;
-        let source:(String,String)=db.query_row("SELECT t.task_id,json_extract(t.message,'$[#-1].content') FROM tasks t JOIN registered_chats USING(bot_id,chat_id) JOIN text_progress USING(task_id) WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3 AND t.status='completed' AND text_progress.result IS NOT NULL AND json_extract(t.message,'$[#-1].role')='user'",params![binding.bot_id,binding.chat_id,request],|row|Ok((row.get(0)?,row.get(1)?)))?;
-        if checkpoint && !db.query_row("SELECT EXISTS(SELECT 1 FROM host_effects WHERE task_id=?1 AND step='save_task_result' AND status='confirmed')", [&source.0], |r| r.get::<_,bool>(0))? { return Err("Missing confirmed checkpoint".into()); }
+        let source = db.query_row(
+            include_str!("memory_source.sql"),
+            params![binding.bot_id, binding.chat_id, request, checkpoint],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         Ok(source)
     }
     pub(crate) fn memory_path(&self, binding: &ChatBinding) -> Result<PathBuf> {
