@@ -8,6 +8,7 @@
   import { promptDiff } from '../lib/prompt-diff'
   import BotLimits from './BotLimits.svelte'
   import BotExport from './BotExport.svelte'
+  import BotScriptDraft from './BotScriptDraft.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
@@ -133,6 +134,7 @@
             {#if registeredChat && owner}{#key opening}
               <BotLimits bot={owner.id} chat={registeredChat}/>
               <BotExport bot={owner} chat={registeredChat}/>
+              {#key owner.id + registeredChat}<BotScriptDraft bot={owner.id} chat={registeredChat}/>{/key}
               <BotSchedule bot={owner.id} chat={registeredChat} profile={owner.modelId ? library.saved.find(p=>modelId(p)===owner.modelId) : library.selected}
                 system={instructions(systemPrompt,owner.description)} memorySearch={owner.memoryEnabled ? scheduleMemory(owner) : undefined}/>
             {/key}{/if}

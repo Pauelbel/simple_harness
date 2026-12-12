@@ -19,6 +19,8 @@ mod extensions;
 mod library;
 #[cfg(all(windows, feature = "extensions"))]
 mod manual_memory;
+#[cfg(all(windows, feature = "extensions"))]
+mod script_draft;
 mod memory;
 #[cfg(feature = "extensions")]
 mod models;
@@ -131,6 +133,8 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_export_activity,
                     bot_export::chat_preview_bot_export,
+                    script_draft::chat_read_script_draft,
+                    script_draft::chat_save_script_draft,
                     text_limits::chat_text_limits,
                     bot_export::chat_save_bot_export,
                     #[cfg(windows)]

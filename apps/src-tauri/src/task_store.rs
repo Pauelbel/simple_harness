@@ -221,6 +221,7 @@ impl TaskStore {
         tx.execute_batch(include_str!("task_timing.sql"))?;
         tx.execute_batch(include_str!("text_limits.sql"))?;
         tx.execute_batch(include_str!("token_usage.sql"))?;
+        tx.execute_batch(include_str!("script_draft.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
