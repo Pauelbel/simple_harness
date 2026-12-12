@@ -42,3 +42,8 @@ pub async fn chat_read_queue_report(
         Ok(Some(count))
     }).await.map_err(|_|"Чтение отчёта прервано.")?
 }
+
+// No command registration or packaged entry point until native acceptance.
+#[cfg(test)]
+#[path = "browser_text_fixture.rs"]
+mod browser_text_fixture;
