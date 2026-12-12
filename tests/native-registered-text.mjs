@@ -1012,7 +1012,7 @@ with db:
     const expected=save?'fixture '+original:original
     await until(async()=>await invoke('candidate-description')===expected)
     await restartCandidate()
-    assert.equal(await invoke('candidate-description'),expected)
+    await until(async()=>await invoke('candidate-description')===expected,'restored saved description')
     const prompt=save?'candidate accepted':'candidate cancelled'
     await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
     const system=arrivals.findLast(x=>x.prompt===prompt).body.messages.find(m=>m.role==='system').content

@@ -1,3 +1,4 @@
+import {commitRevision,promptRecoveryFailed} from './prompt-revisions'
 // Owns chat state and saved drafts; model transport and bot history migration live separately.
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { SvelteMap } from 'svelte/reactivity'
@@ -91,6 +92,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
   restore()
   function restore() {
     try {
+      if(promptRecoveryFailed) throw Error()
       const saved = readBotHistory(localStorage)
       for (const chat of saved.chats as Dialogue[]) {
         delete (chat as Dialogue & {memory?: unknown}).memory
@@ -149,6 +151,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const next = botFields(fields)
     budgetFor(contextWindow,providerWindow,tuning)
     const old = {bots:[...bots], chats:[...chats], current}
+    let committedPrompt=false
     if (id) {
       if (!visibleBots.some(item => item.id === id)) throw Error('Бот не найден.')
       const visited=new Set([id])
@@ -158,6 +161,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         if(!candidate || visited.has(advisor)) throw Error('Консультант недоступен или образует цикл.')
         visited.add(advisor)
         advisor=candidate.consultantId
+      }
+      const previous=bots.find(item=>item.id===id)!
+      if(previous.registeredChatId && previous.description!==next.description){
+        await commitRevision(previous,next.description)
+        committedPrompt=true
       }
       bots = bots.map(item => item.id === id ? {...item, consultantId:undefined, ...next,
         promptVersions:item.description===next.description ? item.promptVersions : [...(item.promptVersions ?? []),item.description], modelId, contextWindow, providerWindow,tuning} : item)
@@ -173,10 +181,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
       current = first.id
     }
     if (!save()) {
-      bots = old.bots
+      bots = committedPrompt ? old.bots.map(bot=>bot.id===id ? {...bot, description:next.description,
+        promptVersions:[...(bot.promptVersions??[]),bot.description]} : bot) : old.bots
       chats = old.chats
       current = old.current
-      throw Error(error)
+      throw Error(committedPrompt ? "Инструкция сохранена. Не удалось сохранить остальные настройки в истории." : error)
     }
   }
   function setMemory(id:string, enabled:boolean) {
