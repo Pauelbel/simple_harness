@@ -59,7 +59,7 @@ if($Phase -eq 'setup'){
   $field=$dialog.FindAll($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$kind::Edit)) | Where-Object {!$_.Current.IsOffscreen -and $_.Current.IsEnabled} | Select-Object -Last 1
   $field.SetFocus()
   [Windows.Forms.Clipboard]::SetText($Folder)
-  [Windows.Forms.SendKeys]::SendWait('^a^v')
+  [Windows.Forms.SendKeys]::SendWait('^a');[Windows.Forms.SendKeys]::SendWait('^v')
   $button=$dialog.FindFirst($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty,'1'))
   $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   OpenEditor
