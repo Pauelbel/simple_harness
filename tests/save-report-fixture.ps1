@@ -1,7 +1,10 @@
 param([int]$AppProcess,[string]$Fixture)
 $ErrorActionPreference='Stop'
+$fs=New-Object -ComObject Scripting.FileSystemObject
+$fixtureRoot=$fs.GetFolder($Fixture)
+$expectedTemp=$fs.GetFolder([IO.Path]::GetTempPath())
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    (Split-Path $Fixture -Parent) -ne [IO.Path]::GetTempPath().TrimEnd('\') -or
+    $fixtureRoot.ParentFolder.ShortPath -ne $expectedTemp.ShortPath -or
     (Split-Path $Fixture -Leaf) -notlike 'registered-text-*') { throw 'Requires isolated CI fixture' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $root=[Windows.Automation.AutomationElement]::RootElement
@@ -16,7 +19,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
         $button=$window.FindFirst($scope::Descendants,[Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty,'1'))
         if (!$field -or !$button) {continue}
         $value=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-        if ($value.Current.Value -ne 'bot-report.json') {continue}
+        if ($value.Current.Value -notin @('bot-report','bot-report.json')) {continue}
         $value.SetValue((Join-Path $Fixture 'verified-report.json'))
         $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         return

@@ -373,6 +373,8 @@ with db:
     execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/browser-report.png')])
     console.log('PASS: installed authorized report button')
     if(failures.length)throw failures[0]
+    // Keep the subsequent application package staging directory single-purpose.
+    await rename(join(bundle,installers[0]),join(fixture,installers[0]))
     break acceptance
   }
   assert.equal(await invoke('dependency-settings'),true)
@@ -931,10 +933,10 @@ with db:
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 } }catch(error){
-  console.error('Native stages:',{pid:app.pid,exit:app.exitCode,
+  console.error('Native stages:',{exit:app.exitCode,
     profileCreated:await stat(notes).then(()=>true,()=>false),
     webviewCreated:await stat(join(fixture,'webview')).then(()=>true,()=>false),
-    modelCalls:arrivals.map(x=>x.prompt)})
+    modelCallCount:arrivals.length})
   execFileSync('powershell.exe',['-NoProfile','-Command',`
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     $proc=Get-Process -Id ${app.pid}
