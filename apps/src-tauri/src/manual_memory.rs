@@ -10,6 +10,9 @@ pub(crate) mod embeddings;
 #[path = "memory_extraction.rs"]
 pub(crate) mod extraction;
 
+#[path = "memory_delivery.rs"]
+pub(crate) mod delivery;
+
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)password|passphrase|api[ _-]?key|secret|access[ _-]?token|bearer\s|seed phrase|private key|cvv|credit card|account number|парол|токен|секрет|номер\s+(карт|сч[её]т)|паспорт|-----BEGIN |sk-[\w-]{8,}|gh[pousr]_[\w]{12,}|github_pat_|eyJ[\w=-]{10,}\.[\w=-]{10,}|(\d[ -]?){12,19}|[\w.%+-]+@[\w.-]+\.[\pL]{2,}|https?://[^/\s]+:[^/\s]+@|https?://\S+[?#]").unwrap()
 });

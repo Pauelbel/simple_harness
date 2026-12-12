@@ -27,8 +27,8 @@ struct Response {
 
 #[derive(Serialize)]
 pub struct Matches {
-    entries: Vec<Entry>,
-    semantic: bool,
+    pub(super) entries: Vec<Entry>,
+    pub(super) semantic: bool,
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -159,6 +159,15 @@ pub async fn chat_search_bot_memory(
     provider: Provider,
     query: String,
 ) -> Result<Matches, String> {
+    search(&store, &binding, Some(&provider), query).await
+}
+
+pub(super) async fn search(
+    store: &TaskStore,
+    binding: &ChatBinding,
+    provider: Option<&Provider>,
+    query: String,
+) -> Result<Matches, String> {
     let query = query.trim().to_owned();
     // Validate membership and initialize this bot's schema before any HTTP request.
     let search = || {
@@ -171,7 +180,7 @@ pub async fn chat_search_bot_memory(
         )
     };
     let mut entries = search()?;
-    if query.is_empty() || checked(&query).is_err() {
+    if provider.is_none() || query.is_empty() || checked(&query).is_err() {
         return Ok(Matches {
             entries,
             semantic: false,
@@ -181,7 +190,7 @@ pub async fn chat_search_bot_memory(
         .memory_path(&binding)
         .map_err(|_| "Привязка чата недоступна.")?;
     let mut db = Connection::open(path).map_err(|_| "Память недоступна.")?;
-    let semantic = rank(&mut db, &provider, &query).await;
+    let semantic = rank(&mut db, provider.unwrap(), &query).await;
     entries = search()?;
     let available = semantic.is_ok();
     for entry in semantic.unwrap_or_default() {

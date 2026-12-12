@@ -14,6 +14,19 @@
   type DisplayEntry = Pick<MemoryEntry,'id'|'text'> & {changedAt?:number; source?:{chat:string};origin?:string}
   type Route={server:string;model:string}
   let extraction=$state<Route|null>(null)
+  let delivery=$state<Route|null>(null)
+  let changingDelivery=$state(false)
+  async function setDelivery(action:'read'|'enable'|'disable') {
+    if(!bot?.registeredChatId)return
+    changingDelivery=true
+    try{
+      const {server,model}=library.selected
+      delivery=await invoke<Route|null>('chat_memory_delivery',{
+        binding:{botId:bot.id,chatId:chatId ?? bot.registeredChatId},
+        setting:action==='enable'?{action,route:{server,model}}:{action}
+      })
+    }finally{changingDelivery=false}
+  }
   let configuring=$state(false)
   async function configure(action:'read'|'disable'|'enable',route?:Route){
     if(!bot?.registeredChatId)return
@@ -57,13 +70,13 @@
   $effect(()=>{
     const owner=bot
     if(owner?.memoryEnabled) untrack(()=>{
-      if(owner.registeredChatId) { void search(); void configure('read').catch(e=>error=String(e)) }
+      if(owner.registeredChatId) { void search(); void configure('read').catch(e=>error=String(e)); void setDelivery('read').catch(e=>error=String(e)) }
       else memory.load(owner)
     })
   })
   async function update(value:boolean) {
     if (!bot) return
-    try { if(!value && bot.registeredChatId) await configure('disable'); toggle(bot.id,value); error='' }
+    try { if(!value && bot.registeredChatId) { await setDelivery('disable'); await configure('disable') } toggle(bot.id,value); error='' }
     catch (e) { error=String(e) }
   }
   function edit(entry?:DisplayEntry) {
@@ -97,6 +110,12 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if bot.memoryEnabled}
       {#if registered}
+        <label class="memory-toggle"><input type="checkbox" role="switch" aria-label="Передавать память в локальный чат" checked={!!delivery}
+          disabled={changingDelivery || (!delivery && (!library.selected.model || !!library.selected.compatible))}
+          onchange={async e=>{try{await setDelivery(e.currentTarget.checked?'enable':'disable');error=''}catch(reason){error=String(reason)}}}/>
+          Передавать до трёх найденных записей в локальный чат
+        </label>
+        <p class="hint">{delivery ? `Разрешённая модель: ${delivery.model} · ${delivery.server}` : 'Для включения выберите локальную чат-модель.'}</p>
         <details>
           <summary>Автоизвлечение памяти этого бота</summary>
           <p class="hint">После завершения задачи и подтверждённого сохранения результата локальная модель проверяет короткое утверждение владельца. Например, «Правило: формат отчёта = Markdown».</p>

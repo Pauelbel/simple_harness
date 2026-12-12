@@ -9,7 +9,6 @@ import { botFields, botHistoryKey, legacyHistoryKey, readBotHistory, type Bot, t
 import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary, type BudgetTuning } from './context-budget'
 import type { BotMemory } from './bot-memory.svelte'
 import { recallChats } from './bot-recall'
-import { searchManualMemory } from './manual-memory-search'
 import { registeredContext } from './registered-context'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
@@ -252,23 +251,19 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     try {
       if (owner?.registeredChatId) {
         memoryMatches.delete(chat.id)
-        if(owner.memoryEnabled && new TextEncoder().encode(prompt).length<=1024) {
-          try {
-            const result=await searchManualMemory({botId:owner.id,chatId:chat.id},prompt,library.embedding)
-            memoryMatches.set(chat.id,`Память · ${result.semantic ? 'поиск по тексту и смыслу' : 'полнотекстовый поиск'} · найдено: ${result.entries.length}`)
-          } catch { memoryMatches.set(chat.id,'Поиск по памяти недоступен.') }
-          controller.signal.throwIfAborted()
-        }
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
         controller.signal.addEventListener('abort', cancel, {once:true})
         try {
           const system=instructions(systemPrompt,owner.description)
           const context=await registeredContext(owner,chat.id,history,user,system,profile)
           controller.signal.throwIfAborted()
-          const answer = await invoke<Answer & {updates?:string[]}>('chat_registered_text', {
+          const budget=budgetFor(owner.contextWindow,owner.providerWindow,owner.tuning)
+          const answer = await invoke<Answer & {updates?:string[],memory_search?:{count:number;semantic:boolean}}>('chat_registered_text', {
             binding:{botId:owner.id,chatId:chat.id},requestId:runId,server:profile.server,model:profile.model,
             system, selectedVersion, ...context,
+            memorySearch:owner.memoryEnabled ? {provider:library.embedding?{server:library.embedding.server,model:library.embedding.model}:null,memoryLimit:budget.memoryLimit,inputLimit:budget.maximum}:undefined,
           })
+          if(answer.memory_search)memoryMatches.set(chat.id,`Память · ${answer.memory_search.semantic ? 'поиск по тексту и смыслу' : 'полнотекстовый поиск'} · найдено: ${answer.memory_search.count}`)
           controller.signal.throwIfAborted()
           user.turnId = runId
           chat.messages = [...history,user,...(answer.updates ?? []).map(content=>({role:'user' as const,content})),{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]

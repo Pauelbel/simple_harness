@@ -19,4 +19,5 @@ CREATE TABLE IF NOT EXISTS extracted_sources(task TEXT NOT NULL, stage TEXT NOT 
 CREATE TABLE IF NOT EXISTS fact_slots(slot TEXT PRIMARY KEY, fact TEXT NOT NULL, manual INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS extracted_by_fact ON extracted_sources(fact,recorded);
 CREATE VIEW IF NOT EXISTS memory_origin AS SELECT e.fact AS id,e.kind||' · '||e.stage||' · '||datetime(e.recorded,'unixepoch')||' UTC · '||e.task AS label FROM extracted_sources e WHERE e.rowid=(SELECT min(p.rowid) FROM extracted_sources p WHERE p.fact=e.fact);
+CREATE TABLE IF NOT EXISTS chat_memory_delivery(singleton INTEGER PRIMARY KEY CHECK(singleton=1),server TEXT NOT NULL,model TEXT NOT NULL,revision TEXT NOT NULL);
 COMMIT;

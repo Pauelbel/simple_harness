@@ -108,7 +108,16 @@ pub fn reply(
         .and_then(|stream| stream.run_id.as_deref())
         .map(|id| tasks.1.begin(id))
         .transpose()?;
-    reply_attempt(&app, server, model, messages, images, stream, run.as_ref())
+    reply_attempt(
+        &app,
+        server,
+        model,
+        messages,
+        images,
+        stream,
+        run.as_ref(),
+        None,
+    )
 }
 
 #[tauri::command]
@@ -182,6 +191,7 @@ pub struct RegisteredReply {
     #[serde(flatten)]
     reply: ModelReply,
     updates: Vec<String>,
+    memory_search: Option<crate::manual_memory::delivery::Status>,
 }
 
 #[tauri::command]
@@ -275,6 +285,7 @@ pub async fn chat_registered_recover(
                         vec![],
                         None,
                         Some(&run),
+                        None,
                     )
                 },
             )
@@ -298,6 +309,7 @@ pub async fn chat_registered_text(
     system: String,
     selected_version: Option<String>,
     summary_id: Option<i64>,
+    memory_search: Option<crate::manual_memory::delivery::Options>,
     messages: Vec<ChatMessage>,
 ) -> Result<RegisteredReply, String> {
     let server = crate::models::server::Server::local(&server)?;
@@ -343,6 +355,11 @@ pub async fn chat_registered_text(
         let store = app.state::<crate::task_store::TaskStore>();
         let profile = serde_json::to_string(&(server.endpoint(), &model)).map_err(|_| FAILED)?;
         let mut delivered = Vec::new();
+        let revision = memory_search.as_ref().and_then(|_| {
+            crate::manual_memory::delivery::revision(&store, &binding, server.endpoint(), &model)
+        });
+        let mut search = memory_search;
+        let mut memory_status = None;
         let reply = store
             .run_text_attempt(
                 &binding,
@@ -353,6 +370,22 @@ pub async fn chat_registered_text(
                 selected_version.as_deref(),
                 || run.stopped(),
                 |updates| {
+                    let delivery = search.take().and_then(|options| {
+                        if !updates.is_empty() {
+                            return None;
+                        }
+                        let (status, delivery) = tauri::async_runtime::block_on(
+                            crate::manual_memory::delivery::prepare(
+                                &store,
+                                &binding,
+                                revision.clone(),
+                                options,
+                                &messages.last()?.content,
+                            ),
+                        )?;
+                        memory_status = Some(status);
+                        delivery
+                    });
                     delivered.extend_from_slice(updates);
                     for content in updates {
                         messages.push(ChatMessage {
@@ -369,6 +402,7 @@ pub async fn chat_registered_text(
                         vec![],
                         None,
                         Some(&run),
+                        delivery,
                     )
                 },
             )
@@ -377,6 +411,7 @@ pub async fn chat_registered_text(
         Ok(RegisteredReply {
             reply,
             updates: delivered,
+            memory_search: memory_status,
         })
     })
     .await
@@ -391,6 +426,7 @@ fn reply_attempt(
     images: Vec<String>,
     stream: Option<crate::models::ChatStream>,
     run: Option<&cancel::Run<'_>>,
+    mut delivery: Option<crate::manual_memory::delivery::Delivery<'_>>,
 ) -> Result<ModelReply, String> {
     crate::models::check_messages(&messages)?;
     let runtime = app
@@ -590,13 +626,16 @@ fn reply_attempt(
                 messages,
                 summary: false,
             } if !requested && schema.is_empty() => {
-                let messages: Vec<ChatMessage> = messages
+                let mut messages: Vec<ChatMessage> = messages
                     .into_iter()
                     .map(serde_json::from_value)
                     .collect::<Result<_, _>>()
                     .map_err(|_| FAILED)?;
                 requested = true;
                 let (server, model, images, stream) = provider.take().ok_or(FAILED)?;
+                if let Some(memory) = delivery.take() {
+                    let _ = memory.append(&mut messages);
+                }
                 let answer = if let Some(run) = &run {
                     let handle = tauri::async_runtime::spawn(async move {
                         request_with_messages(

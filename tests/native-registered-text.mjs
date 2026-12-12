@@ -57,6 +57,12 @@ const model=createServer(async(req,res)=>{
   }
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
+  if(prompt==='палитра'){
+    const facts=body.messages.filter(m=>m.role==='user' && m.content.startsWith('{"local_memory":')).flatMap(m=>JSON.parse(m.content).local_memory)
+    res.end(JSON.stringify({choices:[{message:{content:facts.includes('Палитра для диаграммы: индиго')?'индиго':'нет данных'}}]}))
+    return
+  }
+  if(prompt==='повторпалитры')return
   if(prompt==='slot holder'||prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
@@ -110,6 +116,11 @@ async function startTest(){
        if(!option)throw Error('Missing local embedding profile')
        select.value=option.value
        select.dispatchEvent(new Event('change',{bubbles:true}))
+       value=true
+     }else if(cmd==='enable-memory-delivery'){
+       const toggle=document.querySelector('input[aria-label="Передавать память в локальный чат"]')
+       if(!toggle || toggle.disabled)throw Error('Missing local chat memory setting')
+       toggle.click()
        value=true
      }else if(cmd==='original-turns'){
        const state=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
@@ -260,8 +271,8 @@ try{
   const stateDir=join(process.env.APPDATA,identifier)
   // Direct fixture callers consume their own replies, as the composer does.
   // Leave interrupted requests to the production recovery UI.
-  const send=async(binding,text,requestId=randomUUID(),selectedVersion)=>{
-    const reply=await invoke('chat_registered_text',{binding,selectedVersion,server,model:'fixture',requestId,system:'',messages:[{role:'user',content:text}]})
+  const send=async(binding,text,requestId=randomUUID(),selectedVersion,memorySearch)=>{
+    const reply=await invoke('chat_registered_text',{binding,selectedVersion,server,model:'fixture',requestId,system:'',memorySearch,messages:[{role:'user',content:text}]})
     await invoke('chat_acknowledge_result',{binding,request:requestId})
     return reply
   }
@@ -675,6 +686,73 @@ with db:
   assert.equal(verify.prepare("SELECT count(*) AS n FROM host_effects WHERE step='save_task_result'").get().n,host.saved)
   verify.close()
   console.log('PASS: registered composer compaction, immutable revisions, originals after restart, scoped permissions/progress, no repeated effects, malformed reply retained previous revision')
+  const newChat=await invoke('chat_register_sibling',{existing:a})
+  const searchOptions={memoryLimit:768,inputLimit:5400}
+  const ask=(binding,text='палитра',id=randomUUID(),options=searchOptions)=>send(binding,text,id,undefined,options)
+  const consent=(binding,setting)=>invoke('chat_memory_delivery',{binding,setting})
+  const enable={action:'enable',route:{server,model:'fixture'}}
+  const memoryRows=body=>body.messages.filter(m=>m.role==='user' && m.content.startsWith('{"local_memory":'))
+  const oldFact='Палитра для диаграммы: киноварь'
+  const corrected='Палитра для диаграммы: индиго'
+  const removed='Палитра для диаграммы: малахит'
+  const privateMarker='sk-DELIVERYTEST9999'
+  assert.equal(await consent(newChat,{action:'read'}),null)
+  await memory(a,{kind:'add',text:oldFact})
+  const [color]=await searchFacts('киноварь')
+  await memory(sibling,{kind:'edit',id:color.id,text:corrected})
+  await memory(a,{kind:'add',text:removed})
+  const [obsolete]=await searchFacts('малахит')
+  await memory(a,{kind:'delete',id:obsolete.id})
+  await assert.rejects(memory(a,{kind:'add',text:'Палитра '+privateMarker}))
+  assert.equal((await ask(newChat)).content,'нет данных')
+  await assert.rejects(consent({...a,chatId:b.chatId},enable))
+  await invoke('memory-screen')
+  await until(async()=>!(await consent(a,{action:'read'})),'default consent off')
+  await invoke('enable-memory-delivery')
+  await until(async()=>(await consent(newChat,{action:'read'}))?.model==='fixture','explicit consent from memory UI')
+  await visible('Разрешённая модель: fixture')
+  capture('memory-delivery')
+  const sentId=randomUUID()
+  assert.equal((await ask(newChat,'палитра',sentId)).content,'индиго')
+  const actual=arrivals.at(-1).body
+  assert.deepEqual(memoryRows(actual).map(m=>JSON.parse(m.content)),[{local_memory:[corrected]}])
+  assert.ok(actual.messages.every(m=>m.role!=='system'||!m.content.includes(corrected)) && !actual.tools?.length)
+  const stored=new DatabaseSync(db,{readOnly:true})
+  assert.ok(!stored.prepare('SELECT message FROM tasks WHERE request_id=?').get(sentId).message.includes(corrected))
+  stored.close()
+  await assert.rejects(ask(newChat,'палитра',sentId))
+  const slot=send(a,'slot holder')
+  await until(()=>arrivals.at(-1)?.prompt==='slot holder','occupied delivery test slot')
+  const releaseSlot=arrivals.at(-1).res
+  const queuedId=randomUUID()
+  const queued=ask(newChat,'палитра',queuedId)
+  const pendingDelivery=new DatabaseSync(db,{readOnly:true})
+  await until(()=>pendingDelivery.prepare('SELECT status FROM tasks WHERE request_id=?').get(queuedId)?.status==='queued','queued delivery')
+  pendingDelivery.close()
+  await consent(a,{action:'disable'})
+  await consent(a,enable)
+  releaseSlot.end(JSON.stringify({choices:[{message:{content:'готово'}}]}))
+  await slot
+  assert.equal((await queued).content,'нет данных')
+  await consent(b,enable)
+  assert.equal((await ask(b)).content,'нет данных')
+  assert.equal((await ask(newChat,'палитра',randomUUID(),{...searchOptions,memoryLimit:8})).content,'нет данных')
+  await memory(a,{kind:'add',text:'повторпалитры контроль'})
+  const repeatedId=randomUUID()
+  const firstAttempt=ask(newChat,'повторпалитры',repeatedId)
+  await until(()=>arrivals.at(-1)?.prompt==='повторпалитры','first memory attempt')
+  assert.equal(memoryRows(arrivals.at(-1).body).length,1)
+  const heldResponse=arrivals.at(-1).res
+  await invoke('chat_registered_update',{binding:newChat,parent:repeatedId,request:randomUUID(),message:'продолжить палитру'})
+  heldResponse.end(JSON.stringify({choices:[{message:{content:'черновик'}}]}))
+  await firstAttempt
+  assert.equal(memoryRows(arrivals.at(-1).body).length,0)
+  await consent(a,{action:'disable'})
+  assert.equal((await ask(newChat)).content,'нет данных')
+  for(const marker of [oldFact,removed,privateMarker]){
+    assert.ok(!JSON.stringify([...arrivals.map(r=>r.body),...embeddingRequests,...extractionRequests,...summaryRequests]).includes(marker))
+  }
+  console.log('PASS: corrected own-bot fact in the actual first local request, default/disabled/foreign/over-budget/replay excluded, empty tools and unchanged stored envelope')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

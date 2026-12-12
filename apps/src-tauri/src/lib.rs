@@ -153,6 +153,8 @@ pub fn run() {
                     #[cfg(windows)]
                     manual_memory::chat_manual_bot_memory,
                     #[cfg(windows)]
+                    manual_memory::delivery::chat_memory_delivery,
+                    #[cfg(windows)]
                     manual_memory::extraction::chat_memory_extraction_settings,
                     #[cfg(windows)]
                     manual_memory::embeddings::chat_search_bot_memory,
