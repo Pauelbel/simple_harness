@@ -33,6 +33,7 @@ test('desktop form retains the IDs returned by the native registration commands'
       }
       if (cmd === 'chat_register_sibling' && args.existing.botId==='fixture-bot' && args.existing.chatId==='fixture-first')
         return {botId:'fixture-bot',chatId:'fixture-second'}
+      if (cmd === 'chat_displayed_turns' && args.binding.botId==='fixture-bot' && ['fixture-first','fixture-second'].includes(args.binding.chatId)) return []
       if (cmd === 'chat_registered_text' && args.binding.chatId==='fixture-second' && args.binding.botId==='fixture-bot' &&
           args.messages.at(-1)?.content==='Проверка текстового профиля' && args.model==='fixture')
         return {content:'Тестовый ответ получен'}
