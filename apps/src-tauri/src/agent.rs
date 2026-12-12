@@ -720,3 +720,39 @@ pub fn chat_task_activity(
     })).map_err(|_| "Журнал недоступен.")?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "Не удалось прочитать журнал.".into())
 }
+
+#[tauri::command]
+pub async fn chat_text_consultation(
+    app:AppHandle, source:crate::task_store::ChatBinding, consultant:crate::task_store::ChatBinding,
+    failed_request:String, server:String, model:String,
+) -> Result<Option<ModelReply>,String> {
+    let server=crate::models::server::Server::local(&server)?;
+    if source.bot_id==consultant.bot_id || failed_request.starts_with("consult-") || failed_request.starts_with("schedule-") {
+        return Err("Недопустимая связь консультантов.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let store=app.state::<crate::task_store::TaskStore>();
+        let db=store.open().map_err(|_|FAILED)?;
+        // Only the most recent pair of failed manual attempts in this chat qualifies.
+        let eligible:bool=db.query_row("WITH last AS (SELECT request_id,status,position FROM tasks WHERE bot_id=? AND chat_id=? ORDER BY position DESC LIMIT 2)
+            SELECT count(*)=2 AND sum(status='failed')=2 AND (SELECT request_id FROM last ORDER BY position DESC LIMIT 1)=? FROM last", rusqlite::params![source.bot_id,source.chat_id,failed_request],|r|r.get(0)).map_err(|_|FAILED)?;
+        if !eligible {return Ok(None)}
+        let messages=[ChatMessage{role:"user".into(),content:"Две последовательные попытки локальной текстовой задачи завершились ошибкой. Предложи короткий безопасный способ продолжить диагностику.".into()}];
+        let envelope=serde_json::to_string(&messages).map_err(|_|FAILED)?;
+        let profile=serde_json::to_string(&(server.endpoint(),&model)).map_err(|_|FAILED)?;
+        store.run_text_attempt(&consultant,&format!("consult-{failed_request}"),&envelope,&profile,"",None,|| false,|_| {
+            tauri::async_runtime::block_on(request_with_messages(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None))
+        }).map(Some).map_err(|e|e.to_string())
+    }).await.map_err(|_|FAILED.to_string())?
+}
+
+#[tauri::command]
+pub async fn chat_prompt_proposal(server:String,model:String,original:String)->Result<String,String>{
+    let server=crate::models::server::Server::local(&server)?;
+    if original.trim().is_empty() || original.chars().count()>4000{return Err("Проверьте длину инструкции.".into())}
+    let messages=[ChatMessage{role:"system".into(),content:"Предложи более ясную редакцию инструкции, сохрани её цель и ограничения. Верни только новый текст.".into()},ChatMessage{role:"user".into(),content:original}];
+    match request_with_messages(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None).await? {
+        ModelReply::Answer{content,..} if !content.trim().is_empty() && content.chars().count()<=4000=>Ok(content),
+        _=>Err("Модель не вернула подходящую редакцию.".into())
+    }
+}

@@ -9,9 +9,23 @@
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary} = $props()
+  let {save, library, bots}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary; bots:Bot[]} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
+  let consultantId=$state('')
+  let proposal=$state(''), original=$state(''), proposing=$state(false)
+  let versions=$state<string[]>([])
+  async function propose(){
+    const selected=model ? library.saved.find(p=>modelId(p)===model) : library.selected
+    if(!selected?.model || selected.compatible){error='Выберите локальную модель.';return}
+    const generation=opening
+    const source=description
+    proposing=true
+    try{
+      const result=await invoke<string>('chat_prompt_proposal',{server:selected.server,model:selected.model,original:source})
+      if(opening===generation && description===source){original=source;proposal=result}
+    }catch(e){if(opening===generation)error=String(e)}finally{if(opening===generation)proposing=false}
+  }
   let registeredChat = $state<string>()
   let registered = $state(false)
   let advanced = $state(false)
@@ -26,6 +40,10 @@
   })
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot, showAdvanced = false) {
+    consultantId=bot?.consultantId ?? ''
+    versions=bot?.promptVersions ?? []
+    proposal=original=''
+    proposing=false
     registeredChat = bot?.registeredChatId
     registered = !!bot?.registeredChatId
     editing = bot?.id
@@ -53,7 +71,7 @@
     e.preventDefault()
     if (saving) return
     saving = true
-    try { await save({ name, title, description, avatar:$state.snapshot(avatar) }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined, editing ? $state.snapshot(tuning) : undefined); dialog.close() }
+    try { await save({ name, title, description, consultantId, avatar:$state.snapshot(avatar) }, editing, model || undefined, editing ? contextWindow : undefined, editing ? providerWindow : undefined, editing ? $state.snapshot(tuning) : undefined); dialog.close() }
     catch (e) { error = e instanceof Error ? e.message : String(e) }
     finally { saving = false }
   }
@@ -87,6 +105,20 @@
         <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="65536" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
           {#if registered && isTauri()}
+            <label>Консультант при двух ошибках<select class="control-field" bind:value={consultantId}>
+              <option value="">Отключён</option>
+              {#each bots.filter(b=>b.id!==editing && b.registeredChatId) as b}<option value={b.id}>{b.name}</option>{/each}
+            </select></label>
+            <p class="hint">Консультант получит только сообщение о двух ошибках и вернёт текстовый совет.</p>
+            <details><summary>Редакции инструкции бота</summary>
+              <button type="button" class="button" disabled={proposing} onclick={propose}>Предложить правку описания</button>
+              {#if proposal && original===description}
+                <p>Текущая редакция</p><pre>{original}</pre><p>Предложение</p><pre>{proposal}</pre>
+                <button type="button" class="button" onclick={()=>{description=proposal;proposal=''}}>Принять в черновик</button>
+                <button type="button" class="button" onclick={()=>proposal=''}>Отклонить</button>
+              {/if}
+              {#each versions as version,i}<details><summary>Версия {i+1}</summary><pre>{version}</pre></details>{/each}
+            </details>
             {#if registeredChat}{#key opening}<BotSchedule bot={editing} chat={registeredChat} profile={model ? library.saved.find(p => modelId(p) === model) : library.selected}/>{/key}{/if}
             {#key opening}<BotActivity bot={editing}/>{/key}
             <fieldset>

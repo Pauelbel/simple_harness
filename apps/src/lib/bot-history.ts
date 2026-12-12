@@ -3,15 +3,15 @@ import { budgetFor, type BudgetTuning } from './context-budget.ts'
 import { validAvatar, type BotAvatar } from './bot-avatar.ts'
 export const botHistoryKey = 'simple-harness.dialogues.v2'
 export const legacyHistoryKey = 'simple-harness.dialogues.v1'
-export type BotFields = { name: string; title: string; description: string; avatar?:BotAvatar }
-export type Bot = BotFields & { id: string; registeredChatId?: string; archived?:boolean; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
+export type BotFields = { name: string; title: string; description: string; avatar?:BotAvatar; consultantId?:string }
+export type Bot = BotFields & { id: string; registeredChatId?: string; archived?:boolean; promptVersions?:string[]; modelId?: string; contextWindow?:number; providerWindow?:number; tuning?:BudgetTuning; memoryEnabled: boolean }
 
 export function botFields(input: BotFields): BotFields {
   const name = input.name.trim(), title = input.title.trim(), description = input.description.trim()
   if (!name || !title || !description || name.length > 64 || title.length > 80 || description.length > 4000) {
     throw Error('Заполните имя (до 64), заголовок (до 80) и описание (до 4000 символов).')
   }
-  return {name, title, description, ...(input.avatar ? {avatar:validAvatar(input.avatar)} : {})}
+  return {name, title, description, ...(input.consultantId ? {consultantId:input.consultantId} : {}), ...(input.avatar ? {avatar:validAvatar(input.avatar)} : {})}
 }
 
 type StoredChat = {id:string; botId:string; draft:string; images:unknown[]; messages:{role:string;content:string}[]}

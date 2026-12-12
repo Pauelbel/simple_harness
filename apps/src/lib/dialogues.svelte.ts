@@ -151,7 +151,16 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const old = {bots:[...bots], chats:[...chats], current}
     if (id) {
       if (!visibleBots.some(item => item.id === id)) throw Error('Бот не найден.')
-      bots = bots.map(item => item.id === id ? {...item, ...next, modelId, contextWindow, providerWindow,tuning} : item)
+      const visited=new Set([id])
+      let advisor=next.consultantId
+      while(advisor){
+        const candidate=visibleBots.find(b=>b.id===advisor && b.registeredChatId)
+        if(!candidate || visited.has(advisor)) throw Error('Консультант недоступен или образует цикл.')
+        visited.add(advisor)
+        advisor=candidate.consultantId
+      }
+      bots = bots.map(item => item.id === id ? {...item, consultantId:undefined, ...next,
+        promptVersions:item.description===next.description ? item.promptVersions : [...(item.promptVersions ?? []),item.description], modelId, contextWindow, providerWindow,tuning} : item)
     } else {
       const nativeWindows = isTauri() && navigator.userAgent.includes('Windows')
       const binding = nativeWindows ? await invoke<Binding|null>('chat_register_new_bot') : null
@@ -369,6 +378,17 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         status:controller.signal.aborted ? 'stopped' : 'failed',
         detail:controller.signal.aborted ? undefined : reason instanceof Error ? reason.message : String(reason),
         partial:running.get(chat.id)?.preview?.content.slice(0,24000),
+      }
+      if(!controller.signal.aborted && owner?.registeredChatId && owner.consultantId){
+        const consultant=visibleBots.find(b=>b.id===owner.consultantId)
+        const selected=consultant?.modelId ? library.saved.find(p=>modelId(p)===consultant.modelId) : library.selected
+        if(consultant?.registeredChatId && selected?.model && !selected.compatible){
+          try {
+            const advice=await invoke<Answer|null>('chat_text_consultation',{source:{botId:owner.id,chatId:chat.id},
+              consultant:{botId:consultant.id,chatId:consultant.registeredChatId},failedRequest:runId,server:selected.server,model:selected.model})
+            if(advice)chat.lastRun.detail += ' · Совет консультанта: '+advice.content
+          } catch { chat.lastRun.detail += ' · Совет консультанта недоступен.' }
+        }
       }
     } finally {
       running.delete(chat.id)

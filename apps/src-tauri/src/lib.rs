@@ -115,6 +115,10 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_registered_text,
                     #[cfg(windows)]
+                    agent::chat_text_consultation,
+                    #[cfg(windows)]
+                    agent::chat_prompt_proposal,
+                    #[cfg(windows)]
                     schedules::chat_schedule,
                     #[cfg(windows)]
                     agent::chat_task_activity,
