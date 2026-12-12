@@ -24,7 +24,7 @@ test('bot export reviews saved fields and handles refusal and save-dialog cancel
       window.calls.push({command,args})
       return command==='chat_preview_bot_export'?'{"memory":["fixture"]}':false
     }}
-    mount(Component,{target:document.querySelector('main'),props:{chat:'chat-a',bot:{
+    mount(Component,{target:document.querySelector('main'),props:{draftExportAvailable:true,chat:'chat-a',bot:{
       id:'owner',name:'A',title:'Fixture',description:'Own instruction',memoryEnabled:true,
       modelId:'secret-reference',promptVersions:['private history']
     }}})
@@ -40,4 +40,11 @@ test('bot export reviews saved fields and handles refusal and save-dialog cancel
   await page.getByText('Сохранение отменено.').waitFor()
   const last=await page.evaluate(()=>JSON.parse(JSON.stringify(window.calls.at(-1))))
   assert.deepEqual(last,{command:'chat_save_bot_export',args:{binding:{botId:'owner',chatId:'chat-a'},settings:{name:'A',title:'Fixture',description:'Own instruction',memoryEnabled:true},reviewed:'{"memory":["fixture"]}'}})
+  const consent=page.getByRole('checkbox',{name:'Включить сохранённый черновик скрипта'})
+  assert.equal(await consent.isChecked(),false)
+  await consent.check()
+  await preview.click()
+  await page.getByText('{"memory":["fixture"]}',{exact:true}).waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.at(-1).args.settings.includeScriptDraft),true)
+
 })

@@ -11,6 +11,8 @@ use tauri_plugin_dialog::DialogExt;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
+    include_script_draft: bool,
     name: String,
     title: String,
     description: String,
@@ -73,10 +75,20 @@ fn document(
             }
         }
     }
-    let doc: Value = json!({"format":"simple-harness.bot","version":1,"settings":{
+    let mut doc: Value = json!({"format":"simple-harness.bot","version":1,"settings":{
         "name":allowed(&s.name),"title":allowed(&s.title),"description":allowed(&s.description),
         "memory_enabled":s.memory_enabled,"context_window":s.context_window,"provider_window":s.provider_window,
         "dependency_mode":mode,"schedule":schedule},"memory":memory,"local_text_skills":skills});
+    if s.include_script_draft {
+        if !cfg!(test) {
+            return Err("Экспорт черновика ожидает нативной приёмки.".into());
+        }
+        let body = crate::script_draft::read_draft(&db, b, true)?;
+        if allowed(&body).is_none() {
+            return Err("Черновик не прошёл фильтр экспорта.".into());
+        }
+        doc["local_script_draft"] = Value::String(body);
+    }
     Ok(serde_json::to_string_pretty(&doc)?)
 }
 
@@ -98,11 +110,6 @@ pub async fn chat_save_bot_export(
     reviewed: String,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let data = document(&app.state::<TaskStore>(), &binding, &settings)
-            .map_err(|_| "Не удалось подготовить экспорт.")?;
-        if data != reviewed {
-            return Err("Данные изменились. Откройте предпросмотр заново.".into());
-        }
         let Some(file) = app
             .dialog()
             .file()
@@ -113,11 +120,31 @@ pub async fn chat_save_bot_export(
             return Ok(false);
         };
         let path = file.into_path().map_err(|_| "Выберите локальный файл.")?;
-        crate::bot_files::write_export_json(&path, data.as_bytes())?;
+        save_reviewed(
+            &app.state::<TaskStore>(),
+            &binding,
+            &settings,
+            &reviewed,
+            &path,
+        )?;
         Ok(true)
     })
     .await
     .map_err(|_| "Экспорт прерван.")?
+}
+
+fn save_reviewed(
+    store: &TaskStore,
+    binding: &ChatBinding,
+    settings: &Settings,
+    reviewed: &str,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let data = document(store, binding, settings).map_err(|_| "Не удалось подготовить экспорт.")?;
+    if data != reviewed {
+        return Err("Данные изменились. Откройте предпросмотр заново.".into());
+    }
+    crate::bot_files::write_export_json(path, data.as_bytes())
 }
 
 #[cfg(test)]
@@ -161,7 +188,8 @@ mod tests {
             )
             .unwrap();
         }
-        let settings = Settings {
+        let mut settings = Settings {
+            include_script_draft: false,
             name: "Fixture".into(),
             title: "Cookie: session=data".into(),
             description: "Own instruction".into(),
@@ -178,6 +206,43 @@ mod tests {
         for marker in ["other", "sk-AAAAAAAAAAAA", "session=data"] {
             assert!(!raw.contains(marker));
         }
+        let source = r#"# script-contract: {"version":1,"script_version":"1.0.0","input_schema":{"type":"string"},"output_schema":{"type":"string"},"dependencies":{},"permissions":[]}
+# synthetic fixture
+"#;
+        let set_body = |body: &str| {
+            db.execute(
+                "INSERT OR REPLACE INTO bot_script_drafts(bot_id,body) VALUES(?,?)",
+                rusqlite::params![a.bot_id, body],
+            )
+            .unwrap()
+        };
+        set_body(source);
+        assert_eq!(document(&store, &a, &settings).unwrap(), raw);
+        settings.include_script_draft = true;
+        let reviewed = document(&store, &a, &settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reviewed).unwrap()["local_script_draft"],
+            json!(source)
+        );
+        let path = tmp.path().join("fixture.json");
+        save_reviewed(&store, &a, &settings, &reviewed, &path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), reviewed);
+        let rejected = tmp.path().join("rejected.json");
+        settings.name.push('2');
+        assert!(save_reviewed(&store, &a, &settings, &reviewed, &rejected).is_err());
+        settings.name.pop();
+        for body in [
+            format!("{source}# updated"),
+            format!("{source}# token: synthetic"),
+            "missing header".into(),
+        ] {
+            set_body(&body);
+            assert!(save_reviewed(&store, &a, &settings, &reviewed, &rejected).is_err());
+        }
+        assert!(document(&store, &a, &settings).is_err());
+        set_body(&format!("{source}# token: synthetic"));
+        assert!(document(&store, &a, &settings).is_err());
+        assert!(!rejected.exists());
         assert!(document(
             &store,
             &ChatBinding {

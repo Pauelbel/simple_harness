@@ -18,7 +18,7 @@ pub fn chat_read_script_draft(
     read_draft(&db, &binding, check_contract.unwrap_or(false))
 }
 
-fn read_draft(
+pub(crate) fn read_draft(
     db: &rusqlite::Connection,
     binding: &ChatBinding,
     check_contract: bool,

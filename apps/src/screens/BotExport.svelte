@@ -1,11 +1,12 @@
 <script lang="ts">
   import {invoke} from '@tauri-apps/api/core'
   import type {Bot} from '../lib/bot-history'
-  let {bot,chat}:{bot:Bot;chat:string}=$props()
+  let {bot,chat,draftExportAvailable=false}:{bot:Bot;chat:string;draftExportAvailable?:boolean}=$props()
   let reviewed=$state(''),status=$state(''),busy=$state(false)
+  let includeDraft=$state(false)
   function args(){
     const {id,name,title,description,memoryEnabled,contextWindow,providerWindow}=bot
-    return {binding:{botId:id,chatId:chat},settings:{name,title,description,memoryEnabled,contextWindow,providerWindow}}
+    return {binding:{botId:id,chatId:chat},settings:{...(draftExportAvailable && includeDraft?{includeScriptDraft:true}:{}),name,title,description,memoryEnabled,contextWindow,providerWindow}}
   }
   async function preview(){
     busy=true
@@ -29,6 +30,7 @@
     <button class="button" type="button" disabled={busy} onclick={save}>Подтвердить и сохранить JSON</button>
     <button class="button" type="button" disabled={busy} onclick={()=>{reviewed='';status='Экспорт отменён.'}}>Отменить экспорт</button>
   {:else}
+    {#if draftExportAvailable}<label><input type="checkbox" disabled={busy} bind:checked={includeDraft}/> Включить сохранённый черновик скрипта</label>{/if}
     <button class="button" type="button" disabled={busy} onclick={preview}>Просмотреть экспорт бота</button>
   {/if}
   {#if status}<p role="status">{status}</p>{/if}
