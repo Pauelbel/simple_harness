@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  let {bot,chat}: {bot:string;chat:string} = $props()
+  type OpenRequest={bot:string;chat:string;position:number;request:number;attempt:number}
+  let {bot,chat,openChat}: {bot:string;chat:string;openChat?:(bot:string,chat:string)=>boolean} = $props()
   const checkpoints = new Map([
     ['text_limit:steps','лимит шагов'], ['text_limit:attempts','лимит попыток'],
     ['text_limit:time','лимит времени'], ['text_limit:tokens','ограничение бюджета токенов'],
@@ -9,6 +10,16 @@
   type Activity = {last_limit_checkpoint:string|null;position:number; status:string; approvals:number; denials:number; pending:number;input_tokens:number|null;output_tokens:number|null}
   type Detail={position:number;attempts:number|null;queued_at:number|null;started_at:number|null;finished_at:number|null;saved_results:number}
   let details=$state<Record<number,Detail>>({})
+  let requests=$state<OpenRequest[]>([])
+  const readRequests=()=>invoke<OpenRequest[]>('chat_open_save_requests',{binding:{botId:bot,chatId:chat}})
+  async function go(item:OpenRequest){
+    try{
+      requests=(await readRequests()).filter(r=>r.bot===bot)
+      if(!requests.some(r=>r.chat===item.chat && r.position===item.position && r.request===item.request && r.attempt===item.attempt)){
+        error='Запрос уже закрыт или изменился.'
+      }else if(!openChat?.(bot,item.chat)){error='Чат запроса недоступен.'}
+    }catch{error='Не удалось проверить запрос.'}
+  }
   const localTime=(seconds:number)=>new Date(seconds*1000).toLocaleString()
   const states: Record<string,string> = {queued:'В очереди', running:'В работе', waiting_permission:'Ожидает решения', approved:'Одобрена', completed:'Завершена', failed:'Ошибка', cancelled:'Отменена'}
   let rows = $state<Activity[]>([])
@@ -19,10 +30,12 @@
     copied = false
     error = ''
     try {
-      const [activity,runs]=await Promise.all([
+      const [activity,runs,open]=await Promise.all([
         invoke<Activity[]>('chat_task_activity',{bot}),
         invoke<Detail[]>('chat_task_run_details',{binding:{botId:bot,chatId:chat}}),
+        readRequests(),
       ])
+      requests=open.filter(r=>r.bot===bot)
       rows=activity
       details=Object.fromEntries(runs.map(run=>[run.position,run]))
       loaded=true
@@ -59,6 +72,10 @@
   {#if copied}<p role="status">Отчёт скопирован.</p>{/if}
   {#if loading}<p role="status">Загрузка…</p>
   {:else if loaded}
+    {#each requests as item (item.request)}
+      <p>Сохранение результата задачи № {item.position} · Запрос № {item.request} · Попытка {item.attempt}
+        <button class="button" type="button" onclick={()=>go(item)}>Открыть чат запроса № {item.request}</button></p>
+    {/each}
     {#each rows as row (row.position)}
       <p>№ {row.position} · {states[row.status]} · Ожидают решения {row.pending} · Одобрено {row.approvals} · Отклонено {row.denials}</p>
       {#if details[row.position]}

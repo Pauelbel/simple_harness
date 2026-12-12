@@ -14,7 +14,7 @@
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library, bots,systemPrompt}: {systemPrompt:string;save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary; bots:Bot[]} = $props()
+  let {save, library, bots,systemPrompt,openChat}: {openChat:(bot:string,chat:string)=>boolean;systemPrompt:string;save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary; bots:Bot[]} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
   const owner=$derived(bots.find(b=>b.id===editing))
@@ -138,7 +138,7 @@
               <BotSchedule bot={owner.id} chat={registeredChat} profile={owner.modelId ? library.saved.find(p=>modelId(p)===owner.modelId) : library.selected}
                 system={instructions(systemPrompt,owner.description)} memorySearch={owner.memoryEnabled ? scheduleMemory(owner) : undefined}/>
             {/key}{/if}
-            {#if registeredChat}{#key opening}<BotActivity bot={editing} chat={registeredChat}/>{/key}{/if}
+            {#if registeredChat}{#key opening}<BotActivity bot={editing} chat={registeredChat} openChat={(bot,id)=>{if(!openChat(bot,id))return false;dialog.close();return true}}/>{/key}{/if}
             <fieldset>
               <legend>Установка пакетов (pip)</legend>
               <p class="hint">Выберите правило для будущих задач и подтвердите его в системном окне. Запуск скриптов и установка через новый маршрут пока отключены.</p>

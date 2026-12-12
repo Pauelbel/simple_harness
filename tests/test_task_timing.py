@@ -29,3 +29,23 @@ class TaskTimingTest(unittest.TestCase):
             self.assertLessEqual(live[2], live[3])
             self.assertLessEqual(live[3], live[4])
             self.assertEqual(len(db.execute(query, ('b',)).fetchall()), 1)
+
+    def test_open_save_links_exclude_private_text_and_stale_attempts(self):
+        with sqlite3.connect(':memory:') as db:
+            db.executescript("""
+                CREATE TABLE registered_chats(bot_id, chat_id);
+                CREATE TABLE tasks(bot_id, chat_id, task_id, position, status);
+                CREATE TABLE task_runs(id, task_id, attempt);
+                CREATE TABLE permission_requests(id, run_id, decision);
+                CREATE TABLE task_checkpoints(run_id, detail);
+                INSERT INTO registered_chats VALUES('owner','sibling'),('foreign','other');
+                INSERT INTO tasks VALUES('owner','sibling','a',7,'waiting_permission'),
+                    ('foreign','other','b',8,'waiting_permission');
+                INSERT INTO task_runs VALUES(1,'a',1),(2,'a',2),(3,'b',1);
+                INSERT INTO permission_requests VALUES(11,1,NULL),(12,2,NULL),(13,3,NULL);
+                INSERT INTO task_checkpoints SELECT id,'save_task_result'||char(10)||'private fixture' FROM task_runs;
+            """)
+            query = (ROOT / 'open_save_requests.sql').read_text()
+            self.assertEqual(db.execute(query, ('owner',)).fetchall(), [('owner','sibling',7,12,2)])
+            db.execute("UPDATE permission_requests SET decision='approved' WHERE id=12")
+            self.assertEqual(db.execute(query, ('owner',)).fetchall(), [])

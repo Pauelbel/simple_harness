@@ -20,14 +20,20 @@ test('task details show only the recorded checkpoint on its own row',async t=>{
     const {default:Component}=await import('/src/screens/BotActivity.svelte')
     const {mount}=await import('/node_modules/.vite/deps/svelte.js')
     window.__TAURI_INTERNALS__={invoke:async(command)=>{
+      if(command==='chat_open_save_requests')return [
+        {bot:'owner',chat:'sibling',position:1,request:5,attempt:2},
+        {bot:'foreign',chat:'private-marker',position:9,request:6,attempt:1}]
       const rows=[{position:1,last_limit_checkpoint:'text_limit:loop'},{position:2,last_limit_checkpoint:'private-marker'}]
       if(command==='chat_task_activity')return rows.map(row=>({...row,status:'queued',pending:0,approvals:0,denials:0}))
       if(command==='chat_task_run_details')return rows.map(({position})=>({position,saved_results:0}))
       throw Error('unexpected command')
     }}
-    mount(Component,{target:document.querySelector('main'),props:{bot:'owner',chat:'chat-a'}})
+    mount(Component,{target:document.querySelector('main'),props:{bot:'owner',chat:'chat-a',openChat:(bot,chat)=>{window.target=[bot,chat];return true}}})
   })
   await page.getByText('Задачи и разрешения',{exact:true}).click()
+  assert.equal(await page.getByRole('button',{name:'Открыть чат запроса № 6'}).count(),0)
+  await page.getByRole('button',{name:'Открыть чат запроса № 5'}).click()
+  assert.deepEqual(await page.evaluate(()=>window.target),['owner','sibling'])
   const first=page.locator('details').filter({has:page.getByText('Подробности задачи № 1',{exact:true})}).last()
   await first.locator('summary').click()
   await first.getByText('Последняя контрольная точка ограничения — обнаружен повтор.').waitFor()

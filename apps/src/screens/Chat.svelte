@@ -600,7 +600,12 @@
   {/if}
 {/snippet}
 
-<BotEditor {systemPrompt} bind:this={botEditor} save={storeBot} {library} bots={chat.bots} />
+<BotEditor openChat={(owner,id)=>{
+  if(!chat.chats.some(c=>c.id===id && c.botId===owner))return false
+  choose(id)
+  saveRefresh++
+  return true
+}} {systemPrompt} bind:this={botEditor} save={storeBot} {library} bots={chat.bots} />
 <DeleteDialog bind:this={botDelete} heading="Удалить бота?" onDelete={() => chat.removeBot(deletingBot)}/>
 <dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
   {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}

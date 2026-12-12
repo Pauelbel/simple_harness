@@ -836,6 +836,42 @@ fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskA
 }
 
 #[derive(serde::Serialize)]
+pub struct OpenSaveRequest {
+    bot: String,
+    chat: String,
+    position: i64,
+    request: i64,
+    attempt: i64,
+}
+
+#[tauri::command]
+pub fn chat_open_save_requests(
+    store: tauri::State<'_, crate::task_store::TaskStore>,
+    binding: crate::task_store::ChatBinding,
+) -> Result<Vec<OpenSaveRequest>, String> {
+    store
+        .memory_path(&binding)
+        .map_err(|_| "Неизвестный бот.")?;
+    let db = store.open().map_err(|_| "Журнал недоступен.")?;
+    let mut stmt = db
+        .prepare(include_str!("open_save_requests.sql"))
+        .map_err(|_| "Журнал недоступен.")?;
+    let rows = stmt
+        .query_map([binding.bot_id], |r| {
+            Ok(OpenSaveRequest {
+                bot: r.get(0)?,
+                chat: r.get(1)?,
+                position: r.get(2)?,
+                request: r.get(3)?,
+                attempt: r.get(4)?,
+            })
+        })
+        .map_err(|_| "Журнал недоступен.")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "Не удалось прочитать журнал.".into())
+}
+
+#[derive(serde::Serialize)]
 pub struct TaskRunDetail {
     position: i64,
     attempts: Option<i64>,
