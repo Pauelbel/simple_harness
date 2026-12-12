@@ -77,6 +77,10 @@ jobs:
           cache-bin: "false"
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
       - run: npm ci
+      - name: Compile and run native tests before packaging
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --all-features --locked
       - run: node ../scripts/build-plugin-packages.mjs --check
       - run: python -B -m unittest discover -s tests -p 'test_*.py'
         working-directory: .
@@ -84,7 +88,6 @@ jobs:
       - run: npm run check
       - run: npm run test:e2e
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --target "$TARGET" --all-features --locked
       - name: Exercise the reserved task with the fixed WASI worker
         if: github.event_name == 'push' && github.ref == 'refs/heads/feat/simple-harness-roadmap'
         working-directory: .
