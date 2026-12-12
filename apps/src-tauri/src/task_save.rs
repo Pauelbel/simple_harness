@@ -139,7 +139,7 @@ impl TaskStore {
         loop {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if tx.execute("UPDATE tasks SET status='running' WHERE task_id=?1 AND status IN ('approved','queued')
-                AND position=(SELECT position FROM ready_tasks WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)",
+                AND position=(SELECT position FROM ready_text_budget WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)",
                 params![task,binding.bot_id])? == 1 {
                 if approved {
                     tx.execute("INSERT INTO host_effects(task_id,step,owner_run,status,result)

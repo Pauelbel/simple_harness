@@ -66,6 +66,7 @@ pub struct ChatBinding {
 
 #[derive(Serialize)]
 pub struct RecoveryDetail {
+    limit_reason: Option<String>,
     request: String,
     message: String,
     result: Option<String>,
@@ -217,6 +218,7 @@ impl TaskStore {
         )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_context(bot TEXT PRIMARY KEY REFERENCES text_schedules(bot) ON DELETE CASCADE, context TEXT NOT NULL)")?;
         tx.execute_batch(include_str!("task_timing.sql"))?;
+        tx.execute_batch(include_str!("text_limits.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -641,9 +643,27 @@ impl TaskStore {
         };
         let updates = db
             .prepare("SELECT message FROM pending_updates WHERE task_id=?1 ORDER BY id")?
-            .query_map([id], |r| r.get(0))?
+            .query_map([&id], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Existing v4 databases may be opened read-only before their next migration.
+        let has_budget: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='text_budget')",
+            [],
+            |r| r.get(0),
+        )?;
+        let limit_reason = if has_budget {
+            db.query_row(
+                "SELECT reason FROM text_budget WHERE task_id=?",
+                [&id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+        } else {
+            None
+        };
         Ok(Some(RecoveryDetail {
+            limit_reason,
             message,
             result,
             updates,
@@ -718,7 +738,25 @@ impl TaskStore {
             if unsettled {
                 return Err("Исход операции не подтверждён. Требуется проверка.".into());
             }
-            let first: Option<String> = tx.query_row("SELECT task_id FROM ready_tasks WHERE bot_id=?1 ORDER BY (status='approved') DESC,position LIMIT 1",[&binding.bot_id],|r|r.get(0)).optional()?;
+            let pause=tx.query_row("SELECT reason,final_result FROM text_budget WHERE task_id=? AND reason IS NOT NULL",[&id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional()?;
+            if let Some((reason, finished)) = pause {
+                if reason == "loop" {
+                    return Err("Одинаковый запрос уже повторялся. Откажитесь от задачи и измените задание.".into());
+                }
+                // Only explicit recovery adopts the owner's revised limits.
+                tx.execute("UPDATE text_budget SET (steps,attempts,seconds)=(SELECT steps,attempts,seconds FROM bot_text_limits WHERE bot=?2),reason=NULL WHERE task_id=?1",params![id,binding.bot_id])?;
+                let still_limited:bool=tx.query_row("SELECT CASE WHEN final_result THEN seconds IS NOT NULL AND used_ms>=seconds*1000 ELSE (steps IS NOT NULL AND used_steps>=steps) OR (attempts IS NOT NULL AND used_attempts>=attempts) OR (seconds IS NOT NULL AND used_ms>=seconds*1000) END FROM text_budget WHERE task_id=?",[&id],|r|r.get(0))?;
+                if still_limited {
+                    return Err("Увеличьте исчерпанный лимит в настройках бота.".into());
+                }
+                if finished {
+                    tx.execute("UPDATE text_progress SET paused=0 WHERE task_id=?", [&id])?;
+                    tx.execute("UPDATE tasks SET status='completed' WHERE task_id=?", [&id])?;
+                    tx.commit()?;
+                    return Ok(None);
+                }
+            }
+            let first: Option<String> = tx.query_row("SELECT task_id FROM ready_text_budget WHERE bot_id=?1 ORDER BY (status='approved') DESC,position LIMIT 1",[&binding.bot_id],|r|r.get(0)).optional()?;
             if first.as_ref() != Some(&id) {
                 return Err("Сначала завершите предыдущую задачу бота.".into());
             }
@@ -762,7 +800,7 @@ impl TaskStore {
             if db.execute(
                 "UPDATE tasks SET status='running' WHERE task_id=?1 AND status='queued'
                 AND task_id IN (SELECT task_id FROM text_progress WHERE paused=0)
-                AND position=(SELECT position FROM ready_tasks WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)
+                AND position=(SELECT position FROM ready_text_budget WHERE bot_id=?2 ORDER BY (status='approved') DESC,position LIMIT 1)
                 AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?2 AND status='running')",
                 params![id, binding.bot_id],
             )? == 1
@@ -781,12 +819,46 @@ impl TaskStore {
             updates
         };
         loop {
+            if stopped() {
+                db.execute(
+                    "UPDATE tasks SET status='cancelled' WHERE task_id=? AND status='running'",
+                    [&id],
+                )?;
+                return Err("Запуск остановлен.".into());
+            }
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // A legacy task starts accounting at its first supported dispatch.
+            tx.execute(
+                "INSERT OR IGNORE INTO text_budget(task_id) VALUES(?)",
+                [&id],
+            )?;
+            // Identify effective input by the last delivered update (zero for the original).
+            let input: i64 =
+                tx.query_row(include_str!("text_budget_input.sql"), [&id], |r| r.get(0))?;
+            let reason: Option<String> = tx.query_row(
+                include_str!("text_budget_check.sql"),
+                params![id, run, input],
+                |r| r.get(0),
+            )?;
+            if let Some(reason) = reason {
+                Self::pause_for_limit(&tx, &id, run, &reason, false)?;
+                tx.commit()?;
+                return Err("Задача приостановлена. Проверьте причину в чате.".into());
+            }
+            tx.execute("UPDATE text_budget SET used_steps=used_steps+1,used_attempts=used_attempts+(last_run IS NOT ?2),last_run=?2,repeated=CASE WHEN last_input=?3 THEN repeated+1 ELSE 1 END,last_input=?3 WHERE task_id=?1",params![id,run,input])?;
+            tx.commit()?;
+            let start = std::time::Instant::now();
             let result = if stopped() {
                 Err("Запуск остановлен.".into())
             } else {
                 execute(&updates)
             };
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let elapsed = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            tx.execute(
+                "UPDATE text_budget SET used_ms=used_ms+? WHERE task_id=?",
+                params![elapsed, id],
+            )?;
             if let Ok(value) = &result {
                 tx.execute(
                     "UPDATE text_progress SET result=?2 WHERE task_id=?1",
@@ -802,6 +874,14 @@ impl TaskStore {
                 if !updates.is_empty() {
                     tx.commit()?;
                     continue;
+                }
+                let over_time:bool=tx.query_row("SELECT seconds IS NOT NULL AND used_ms>=seconds*1000 FROM text_budget WHERE task_id=?",[&id],|r|r.get(0))?;
+                if over_time {
+                    Self::pause_for_limit(&tx, &id, run, "time", true)?;
+                    tx.commit()?;
+                    return Err(
+                        "Лимит времени исчерпан. Ответ сохранён в контрольной точке.".into(),
+                    );
                 }
                 "completed"
             };
@@ -821,13 +901,36 @@ impl TaskStore {
         }
     }
 
+    fn pause_for_limit(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        run: i64,
+        reason: &str,
+        finished: bool,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO task_checkpoints(run_id,detail) VALUES(?,?)",
+            params![run, format!("text_limit:{reason}")],
+        )?;
+        tx.execute(
+            "UPDATE text_budget SET reason=?,final_result=? WHERE task_id=?",
+            params![reason, finished, id],
+        )?;
+        tx.execute("UPDATE text_progress SET paused=1 WHERE task_id=?", [id])?;
+        tx.execute(
+            "UPDATE tasks SET status='queued' WHERE task_id=? AND status='running'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     pub fn claim(&self, bot_id: &str) -> Result<Option<QueuedTask>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut task = {
             let mut stmt = tx.prepare(
                 "UPDATE tasks SET status='running' WHERE position=(
-                    SELECT position FROM ready_tasks WHERE bot_id=?1
+                    SELECT position FROM ready_text_budget WHERE bot_id=?1
                     ORDER BY (status='approved') DESC,position LIMIT 1
                  ) AND task_id NOT IN (SELECT task_id FROM text_progress) AND NOT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND status='running')
                  RETURNING position,task_id,bot_id,chat_id,request_id,message,snapshot",

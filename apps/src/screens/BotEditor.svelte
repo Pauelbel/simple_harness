@@ -6,6 +6,7 @@
   import { instructions } from "../lib/dialogues.svelte"
   import BotSchedule from './BotSchedule.svelte'
   import { promptDiff } from '../lib/prompt-diff'
+  import BotLimits from './BotLimits.svelte'
   import BotExport from './BotExport.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
@@ -130,6 +131,7 @@
               {#each versions as version,i}<details><summary>Версия {i+1}</summary><pre>{version}</pre></details>{/each}
             </details>
             {#if registeredChat && owner}{#key opening}
+              <BotLimits bot={owner.id} chat={registeredChat}/>
               <BotExport bot={owner} chat={registeredChat}/>
               <BotSchedule bot={owner.id} chat={registeredChat} profile={owner.modelId ? library.saved.find(p=>modelId(p)===owner.modelId) : library.selected}
                 system={instructions(systemPrompt,owner.description)} memorySearch={owner.memoryEnabled ? scheduleMemory(owner) : undefined}/>

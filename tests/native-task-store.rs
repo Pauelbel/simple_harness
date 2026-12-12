@@ -782,3 +782,70 @@ fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
     assert_eq!(effects()?, ["neutral sample", "neutral sample"]);
     Ok(())
 }
+
+#[test]
+fn text_step_limit_pauses_and_explicit_recovery_adopts_new_budget() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let binding = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    store.open()?.execute(
+        "INSERT INTO bot_text_limits(bot,steps) VALUES(?,1)",
+        [&binding.bot_id],
+    )?;
+    let request = uuid::Uuid::new_v4().to_string();
+    let mut calls = 0;
+    let first = store.run_text_attempt(
+        &binding,
+        &request,
+        "[]",
+        "local",
+        "",
+        None,
+        || false,
+        |_| {
+            calls += 1;
+            store
+                .append_registered_update(
+                    &binding,
+                    &request,
+                    &uuid::Uuid::new_v4().to_string(),
+                    "follow up",
+                )
+                .map_err(|e| e.to_string())?;
+            Ok("intermediate")
+        },
+    );
+    assert!(first.is_err());
+    assert_eq!(calls, 1);
+    let reopened = TaskStore::in_app_data(dir.path().into());
+    let checkpoint = reopened.recovery_detail(&binding)?.unwrap();
+    assert_eq!(checkpoint.limit_reason.as_deref(), Some("steps"));
+    assert!(!checkpoint.completed);
+    assert!(reopened
+        .recover_text::<String>(
+            &binding,
+            &request,
+            true,
+            || false,
+            |_, _, _| panic!("unchanged budget ran")
+        )
+        .is_err());
+    reopened.open()?.execute(
+        "UPDATE bot_text_limits SET steps=2 WHERE bot=?",
+        [&binding.bot_id],
+    )?;
+    let final_result = reopened.recover_text(
+        &binding,
+        &request,
+        true,
+        || false,
+        |_, _, updates| {
+            assert_eq!(updates, &[String::from("follow up")]);
+            Ok("finished")
+        },
+    )?;
+    assert_eq!(final_result, Some("finished"));
+    Ok(())
+}

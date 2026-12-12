@@ -56,7 +56,8 @@
   const waiting = $derived(chat.pending?.id === selected.id)
   type TaskStatus = [request:string, status:string, attempt:number]
   let task = $state<TaskStatus | null>(null)
-  let checkpoint = $state<{message:string,updates:string[],answer:string} | null>(null)
+  const limitReasons:Record<string,string>={steps:'Исчерпан лимит шагов.',attempts:'Исчерпан лимит попыток.',time:'Исчерпан лимит времени.',loop:'Остановлен повтор того же запроса без новых данных.'}
+  let checkpoint = $state<{message:string,updates:string[],answer:string,reason?:string} | null>(null)
   type SaveCall = {request:number,attempt:number,decision:string|null,reason:string|null,status:string}
   let saveCall = $state<SaveCall|null>(null)
   let saveRefresh = $state(0)
@@ -80,7 +81,7 @@
     let timer: ReturnType<typeof setTimeout>
     async function refresh() {
       const value = await invoke<TaskStatus | null>('chat_registered_status',{binding}).catch(()=>null)
-      const detail = await invoke<{request:string,message:string,result:string|null,updates:string[],completed:boolean}|null>('chat_recovery_detail',{binding}).catch(()=>null)
+      const detail = await invoke<{request:string,message:string,result:string|null,updates:string[],completed:boolean,limit_reason?:string}|null>('chat_recovery_detail',{binding}).catch(()=>null)
       const parent = value?.[0] ?? last
       const call = parent ? await invoke<SaveCall|null>('chat_save_call',{binding,parent}).catch(()=>null) : null
       if (closed) return
@@ -90,7 +91,7 @@
         const messages = JSON.parse(detail.message) as {content:string}[]
         const message=messages.at(-1)?.content ?? ''
         const answer=detail.result ? JSON.parse(detail.result) : null
-        checkpoint = {message,updates:detail.updates,answer:answer?.content ?? ''}
+        checkpoint = {message,reason:detail.limit_reason,updates:detail.updates,answer:answer?.content ?? ''}
         if(detail.completed && answer && !live && chat.saveRecovered(binding.chatId,detail.request,message,detail.updates,answer)){
           await invoke('chat_acknowledge_result',{binding,request:detail.request,displayed:true})
           if(closed) return
@@ -446,6 +447,7 @@
       {/if}
       {#if checkpoint}
         <section aria-label="Сохранённая задача">
+          {#if checkpoint.reason}<p role="status">{limitReasons[checkpoint.reason]}</p>{/if}
           <p>{checkpoint.message}</p>
           {#each checkpoint.updates as update}<p>{update}</p>{/each}
           {#if checkpoint.answer}<ChatMarkdown content={checkpoint.answer}/>{/if}

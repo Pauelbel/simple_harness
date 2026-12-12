@@ -33,6 +33,8 @@ mod schedules;
 mod settings;
 mod storage;
 pub mod task_store;
+#[cfg(all(windows, feature = "extensions"))]
+mod text_limits;
 #[cfg(feature = "extensions")]
 mod transport;
 mod updates;
@@ -129,6 +131,7 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_export_activity,
                     bot_export::chat_preview_bot_export,
+                    text_limits::chat_text_limits,
                     bot_export::chat_save_bot_export,
                     #[cfg(windows)]
                     agent::chat_task_activity,
