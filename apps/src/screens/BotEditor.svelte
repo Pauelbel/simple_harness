@@ -3,6 +3,7 @@
   import { invoke, isTauri } from '@tauri-apps/api/core'
   import BotAvatarPicker from './BotAvatarPicker.svelte'
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
+  import BotSchedule from './BotSchedule.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
@@ -11,6 +12,7 @@
   let {save, library}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
+  let registeredChat = $state<string>()
   let registered = $state(false)
   let advanced = $state(false)
   let opening = $state(0)
@@ -24,6 +26,7 @@
   })
   let name = $state(''), title = $state(''), description = $state(''), model = $state(''), error = $state('')
   export async function open(bot?: Bot, showAdvanced = false) {
+    registeredChat = bot?.registeredChatId
     registered = !!bot?.registeredChatId
     editing = bot?.id
     advanced = showAdvanced
@@ -84,6 +87,7 @@
         <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="65536" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
           {#if registered && isTauri()}
+            {#if registeredChat}{#key opening}<BotSchedule bot={editing} chat={registeredChat} profile={model ? library.saved.find(p => modelId(p) === model) : library.selected}/>{/key}{/if}
             {#key opening}<BotActivity bot={editing}/>{/key}
             <fieldset>
               <legend>Установка пакетов (pip)</legend>

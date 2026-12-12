@@ -177,9 +177,15 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     if (!save()) { bots=before; throw Error(error) }
     memory.invalidate(id)
   }
-  function removeBot(id:string) {
+  async function removeBot(id:string) {
     if (readOnly || !visibleBots.some(bot => bot.id === id)) throw Error('Бот недоступен.')
     if (chats.some(chat => chat.botId === id && running.has(chat.id))) throw Error('Сначала остановите ответы бота.')
+    const registered = bots.find(bot => bot.id === id)?.registeredChatId
+    if (registered && isTauri()) {
+      const binding = {botId:id, chatId:registered}
+      const schedule = await invoke<{revision:string}|null>('chat_schedule',{binding,operation:{action:'read'}})
+      if (schedule) await invoke('chat_schedule',{binding,operation:{action:'disable',revision:schedule.revision}})
+    }
     const before = {bots, chats, current}
     bots = bots.map(bot => bot.id === id ? {...bot, archived:true} : bot)
     if (active.botId === id) {

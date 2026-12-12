@@ -207,6 +207,12 @@ impl TaskStore {
                 mode TEXT NOT NULL CHECK(mode IN ('confirm','automatic'))
             )",
         )?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS text_schedules(
+            bot TEXT PRIMARY KEY REFERENCES registered_bots(bot_id),
+            chat TEXT NOT NULL REFERENCES registered_chats(chat_id), minute INTEGER NOT NULL,
+            message TEXT NOT NULL, server TEXT NOT NULL, model TEXT NOT NULL,
+            next INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT(lower(hex(randomblob(16))))
+        )")?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -711,7 +717,7 @@ impl TaskStore {
         .map(Some)
     }
 
-    fn dispatch_text<T: Serialize>(
+    pub(crate) fn dispatch_text<T: Serialize>(
         &self,
         mut db: Connection,
         binding: &ChatBinding,

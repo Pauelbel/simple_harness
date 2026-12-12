@@ -24,6 +24,8 @@ mod notes;
 mod platform;
 #[cfg(all(windows, feature = "extensions"))]
 mod registered_summary;
+#[cfg(all(windows, feature = "extensions"))]
+mod schedules;
 mod settings;
 mod storage;
 pub mod task_store;
@@ -71,6 +73,7 @@ pub fn run() {
             app.manage(store);
             #[cfg(all(windows, feature = "extensions"))]
             {
+                schedules::start(app.handle().clone());
                 app.manage(agent::Tasks::default());
                 app.manage(bot_files::Service::default());
             }
@@ -111,6 +114,8 @@ pub fn run() {
                     bot_files::chat_choose_file_root,
                     #[cfg(windows)]
                     agent::chat_registered_text,
+                    #[cfg(windows)]
+                    schedules::chat_schedule,
                     #[cfg(windows)]
                     agent::chat_task_activity,
                     #[cfg(windows)]

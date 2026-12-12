@@ -289,6 +289,11 @@ pub async fn chat_registered_recover(
                         role: "user".into(),
                         content: content.clone(),
                     }));
+                    if request.starts_with("schedule-") || request.starts_with("consult-") {
+                        return tauri::async_runtime::block_on(request_with_messages(
+                            ModelAction::Reply, &server, Some(&model), Some(&messages), &[], None,
+                        ));
+                    }
                     reply_attempt(
                         &app,
                         server,
@@ -302,7 +307,7 @@ pub async fn chat_registered_recover(
                 },
             )
             .map_err(|e| e.to_string())?;
-        if reply.is_some() {
+        if reply.is_some() && !request.starts_with("schedule-") && !request.starts_with("consult-") {
             crate::manual_memory::extraction::after(&store, &binding, &request, false);
         }
         Ok(reply)
