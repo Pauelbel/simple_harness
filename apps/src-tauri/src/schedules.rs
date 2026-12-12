@@ -345,7 +345,6 @@ mod tests {
             .unwrap();
         let start = DAY * 20;
         let save = || Action::Save {
-            context,
             context: Context {
                 system: "own instruction".into(),
                 selected_version: None,
