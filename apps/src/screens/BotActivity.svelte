@@ -1,7 +1,12 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
   let {bot,chat}: {bot:string;chat:string} = $props()
-  type Activity = {position:number; status:string; approvals:number; denials:number; pending:number;input_tokens:number|null;output_tokens:number|null}
+  const checkpoints = new Map([
+    ['text_limit:steps','лимит шагов'], ['text_limit:attempts','лимит попыток'],
+    ['text_limit:time','лимит времени'], ['text_limit:tokens','ограничение бюджета токенов'],
+    ['text_limit:loop','обнаружен повтор'], ['text_limit:time_unknown','исход вызова неизвестен после ограничения времени']
+  ])
+  type Activity = {last_limit_checkpoint:string|null;position:number; status:string; approvals:number; denials:number; pending:number;input_tokens:number|null;output_tokens:number|null}
   type Detail={position:number;attempts:number|null;queued_at:number|null;started_at:number|null;finished_at:number|null;saved_results:number}
   let details=$state<Record<number,Detail>>({})
   const localTime=(seconds:number)=>new Date(seconds*1000).toLocaleString()
@@ -59,6 +64,9 @@
       {#if details[row.position]}
         {@const run=details[row.position]}
         <details><summary>Подробности задачи № {row.position}</summary>
+          {#if row.last_limit_checkpoint && checkpoints.has(row.last_limit_checkpoint)}
+            <p>Последняя контрольная точка ограничения — {checkpoints.get(row.last_limit_checkpoint)}.</p>
+          {/if}
           <p>Токены по данным модели · Вход: {row.input_tokens ?? 'неизвестно'} · Выход: {row.output_tokens ?? 'неизвестно'}</p>
           <p>Попыток: {run.attempts ?? 0} · Файлов результата сохранено: {run.saved_results}</p>
           {#if run.queued_at}<p>Поставлена в очередь: {localTime(run.queued_at)}</p>{/if}

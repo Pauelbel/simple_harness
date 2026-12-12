@@ -6,7 +6,12 @@ SELECT t.position, t.status,
        count(CASE WHEN p.decision = 'approved' THEN 1 END),
        count(CASE WHEN p.decision = 'denied' THEN 1 END),
        count(CASE WHEN p.id IS NOT NULL AND p.decision IS NULL THEN 1 END),
-       u.input_tokens,u.output_tokens
+       u.input_tokens,u.output_tokens,
+       (SELECT c.detail FROM task_runs step JOIN task_checkpoints c ON c.run_id=step.id
+        WHERE step.task_id=t.task_id AND c.detail IN
+          ('text_limit:steps','text_limit:attempts','text_limit:time',
+           'text_limit:tokens','text_limit:loop','text_limit:time_unknown')
+        ORDER BY step.id DESC LIMIT 1)
 FROM recent t
 LEFT JOIN text_token_totals u ON u.task_id=t.task_id
 LEFT JOIN task_runs r ON r.task_id = t.task_id

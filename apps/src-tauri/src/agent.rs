@@ -786,6 +786,7 @@ pub struct TaskActivity {
     approvals: i64,
     denials: i64,
     pending: i64,
+    last_limit_checkpoint: Option<String>,
     input_tokens: Option<i64>,
     output_tokens: Option<i64>,
 }
@@ -811,6 +812,7 @@ fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskA
                 approvals: r.get(2)?,
                 denials: r.get(3)?,
                 pending: r.get(4)?,
+                last_limit_checkpoint: r.get(7)?,
                 input_tokens: r.get(5)?,
                 output_tokens: r.get(6)?,
             })

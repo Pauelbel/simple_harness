@@ -14,6 +14,7 @@ class TextUsageTests(unittest.TestCase):
             CREATE TABLE registered_bots(bot_id TEXT PRIMARY KEY);
             CREATE TABLE tasks(task_id TEXT PRIMARY KEY,bot_id TEXT,position INTEGER,status TEXT);
             CREATE TABLE task_runs(id INTEGER PRIMARY KEY,task_id TEXT);
+            CREATE TABLE task_checkpoints(run_id INTEGER PRIMARY KEY, detail TEXT);
             CREATE TABLE permission_requests(id INTEGER,run_id INTEGER,decision TEXT);
             CREATE TABLE text_progress(task_id TEXT PRIMARY KEY);
             CREATE TABLE text_budget(task_id TEXT PRIMARY KEY,used_steps INTEGER);
@@ -27,7 +28,18 @@ class TextUsageTests(unittest.TestCase):
                         json_extract(?3,'$.usage.completion_tokens'))""",(task,step,json.dumps(response)))
 
     def report(self, bot):
-        return self.db.execute((ROOT/'task_activity.sql').read_text(),(bot,)).fetchone()[-2:]
+        return self.db.execute((ROOT/'task_activity.sql').read_text(),(bot,)).fetchone()[5:7]
+
+    def test_checkpoint_codes_are_scoped_and_redacted(self):
+        self.db.executescript("""
+            INSERT INTO tasks VALUES('three','a',3,'queued');
+            INSERT INTO task_runs VALUES(1,'one'),(2,'two'),(3,'one'),(4,'one'),(5,'three');
+            INSERT INTO task_checkpoints VALUES(1,'text_limit:time'),(2,'text_limit:tokens'),
+                (3,'text_limit:steps'),(4,'text_limit:private-marker'),(5,'private-path-marker');
+        """)
+        rows=self.db.execute((ROOT/'task_activity.sql').read_text(),('a',)).fetchall()
+        self.assertEqual([(r[0],r[-1]) for r in rows],[(3,None),(1,'text_limit:steps')])
+        self.assertNotIn('marker',repr(rows))
 
     def test_partial_missing_and_zero_are_distinct(self):
         self.record('one',1,{'usage':{'prompt_tokens':0,'completion_tokens':4}})
