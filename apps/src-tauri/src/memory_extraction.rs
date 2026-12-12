@@ -180,6 +180,35 @@ async fn extract(
     let Some((endpoint, model, revision)) = config else {
         return Ok(());
     };
+    if !checkpoint {
+        let outcome = store
+            .open()?
+            .query_row(
+                include_str!("catalog_memory_source.sql"),
+                params![binding.bot_id, binding.chat_id, request],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?;
+        if let Some((task, matched)) = outcome {
+            let (slot, evidence) = if matched {
+                (
+                    "catalog:matched",
+                    "Поиск по опубликованным навыкам вернул совпадения.",
+                )
+            } else {
+                (
+                    "catalog:empty",
+                    "Поиск по опубликованным навыкам завершился без совпадений.",
+                )
+            };
+            let expected = Candidate {
+                kind: "catalog_search".into(),
+                slot: slot.into(),
+                evidence: evidence.into(),
+            };
+            return persist(&mut db, binding, &revision, &task, "catalog", &expected);
+        }
+    }
     let (task, source) = store.extraction_source(binding, request, checkpoint)?;
     let Some(expected) = candidate(&source) else {
         return Ok(());
@@ -210,6 +239,17 @@ async fn extract(
     if proposal.candidate.as_ref() != Some(&expected) {
         return Ok(());
     }
+    persist(&mut db, binding, &revision, &task, stage, &expected)
+}
+
+fn persist(
+    db: &mut Connection,
+    binding: &ChatBinding,
+    revision: &str,
+    task: &str,
+    stage: &str,
+    expected: &Candidate,
+) -> Result<(), Error> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM extraction_config WHERE revision=?1)",

@@ -441,8 +441,10 @@ pub async fn chat_registered_text(
                         || run.stopped(),
                     )
                     .map_err(|e| e.to_string())?;
+                let reply = crate::task_store::catalog_adapter::catalog_answer(result)?;
+                crate::manual_memory::extraction::after(&store, &binding, &request_id, false);
                 return Ok(RegisteredReply {
-                    reply: crate::task_store::catalog_adapter::catalog_answer(result)?,
+                    reply,
                     updates: delivered,
                     memory_search: None,
                 });
