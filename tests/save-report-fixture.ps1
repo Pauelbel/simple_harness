@@ -1,4 +1,4 @@
-param([int]$AppProcess,[string]$Fixture)
+param([int]$AppProcess,[string]$Fixture,[switch]$BotExport)
 $ErrorActionPreference='Stop'
 $fs=New-Object -ComObject Scripting.FileSystemObject
 $fixtureRoot=$fs.GetFolder($Fixture)
@@ -25,7 +25,7 @@ public static class ReportSaveDialog {
     static string ClassName(IntPtr window) {
         var result=new StringBuilder(128); GetClassName(window,result,result.Capacity); return result.ToString();
     }
-    public static bool Save(int process, string path) {
+    public static bool Save(int process, string path, string expected) {
         bool clicked=false;
         EnumWindows(delegate(IntPtr dialog,IntPtr unused){
             uint pid; GetWindowThreadProcessId(dialog,out pid);
@@ -36,7 +36,7 @@ public static class ReportSaveDialog {
                 if(ClassName(child)!="Edit" || !IsWindowVisible(child)) return true;
                 var text=new StringBuilder(512);
                 SendMessage(child,0x000D,(IntPtr)text.Capacity,text);
-                if(text.ToString()!="bot-report.json" && text.ToString()!="bot-report") return true;
+                if(text.ToString()!=expected+".json" && text.ToString()!=expected) return true;
                 // Editing through the textbox sends the shell its change notifications.
                 EditMessage(child,0x00B1,IntPtr.Zero,new IntPtr(-1)); // EM_SETSEL
                 foreach(char ch in path) EditMessage(child,0x0102,(IntPtr)(int)ch,IntPtr.Zero); // WM_CHAR
@@ -52,9 +52,11 @@ public static class ReportSaveDialog {
     }
 }
 '@
+$expected=if ($BotExport) {'bot-export'} else {'bot-report'}
+$filename=if ($BotExport) {'verified-bot.json'} else {'verified-report.json'}
 $deadline=[DateTime]::UtcNow.AddSeconds(20)
 while ([DateTime]::UtcNow -lt $deadline) {
-    if ([ReportSaveDialog]::Save($AppProcess,(Join-Path $Fixture 'verified-report.json'))) {return}
+    if ([ReportSaveDialog]::Save($AppProcess,(Join-Path $Fixture $filename),$expected)) {return}
     Start-Sleep -Milliseconds 100
 }
 throw 'Expected report Save dialog was unavailable'

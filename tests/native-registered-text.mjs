@@ -207,6 +207,15 @@ async function startTest(){
        const result=[...field.querySelectorAll('[role=status]')].find(el=>el.textContent.includes('На странице отчёта задач'))
        if(result)result.scrollIntoView({block:'center'})
        value=result?.textContent??null
+     }else if(cmd==='candidate-action'){
+       const dialog=document.querySelector('dialog[open][aria-label="Настройки бота"]')
+       const section=[...dialog.querySelectorAll('summary')].find(el=>el.textContent.trim()===args.section)?.parentElement
+       if(section)section.open=true
+       const button=[...(section??dialog).querySelectorAll('button')].find(el=>el.textContent.trim()===args.button)
+       if(!button || button.disabled){value=false}
+       else{button.scrollIntoView({block:'center'});button.click();value=true}
+     }else if(cmd==='candidate-description'){
+       value=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')).bots.find(b=>b.id===testBot.botId).description
      }else if(cmd==='schedule-screen'){
        const summary=[...document.querySelectorAll('dialog[open] summary')].find(el=>el.textContent.includes('Расписание текстовой задачи'))
        summary.parentElement.open=true
@@ -336,6 +345,11 @@ with db:
  for bot,chat in [(sys.argv[3],sys.argv[4]),(sys.argv[5],sys.argv[6])]:
   db.execute("INSERT INTO registered_bots VALUES (?,?)",(bot,sys.argv[2]))
   db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
+  function testCount(binding){
+    const audit=new DatabaseSync(db,{readOnly:true})
+    try{return audit.prepare('SELECT count(*) AS n FROM tasks WHERE bot_id=?').get(binding.botId).n}
+    finally{audit.close()}
+  }
   async function checkAdviceAndProposal(){
   const original='Только текстовая фикстура'
   assert.equal(await invoke('chat_prompt_proposal',{server,model:'fixture',original}),'fixture '+original)
@@ -378,6 +392,8 @@ with db:
     await rename(join(bundle,installers[0]),join(savedBundle,installers[0]))
     break acceptance
   }
+  const failures=[]
+  try {
   assert.equal(await invoke('dependency-settings'),true)
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
   const schedule=operation=>invoke('chat_schedule',{binding:a,operation})
@@ -943,15 +959,84 @@ with db:
     assert.equal(await pending,decline?null:count)
     if (!decline) assert.ok((await stat(join(stateDir,'browser-report-'+binding.botId))).isDirectory())
   }
-  function testCount(binding){
-    const audit=new DatabaseSync(db,{readOnly:true})
-    try{return audit.prepare('SELECT count(*) AS n FROM tasks WHERE bot_id=?').get(binding.botId).n}
-    finally{audit.close()}
-  }
   await checkAdviceAndProposal()
   console.log('PASS: offline per-bot browser reports, text advice and prompt proposals')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
+  } catch(e){ failures.push(e);console.error('FAIL legacy acceptance:',e.message) }
+  const restartCandidate=async()=>{
+    if(app.exitCode===null)execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+    await unlink(join(notes,'ready.md')).catch(()=>{})
+    app=launch()
+    await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'candidate restart')
+  }
+  const action=(section,button)=>until(()=>invoke('candidate-action',{section,button}),button)
+  async function scenario(name,run){
+    try{await restartCandidate();await run();console.log('PASS candidate:',name)}
+    catch(e){failures.push(e);console.error('FAIL candidate:',name,e.message)}
+  }
+  const own='Фиалка проверочная', foreign='Фиалка соседняя', secret='sk-EXPORTEDFIXTURE999'
+  const memoryAdd=(binding,text)=>invoke('chat_manual_bot_memory',{binding,operation:{kind:'add',text}})
+  await scenario('clock minute and pinned context',async()=>{
+    await memoryAdd(a,own);await memoryAdd(b,foreign)
+    await invoke('chat_memory_delivery',{binding:a,setting:{action:'enable',route:{server,model:'fixture'}}})
+    const version=randomUUID(), catalog=new DatabaseSync(db)
+    try{
+      catalog.prepare('INSERT INTO local_text_skill_versions VALUES(?,?,1,?,?,?)').run(version,a.botId,'Candidate reference','','Own candidate skill')
+      catalog.prepare('INSERT INTO text_skill_heads VALUES(?,?,?,?)').run(a.botId,'Candidate reference',version,version)
+      const target=Math.ceil((Date.now()+5000)/60000)*60000
+      const schedule=op=>invoke('chat_schedule',{binding:a,operation:op})
+      const saved=await schedule({action:'save',minute:Math.floor(target/60000)%1440,text:'Фиалка',server,model:'fixture',context:{system:'Candidate instruction',selectedVersion:version,memorySearch:{memoryLimit:768,inputLimit:5400}}})
+      assert.equal(saved.next,target/1000)
+      await pause(Math.max(0,target-Date.now()))
+      await until(()=>arrivals.some(x=>x.prompt==='Фиалка'),'real minute request')
+      await pause(16000)
+      const requests=arrivals.filter(x=>x.prompt==='Фиалка')
+      assert.equal(requests.length,1)
+      const body=JSON.stringify(requests[0].body)
+      for(const expected of [own,'Own candidate skill','Candidate instruction'])assert.ok(body.includes(expected))
+      assert.ok(!body.includes(foreign))
+      assert.equal(catalog.prepare("SELECT count(*) n FROM tasks WHERE request_id GLOB ?").get('schedule-'+saved.revision+'-*').n,1)
+      await schedule({action:'disable',revision:saved.revision})
+      await invoke('chat_acknowledge_result',{binding:a,request:'schedule-'+saved.revision+'-'+saved.next})
+    }finally{catalog.close()}
+  })
+  const section='Редакции инструкции бота'
+  for(const save of [false,true])await scenario(save?'saved instruction after restart':'declined instruction after restart',async()=>{
+    const original=await invoke('candidate-description')
+    await invoke('dependency-settings')
+    await action(section,'Предложить правку описания')
+    await action(section,'Принять в черновик')
+    assert.equal(await invoke('candidate-description'),original)
+    await action('',save?'Сохранить бота':'Отмена')
+    const expected=save?'fixture '+original:original
+    await until(async()=>await invoke('candidate-description')===expected)
+    await restartCandidate()
+    assert.equal(await invoke('candidate-description'),expected)
+    const prompt=save?'candidate accepted':'candidate cancelled'
+    await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
+    const system=arrivals.findLast(x=>x.prompt===prompt).body.messages.find(m=>m.role==='system').content
+    assert.ok(system.includes('Назначение бота:\n'+expected))
+    if(!save)assert.ok(!system.includes('fixture '+original))
+  })
+  await scenario('reviewed bot JSON saved',async()=>{
+    const marker='Экспортная фикстура', other='Соседняя экспортная фикстура'
+    await memoryAdd(a,marker);await memoryAdd(b,other)
+    const mem=new DatabaseSync(join(stateDir,'memory-'+a.botId+'.sqlite3'))
+    try{mem.prepare('INSERT INTO facts VALUES(?,?,?,?)').run(randomUUID(),secret,secret,a.chatId)}finally{mem.close()}
+    await invoke('dependency-settings')
+    await action('Экспорт бота','Просмотреть экспорт бота')
+    await until(()=>invoke('visible-text',{text:marker}))
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/candidate-export.png')])
+    await action('Экспорт бота','Подтвердить и сохранить JSON')
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/save-report-fixture.ps1'),String(app.pid),fixture,'-BotExport'])
+    await until(()=>invoke('visible-text',{text:'Экспорт бота записан.'}))
+    const raw=await readFile(join(fixture,'verified-bot.json'),'utf8'), doc=JSON.parse(raw)
+    assert.equal(doc.format,'simple-harness.bot');assert.equal(doc.settings.name,'Test')
+    assert.equal(doc.settings.description,await invoke('candidate-description'))
+    assert.ok(doc.memory.includes(marker) && !raw.includes(other) && !raw.includes(secret))
+  })
+  if(failures.length)throw new AggregateError(failures,'Installed acceptance failures')
 } }catch(error){
   console.error('Native stages:',{exit:app.exitCode,
     profileCreated:await stat(notes).then(()=>true,()=>false),
