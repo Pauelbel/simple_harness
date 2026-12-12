@@ -191,6 +191,21 @@ async function startTest(){
        automatic.scrollIntoView({block:'center'})
        if(!automatic.getClientRects().length) throw Error('Dependency setting hidden')
        value=true
+     }else if(cmd==='read-report-button'){
+       const dialog=document.querySelector('dialog[open][aria-label="Настройки бота"]')
+       const summary=[...dialog.querySelectorAll('summary')].find(el=>el.textContent.trim()==='Задачи и разрешения')
+       summary.parentElement.open=true
+       const button=[...summary.parentElement.querySelectorAll('button')].find(el=>el.textContent.includes('Прочитать отчёт очереди'))
+       button.scrollIntoView({block:'center'})
+       button.click()
+       value=true
+     }else if(cmd==='report-result'){
+       const dialog=document.querySelector('dialog[open][aria-label="Настройки бота"]')
+       const field=[...dialog.querySelectorAll('summary')].find(el=>el.textContent.trim()==='Задачи и разрешения').parentElement
+       if(field.querySelector('[role=alert]'))throw Error(field.querySelector('[role=alert]').textContent)
+       const result=[...field.querySelectorAll('[role=status]')].find(el=>el.textContent.includes('На странице отчёта задач'))
+       if(result)result.scrollIntoView({block:'center'})
+       value=result?.textContent??null
      }else if(cmd==='schedule-screen'){
        const summary=[...document.querySelectorAll('dialog[open] summary')].find(el=>el.textContent.includes('Расписание текстовой задачи'))
        summary.parentElement.open=true
@@ -268,6 +283,12 @@ assert.equal(executables.length,1)
 const exe=join(destination,executables[0])
 assert.ok((await stat(join(destination,'agent-runtime','python.exe'))).isFile())
 console.log('Launching installed NSIS fixture:',exe)
+const helper=join(destination,'browser-report')
+const cleanEnv=Object.fromEntries(['SystemRoot','WINDIR','ProgramFiles','ProgramFiles(x86)','TEMP','TMP','LOCALAPPDATA','APPDATA','PROGRAMDATA','USERPROFILE'].map(key=>[key,process.env[key]]).filter(([,v])=>v))
+cleanEnv.PATH=join(cleanEnv.SystemRoot,'System32')
+const probe=await import('node:child_process').then(({spawnSync})=>spawnSync(join(helper,'node.exe'),[join(helper,'report.cjs'),join(fixture,'probe-profile'),'7'],{cwd:helper,env:cleanEnv,encoding:'utf8',timeout:45000}))
+assert.equal(probe.status,0,'Installed helper stage code '+probe.status)
+assert.equal(probe.stdout,'7')
 const launch=()=>spawn(exe,[],{cwd:destination,stdio:'inherit',env:{...process.env,
   WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview')}})
 let app=launch()
@@ -845,6 +866,12 @@ with db:
     assert.deepEqual((await searchFacts('индиго')).map(f=>f.id),[color.id])
     assert.deepEqual(await compact(a,createSummary(anchor)),summary)
   }
+  await invoke('dependency-settings')
+  await invoke('read-report-button')
+  clickConfirmation(a.botId,'-BrowserReport')
+  await until(async()=>await invoke('report-result')==='На странице отчёта задач: '+testCount(a),'visible browser report count')
+  capture('browser-report')
+  await invoke('close-dependency-settings')
   for (const [binding,decline] of [[a,true],[a,false],[b,false]]) {
     const count=Number(testCount(binding))
     const pending=invoke('chat_read_queue_report',{binding})

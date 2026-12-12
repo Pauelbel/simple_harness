@@ -19,11 +19,24 @@ pub async fn chat_read_queue_report(
         let profile=directory.with_file_name(format!("browser-report-{owner}"));
         let mut command=std::process::Command::new(runtime.join("node.exe"));
         command.env_clear().current_dir(&runtime).arg(runtime.join("report.cjs")).arg(profile).arg(count.to_string()).creation_flags(0x08000000);
-        for key in ["SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","TEMP","TMP","LOCALAPPDATA","USERPROFILE"]{
+        for key in ["SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","TEMP","TMP","LOCALAPPDATA","APPDATA","PROGRAMDATA","USERPROFILE"]{
             if let Some(value)=std::env::var_os(key){command.env(key,value);}
         }
+        if let Some(root)=std::env::var_os("SystemRoot") {
+            command.env("PATH",std::path::Path::new(&root).join("System32"));
+        }
         let result=command.output().map_err(|_|"Не удалось запустить браузер отчёта.")?;
-        if !result.status.success() || result.stdout!=count.to_string().as_bytes(){return Err("Не удалось прочитать локальную страницу в Microsoft Edge.".into())}
+        match result.status.code() {
+            Some(0) if result.stdout == count.to_string().as_bytes() => {}
+            Some(0 | 12) => return Err("Содержимое отчёта не прошло проверку.".into()),
+            Some(11) => return Err("Edge открылся, но не удалось прочитать документ отчёта.".into()),
+            Some(15) => return Err("Microsoft Edge не найден.".into()),
+            Some(16) => return Err("Microsoft Edge завершился при запуске.".into()),
+            Some(17) => return Err("Истекло время ожидания запуска Edge.".into()),
+            Some(14) => return Err("Не удалось загрузить установленный компонент Playwright.".into()),
+            Some(13) => return Err("Не удалось закрыть браузер отчёта.".into()),
+            _ => return Err("Не удалось инициализировать компонент отчёта или запустить Edge.".into()),
+        }
         Ok(Some(count))
     }).await.map_err(|_|"Чтение отчёта прервано.")?
 }
