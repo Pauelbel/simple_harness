@@ -13,6 +13,8 @@ mod context_planner;
 #[cfg(feature = "extensions")]
 mod extensions;
 mod library;
+#[cfg(all(windows, feature = "extensions"))]
+mod manual_memory;
 mod memory;
 #[cfg(feature = "extensions")]
 mod models;
@@ -23,8 +25,6 @@ mod platform;
 mod settings;
 mod storage;
 pub mod task_store;
-#[cfg(all(windows, feature = "extensions"))]
-mod manual_memory;
 #[cfg(feature = "extensions")]
 mod transport;
 mod updates;

@@ -69,16 +69,20 @@ fn operate(
         }
         Operation::Edit { id, text } => {
             let (text, key) = checked(&text)?;
-            let updated = db.execute(
-                "UPDATE facts SET text=?1,key=?2 WHERE id=?3",
-                params![text, key, id],
-            ).map_err(failed)?;
+            let updated = db
+                .execute(
+                    "UPDATE facts SET text=?1,key=?2 WHERE id=?3",
+                    params![text, key, id],
+                )
+                .map_err(failed)?;
             if updated != 1 {
                 return Err("Запись больше недоступна.".into());
             }
         }
         Operation::Delete { id } => {
-            let deleted = db.execute("DELETE FROM facts WHERE id=?1", [id]).map_err(failed)?;
+            let deleted = db
+                .execute("DELETE FROM facts WHERE id=?1", [id])
+                .map_err(failed)?;
             if deleted != 1 {
                 return Err("Запись больше недоступна.".into());
             }
@@ -93,14 +97,20 @@ fn operate(
             } else {
                 "SELECT id,facts.text,chat FROM idx JOIN facts ON facts.rowid=idx.rowid WHERE idx MATCH ?1 ORDER BY rank,facts.rowid DESC"
             }).map_err(failed)?;
-            let phrase = if query.is_empty() { String::new() } else { format!("\"{}\"", query.replace('"', "\"\"")) };
-            let rows = stmt.query_map([phrase], |r| {
-                Ok(Entry {
-                    id: r.get(0)?,
-                    text: r.get(1)?,
-                    chat: r.get(2)?,
+            let phrase = if query.is_empty() {
+                String::new()
+            } else {
+                format!("\"{}\"", query.replace('"', "\"\""))
+            };
+            let rows = stmt
+                .query_map([phrase], |r| {
+                    Ok(Entry {
+                        id: r.get(0)?,
+                        text: r.get(1)?,
+                        chat: r.get(2)?,
+                    })
                 })
-            }).map_err(failed)?;
+                .map_err(failed)?;
             return Ok(rows.collect::<rusqlite::Result<_>>().map_err(failed)?);
         }
     }
