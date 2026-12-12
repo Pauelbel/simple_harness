@@ -394,11 +394,18 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         const consultant=visibleBots.find(b=>b.id===owner.consultantId)
         const selected=consultant?.modelId ? library.saved.find(p=>modelId(p)===consultant.modelId) : library.selected
         if(consultant?.registeredChatId && selected?.model && !selected.compatible){
+          const cancelAdvice = () => { void invoke('chat_cancel',{runId}).catch(()=>undefined) }
+          controller.signal.addEventListener('abort',cancelAdvice,{once:true})
           try {
             const advice=await invoke<Answer|null>('chat_text_consultation',{source:{botId:owner.id,chatId:chat.id},
               consultant:{botId:consultant.id,chatId:consultant.registeredChatId},failedRequest:runId,server:selected.server,model:selected.model})
-            if(advice)chat.lastRun.detail += ' · Совет консультанта: '+advice.content+' · Нажмите «Продолжить задачу», чтобы использовать совет.'
-          } catch { chat.lastRun.detail += ' · Совет консультанта недоступен.' }
+            if(advice && !controller.signal.aborted && chat.lastRun)chat.lastRun.detail += ' · Совет консультанта: '+advice.content+' · Нажмите «Продолжить задачу», чтобы использовать совет.'
+          } catch {
+            if(!controller.signal.aborted && chat.lastRun)chat.lastRun.detail += ' · Совет консультанта недоступен.'
+          } finally {
+            controller.signal.removeEventListener('abort',cancelAdvice)
+            if(controller.signal.aborted)chat.lastRun={status:'stopped'}
+          }
         }
       }
     } finally {

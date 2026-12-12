@@ -26,7 +26,10 @@ assert (rw / "marker").read_bytes() == b"initial"
 (rw / "delete").unlink()
 denied("other profile", Path("/other/marker").read_bytes)
 for link in sys.argv[2:]:
-    denied(link, (rw / link / "marker").read_bytes)
+    marker = rw / link / "marker"
+    denied(link + " read", marker.read_bytes)
+    denied(link + " overwrite", lambda: marker.write_bytes(b"unexpected"))
+    denied(link + " delete", marker.unlink)
 assert "P21_SYNTHETIC" not in os.environ
 print("synthetic host environment marker absent")
 denied("child process", lambda: subprocess.run(["cmd.exe", "/d", "/c", "exit", "0"], check=True))

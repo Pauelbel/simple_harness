@@ -963,30 +963,40 @@ pub async fn chat_text_consultation(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let store=app.state::<crate::task_store::TaskStore>();
-        let db=store.open().map_err(|_|FAILED)?;
+        let mut db=store.open().map_err(|_|FAILED)?;
+        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_|FAILED)?;
         // Only the most recent pair of failed manual attempts in this chat qualifies.
-        let eligible:bool=db.query_row("WITH last AS (SELECT request_id,status,position FROM tasks WHERE bot_id=? AND chat_id=? ORDER BY position DESC LIMIT 2)
+        let eligible:bool=tx.query_row("WITH last AS (SELECT request_id,status,position FROM tasks WHERE bot_id=? AND chat_id=? ORDER BY position DESC LIMIT 2)
             SELECT count(*)=2 AND sum(status='failed')=2 AND (SELECT request_id FROM last ORDER BY position DESC LIMIT 1)=? FROM last", rusqlite::params![source.bot_id,source.chat_id,failed_request],|r|r.get(0)).map_err(|_|FAILED)?;
         if !eligible {return Ok(None)}
+        let tasks=app.state::<Tasks>();
+        let run=tasks.1.begin(&failed_request)?;
         let messages=[ChatMessage{role:"user".into(),content:"Две последовательные попытки локальной текстовой задачи завершились ошибкой. Предложи короткий безопасный способ продолжить диагностику.".into()}];
         let envelope=serde_json::to_string(&messages).map_err(|_|FAILED)?;
         let profile=serde_json::to_string(&(server.endpoint(),&model)).map_err(|_|FAILED)?;
-        let advice=store.run_text_attempt(&consultant,&format!("consult-{failed_request}"),&envelope,&profile,"",None,|| false,|_,deadline| {
-            tauri::async_runtime::block_on(crate::models::request_before(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None,deadline))
-        }).map_err(|e|e.to_string())?;
-        let ModelReply::Answer{content,..}=&advice else{return Err("Нужен текстовый совет.".into())};
-        if content.len()>2048 || content.trim().is_empty() || content.chars().any(char::is_control) {return Err("Нужен короткий однострочный совет.".into())}
-        let mut db=store.open().map_err(|_|FAILED)?;
-        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_|FAILED)?;
-        if tx.execute(include_str!("consultation_link.sql"),rusqlite::params![source.bot_id,source.chat_id,failed_request,consultant.bot_id,consultant.chat_id,content]).map_err(|_|FAILED)?!=1 {
-            return Err("Совет больше не применим к этой задаче.".into());
-        }
-        tx.execute("UPDATE text_progress SET acknowledged=1 WHERE task_id=(
-            SELECT advice_task FROM consultation_links JOIN tasks ON tasks.task_id=source_task
-            WHERE tasks.request_id=?)",[&failed_request]).map_err(|_|FAILED)?;
-        tx.execute("UPDATE text_progress SET paused=1 WHERE task_id=(SELECT task_id FROM tasks WHERE request_id=?)",[&failed_request]).map_err(|_|FAILED)?;
-        tx.execute("UPDATE tasks SET status='queued' WHERE request_id=? AND status='failed'",[&failed_request]).map_err(|_|FAILED)?;
+        let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE bot_id=? AND chat_id=?
+            AND status IN ('running','waiting_permission','approved'))",rusqlite::params![consultant.bot_id,consultant.chat_id],|r|r.get(0)).map_err(|_|FAILED)?;
+        if active {return Err("Чат консультанта занят.".into())}
+        let id=crate::task_store::TaskStore::enqueue_text(&tx,&consultant,&format!("consult-{failed_request}"),&envelope,&profile,"",None).map_err(|e|e.to_string())?;
+        tx.execute("INSERT INTO consultation_intents(advice_task,source_task) VALUES(?,(SELECT task_id FROM tasks
+            WHERE bot_id=? AND chat_id=? AND request_id=?))",rusqlite::params![id,source.bot_id,source.chat_id,failed_request]).map_err(|_|FAILED)?;
         tx.commit().map_err(|_|FAILED)?;
+        let mut input=Some((server,model,messages));
+        let advice=store.dispatch_text(db,&consultant,id.clone(),|| run.stopped(),|_,deadline| {
+            let (server,model,messages)=input.take().ok_or("Повтор консультации недоступен.")?;
+            let handle=tauri::async_runtime::spawn(async move {
+                crate::models::request_before(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None,deadline).await
+            });
+            let abort=handle.inner().abort_handle();
+            run.set_abort(Box::new(move || abort.abort()));
+            let reply=tauri::async_runtime::block_on(handle).map_err(|_| "Запуск остановлен.")??;
+            match &reply {
+                ModelReply::Answer{content,..} if content.len()<=2048 && !content.trim().is_empty() && !content.chars().any(char::is_control)=>Ok(reply),
+                _=>Err("Нужен короткий однострочный совет.".into()),
+            }
+        }).map_err(|e|e.to_string())?;
+        let linked:bool=store.open().map_err(|_|FAILED)?.query_row("SELECT EXISTS(SELECT 1 FROM consultation_links WHERE advice_task=?)",[id],|r|r.get(0)).map_err(|_|FAILED)?;
+        if !linked {return Err("Совет больше не применим к этой задаче.".into())}
         Ok(Some(advice))
     }).await.map_err(|_|FAILED.to_string())?
 }

@@ -62,6 +62,8 @@ fn only_confirmed_bounded_plain_text() {
     let worker = thread::spawn(move || {
         for response in [
             "HTTP/1.1 302 Found\r\nLocation: /private\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n".to_owned(),
             format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n1001\r\n{}\r\n","a".repeat(4097)),
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".to_owned(),
         ] {
@@ -81,6 +83,8 @@ fn only_confirmed_bounded_plain_text() {
             }
         }
     });
+    assert_eq!(run(&url, true).unwrap_err(), "Ответ отклонён.");
+    assert_eq!(run(&url, true).unwrap_err(), "Ответ отклонён.");
     assert_eq!(run(&url, true).unwrap_err(), "Ответ отклонён.");
     assert!(run(&url, true).unwrap_err().contains("слишком большой"));
     assert_eq!(run(&url, true).unwrap(), "ok");

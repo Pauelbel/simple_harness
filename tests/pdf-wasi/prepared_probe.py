@@ -47,17 +47,17 @@ def prepare(root):
     _engines._module(_engines._engine(True), True, binary, root/'cache', SNAPSHOT)
 
 
-def read(root, stamp):
+def read(root, stamp, memory_group=None):
     check(root, stamp)
     if (root/'selected/input.pdf').stat().st_size > 1024**2:
         raise ValueError('input limit')
     from wasi_python import _engines
     # A missing or rejected cache entry is a refusal, never a cold compile.
     with patch.object(_engines, '_compile', side_effect=RuntimeError('cold compile refused')):
-        probe.worker(root, cache=root/'cache')
+        probe.worker(root, cache=root/'cache', memory_group=memory_group)
 
 
-def bounded(target, args, cap, seconds):
+def bounded(target, args, cap, seconds, memory_group=None):
     context = multiprocessing.get_context('fork')
     ready = context.Event()
     def child():
@@ -68,6 +68,8 @@ def bounded(target, args, cap, seconds):
     try:
         resource.prlimit(process.pid, resource.RLIMIT_CORE, (0, 0))
         resource.prlimit(process.pid, resource.RLIMIT_AS, (cap, cap))
+        if memory_group is not None:
+            (memory_group/'cgroup.procs').write_text(str(process.pid))
         ready.set()
         process.join(seconds)
         if process.is_alive():
@@ -86,6 +88,9 @@ def main():
         raise ValueError('unexpected platform')
     os.environ.clear()
     os.environ.update(PATH='/usr/bin:/bin', RAYON_NUM_THREADS='1')
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--delegated-memory'):
+        raise ValueError('expected pinned wheel and optional --delegated-memory')
+    delegated = len(sys.argv) == 3
     wheel = Path(sys.argv[1]).read_bytes()
     if hashlib.sha256(wheel).hexdigest() != probe.DIGEST:
         raise ValueError('unexpected parser wheel')
@@ -122,7 +127,27 @@ def main():
                 pass
             else:
                 raise AssertionError('deadline was not enforced')
-            bounded(read, (root, stamp), probe.HOST_BYTES, probe.WALL_SECONDS)
+            if delegated:
+                # Only create a fresh child of this process's unified cgroup.
+                mount = Path('/sys/fs/cgroup')
+                membership, = (line[3:] for line in Path('/proc/self/cgroup').read_text().splitlines()
+                               if line.startswith('0::'))
+                parent = (mount / membership.lstrip('/')).resolve()
+                if not parent.is_relative_to(mount) or str(os.getpid()) not in (parent/'cgroup.procs').read_text().splitlines():
+                    raise RuntimeError('delegated cgroup unavailable')
+                group = Path(tempfile.mkdtemp(prefix='pdf-fixture-', dir=parent))
+                try:
+                    (group/'memory.max').write_text(str(probe.HOST_BYTES))
+                    (group/'memory.swap.max').write_text('0')
+                    try:
+                        bounded(read, (root, stamp, group), 12*1024**3, probe.WALL_SECONDS, group)
+                    finally:
+                        print('cgroup memory.peak', (group/'memory.peak').read_text().strip(),
+                              'memory.events', (group/'memory.events').read_text().splitlines(), flush=True)
+                finally:
+                    group.rmdir()
+            else:
+                bounded(read, (root, stamp), probe.HOST_BYTES, probe.WALL_SECONDS)
         finally:
             assert source.read_bytes() == pdf
             print('Synthetic input unchanged', flush=True)

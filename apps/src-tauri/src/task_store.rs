@@ -268,6 +268,7 @@ impl TaskStore {
         tx.execute_batch(include_str!("token_usage.sql"))?;
         tx.execute_batch(include_str!("script_draft.sql"))?;
         tx.execute_batch(include_str!("catalog_checkpoint.sql"))?;
+        tx.execute_batch(include_str!("consultation_intent.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -675,6 +676,11 @@ impl TaskStore {
               AND instr(c.detail,'save_task_result'||char(10))=1 AND p.decision IS NOT NULL)",
             [],
         )?;
+        let cancelled_consultations=tx.execute("UPDATE tasks SET status='cancelled' WHERE status IN ('queued','running')
+            AND task_id IN (SELECT advice_task FROM consultation_intents)", [])?;
+        tx.execute("UPDATE text_progress SET paused=0 WHERE task_id IN (
+            SELECT advice_task FROM consultation_intents JOIN tasks ON tasks.task_id=advice_task
+            WHERE tasks.status='cancelled')", [])?;
         // An interrupted timed request has no acknowledged provider outcome.
         tx.execute("INSERT OR IGNORE INTO task_checkpoints(run_id,detail) SELECT run_id,'text_limit:time_unknown' FROM timed_text_call",[])?;
         tx.execute("UPDATE text_budget SET reason='time_unknown' WHERE task_id IN(SELECT task_id FROM timed_text_call)",[])?;
@@ -690,7 +696,7 @@ impl TaskStore {
             [],
         )?;
         tx.commit()?;
-        Ok(interrupted != 0 || saves != 0)
+        Ok(interrupted != 0 || saves != 0 || cancelled_consultations != 0)
     }
 
     pub(crate) fn recovery_detail(&self, binding: &ChatBinding) -> Result<Option<RecoveryDetail>> {
@@ -834,6 +840,8 @@ impl TaskStore {
         let (id, message, snapshot) = task;
         let snapshot: Snapshot = serde_json::from_str(&snapshot)?;
         if resume {
+            let internal:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM consultation_intents WHERE advice_task=?)",[&id],|r|r.get(0))?;
+            if internal {return Err("Повтор внутренней консультации недоступен.".into())}
             let unsettled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_effects WHERE task_id=?1 AND status!='confirmed')",[&id],|r|r.get(0))?;
             if unsettled {
                 return Err("Исход операции не подтверждён. Требуется проверка.".into());

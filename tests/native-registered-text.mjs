@@ -57,6 +57,7 @@ const model=createServer(async(req,res)=>{
   }
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
+  if(body.model==='fixture-held-consultant')return
   if(prompt==='schedule fixture'){
     res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}],usage:{prompt_tokens:9,completion_tokens:3}}))
     return
@@ -373,6 +374,15 @@ with db:
   assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
   assert.equal(arrivals.at(-1).body.tools,undefined)
   assert.equal(await invoke('chat_text_consultation',advisor),null)
+  const callsBeforeRestart=arrivals.length
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'consultation restart')
+  const paused=await invoke('chat_recovery_detail',{binding:a})
+  assert.equal(paused?.request,failed)
+  assert.equal(paused.completed,false)
+  assert.equal(arrivals.length,callsBeforeRestart)
   const next={binding:a,request:failed,resume:true}
   await assert.rejects(invoke('chat_registered_recover',{...next,binding:b}))
   assert.equal((await invoke('chat_registered_recover',next)).content,'fixture continued')
@@ -382,7 +392,24 @@ with db:
   await assert.rejects(invoke('chat_registered_recover',next))
   await invoke('chat_acknowledge_result',{binding:a,request:failed})
   await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
-    console.log('PASS: installed consultant advice and duplicate rejection')
+  const interrupted=randomUUID()
+  await assert.rejects(send(a,'fail'))
+  await assert.rejects(send(a,'fail',interrupted))
+  const stopped=assert.rejects(invoke('chat_text_consultation',{
+    ...advisor,failedRequest:interrupted,model:'fixture-held-consultant'
+  }))
+  await until(()=>arrivals.some(row=>row.body.model==='fixture-held-consultant'),'in-flight consultation')
+  await invoke('chat_cancel',{runId:interrupted})
+  await stopped
+  const journal=new DatabaseSync(db,{readOnly:true})
+  try{
+    const record=journal.prepare(`SELECT s.status AS source,a.status AS advice,l.advice_task AS linked
+      FROM consultation_intents i JOIN tasks s ON s.task_id=i.source_task
+      JOIN tasks a ON a.task_id=i.advice_task LEFT JOIN consultation_links l ON l.advice_task=a.task_id
+      WHERE s.request_id=?`).get(interrupted)
+    assert.deepEqual({...record},{source:'failed',advice:'cancelled',linked:null})
+  }finally{journal.close()}
+  console.log('PASS: consultant restart, explicit continuation, duplicate and cancellation')
   }
   const taskFields=['approvals','denials','input_tokens','last_limit_checkpoint','output_tokens','pending','position','status']
   async function checkExport(){

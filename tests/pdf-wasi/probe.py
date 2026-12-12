@@ -62,8 +62,15 @@ def fixture():
     return bytes(pdf)
 
 
-def worker(root, cache=False):
-    if resource.getrlimit(resource.RLIMIT_AS) != (HOST_BYTES, HOST_BYTES):
+def worker(root, cache=False, memory_group=None):
+    if memory_group is not None:
+        import os
+        members = (memory_group/'cgroup.procs').read_text().splitlines()
+        if (str(os.getpid()) not in members
+                or (memory_group/'memory.max').read_text().strip() != str(HOST_BYTES)
+                or (memory_group/'memory.swap.max').read_text().strip() != '0'):
+            raise RuntimeError("missing dedicated process memory limit")
+    elif resource.getrlimit(resource.RLIMIT_AS) != (HOST_BYTES, HOST_BYTES):
         raise RuntimeError("missing host address-space limit")
     from wasi_python import Grant, run
     selected, trusted = root/'selected', root/'trusted'
