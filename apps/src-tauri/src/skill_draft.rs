@@ -254,6 +254,13 @@ impl TaskStore {
         let Some(db) = self.catalog_reader()? else {
             return Ok(Vec::new());
         };
+        Self::published_metadata(&db, query)
+    }
+
+    pub(super) fn published_metadata(
+        db: &Connection,
+        query: &str,
+    ) -> Result<Vec<PublishedVersion>> {
         let migrated: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='text_skill_heads')",
             [],

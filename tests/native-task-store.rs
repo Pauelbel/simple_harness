@@ -913,3 +913,64 @@ fn timed_unknown_outcome_cannot_be_replayed_and_token_cap_blocks_first_call() ->
         .is_err());
     Ok(())
 }
+
+#[test]
+fn catalog_phase_counts_steps_and_survives_a_limit() -> Result<()> {
+    for limit in [1, 2] {
+        let dir = tempfile::tempdir()?;
+        let store = TaskStore::in_app_data(dir.path().into());
+        let binding = store
+            .register_new_bot(|| Ok(Some(dir.path().into())))?
+            .unwrap();
+        let mut db = store.open()?;
+        db.execute(
+            "INSERT INTO bot_text_limits(bot,steps) VALUES(?,?)",
+            params![binding.bot_id, limit],
+        )?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO local_text_skill_versions VALUES('v','owner',1,'fixture','visible','private body')", [])?;
+        tx.execute(
+            "INSERT INTO text_skill_heads VALUES('owner','fixture','v','revision')",
+            [],
+        )?;
+        let id = TaskStore::enqueue_text(&tx, &binding, "fixture", "[]", "local", "", None)?;
+        tx.commit()?;
+        let mut calls = 0;
+        let result = store.dispatch_text_steps(
+            db,
+            &binding,
+            id.clone(),
+            || false,
+            |_, _, phase| {
+                calls += 1;
+                match phase {
+                    None => Ok(TextStep::CatalogSearch {
+                        call_id: "fixture-id".into(),
+                        query: "fixture".into(),
+                    }),
+                    Some(saved) => {
+                        assert_eq!(saved.call_id, "fixture-id");
+                        assert_eq!(
+                            serde_json::from_str::<serde_json::Value>(&saved.metadata).unwrap(),
+                            serde_json::json!([{"id":"v","name":"fixture","description":"visible"}])
+                        );
+                        Ok(TextStep::Final("done"))
+                    }
+                }
+            },
+        );
+        assert_eq!(calls, limit);
+        assert_eq!(result.ok(), (limit == 2).then_some("done"));
+        let reopened = TaskStore::in_app_data(dir.path().into()).open()?;
+        let saved = catalog_checkpoint(&reopened, &id)?.unwrap();
+        assert_eq!(saved.call_id, "fixture-id");
+        assert_eq!(saved.query, "fixture");
+        let completed: bool = reopened.query_row(
+            "SELECT result IS NOT NULL FROM text_progress WHERE task_id=?",
+            [&id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(completed, limit == 2);
+    }
+    Ok(())
+}

@@ -9,6 +9,33 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub struct TaskStore(PathBuf);
 
+struct CatalogCheckpoint {
+    call_id: String,
+    query: String,
+    metadata: String,
+}
+
+enum TextStep<T> {
+    Final(T),
+    CatalogSearch { call_id: String, query: String },
+}
+
+fn catalog_checkpoint(db: &Connection, task: &str) -> Result<Option<CatalogCheckpoint>> {
+    Ok(db
+        .query_row(
+            "SELECT call_id,query,metadata FROM catalog_checkpoints WHERE task_id=?",
+            [task],
+            |r| {
+                Ok(CatalogCheckpoint {
+                    call_id: r.get(0)?,
+                    query: r.get(1)?,
+                    metadata: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
 pub struct BotContext<'a> {
     pub bot_id: &'a str,
     pub chat_ids: &'a [String],
@@ -225,6 +252,7 @@ impl TaskStore {
         tx.execute_batch(include_str!("text_limits.sql"))?;
         tx.execute_batch(include_str!("token_usage.sql"))?;
         tx.execute_batch(include_str!("script_draft.sql"))?;
+        tx.execute_batch(include_str!("catalog_checkpoint.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -814,11 +842,31 @@ impl TaskStore {
 
     pub(crate) fn dispatch_text<T: Serialize>(
         &self,
-        mut db: Connection,
+        db: Connection,
         binding: &ChatBinding,
         id: String,
         stopped: impl Fn() -> bool,
         mut execute: impl FnMut(&[String], Option<std::time::Instant>) -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        self.dispatch_text_steps(db, binding, id, stopped, |updates, deadline, phase| {
+            if phase.is_some() {
+                return Err("Продолжение поиска требует зарегистрированного адаптера.".into());
+            }
+            execute(updates, deadline).map(TextStep::Final)
+        })
+    }
+
+    fn dispatch_text_steps<T: Serialize>(
+        &self,
+        mut db: Connection,
+        binding: &ChatBinding,
+        id: String,
+        stopped: impl Fn() -> bool,
+        mut execute: impl FnMut(
+            &[String],
+            Option<std::time::Instant>,
+            Option<&CatalogCheckpoint>,
+        ) -> std::result::Result<TextStep<T>, String>,
     ) -> Result<T> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
@@ -867,6 +915,8 @@ impl TaskStore {
             // Identify effective input by the last delivered update (zero for the original).
             let input: i64 =
                 tx.query_row(include_str!("text_budget_input.sql"), [&id], |r| r.get(0))?;
+            let phase = catalog_checkpoint(&tx, &id)?;
+            let input = if phase.is_some() { -1 - input } else { input };
             // These providers report usage only after completion. None exposes a
             // verified preflight input count or an atomic total-token ceiling.
             let capped: bool = tx.query_row(
@@ -906,6 +956,7 @@ impl TaskStore {
                 execute(
                     &updates,
                     remaining.map(|ms| start + std::time::Duration::from_millis(ms)),
+                    phase.as_ref(),
                 )
             };
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -925,6 +976,38 @@ impl TaskStore {
                 tx.commit()?;
                 return Err(TEXT_DEADLINE.into());
             }
+            let result = match result {
+                Ok(TextStep::Final(value)) => Ok(value),
+                Ok(TextStep::CatalogSearch { call_id, query }) => {
+                    if stopped() {
+                        Err("Запуск остановлен.".into())
+                    } else if phase.is_some()
+                        || call_id.is_empty()
+                        || call_id.len() > 120
+                        || call_id.chars().any(char::is_control)
+                        || query.chars().count() > 160
+                    {
+                        Err("Недопустимый или повторный поиск.".into())
+                    } else {
+                        let rows = Self::published_metadata(&tx, &query)?;
+                        let mut metadata = Vec::new();
+                        for row in rows {
+                            metadata.push(row);
+                            if serde_json::to_vec(&metadata)?.len() > 4096 {
+                                metadata.pop();
+                                break;
+                            }
+                        }
+                        tx.execute("INSERT INTO catalog_checkpoints(task_id,call_id,query,metadata) VALUES(?,?,?,?)",
+                            params![id,call_id,query,serde_json::to_string(&metadata)?])?;
+                        tx.execute("INSERT INTO text_step_usage SELECT task_id,used_steps,NULL,NULL FROM text_budget WHERE task_id=?", [&id])?;
+                        updates = Self::deliver_updates(&tx, run)?;
+                        tx.commit()?;
+                        continue;
+                    }
+                }
+                Err(error) => Err(error),
+            };
             if let Ok(value) = &result {
                 let saved = serde_json::to_string(value)?;
                 tx.execute("INSERT INTO text_step_usage SELECT task_id,used_steps,json_extract(?2,'$.usage.prompt_tokens'),json_extract(?2,'$.usage.completion_tokens') FROM text_budget WHERE task_id=?1",params![id,saved])?;
