@@ -5,6 +5,7 @@
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
   import { instructions } from "../lib/dialogues.svelte"
   import BotSchedule from './BotSchedule.svelte'
+  import { promptDiff } from '../lib/prompt-diff'
   import BotExport from './BotExport.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
@@ -120,7 +121,9 @@
             <details><summary>Редакции инструкции бота</summary>
               <button type="button" class="button" disabled={proposing} onclick={propose}>Предложить правку описания</button>
               {#if proposal && original===description}
-                <p>Текущая редакция</p><pre>{original}</pre><p>Предложение</p><pre>{proposal}</pre>
+                {@const diff=promptDiff(original,proposal)}
+                <p>Текущая редакция</p><pre>{diff.prefix}<del>{diff.removed}</del>{diff.suffix}</pre>
+                <p>Предложение</p><pre>{diff.prefix}<ins>{diff.added}</ins>{diff.suffix}</pre>
                 <button type="button" class="button" onclick={()=>{description=proposal;proposal=''}}>Принять в черновик</button>
                 <button type="button" class="button" onclick={()=>proposal=''}>Отклонить</button>
               {/if}
