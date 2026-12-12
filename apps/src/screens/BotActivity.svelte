@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
   let {bot,chat}: {bot:string;chat:string} = $props()
-  type Activity = {position:number; status:string; approvals:number; denials:number; pending:number}
+  type Activity = {position:number; status:string; approvals:number; denials:number; pending:number;input_tokens:number|null;output_tokens:number|null}
   type Detail={position:number;attempts:number|null;queued_at:number|null;started_at:number|null;finished_at:number|null;saved_results:number}
   let details=$state<Record<number,Detail>>({})
   const localTime=(seconds:number)=>new Date(seconds*1000).toLocaleString()
@@ -36,7 +36,7 @@
     catch(e){error=String(e)}
   }
   async function copy() {
-    try { await navigator.clipboard.writeText(JSON.stringify({version:1, tasks:rows}, null, 2)); copied = true }
+    try { await navigator.clipboard.writeText(JSON.stringify({version:2, tasks:rows}, null, 2)); copied = true }
     catch { error = 'Буфер обмена недоступен.' }
   }
 </script>
@@ -59,6 +59,7 @@
       {#if details[row.position]}
         {@const run=details[row.position]}
         <details><summary>Подробности задачи № {row.position}</summary>
+          <p>Токены по данным модели · Вход: {row.input_tokens ?? 'неизвестно'} · Выход: {row.output_tokens ?? 'неизвестно'}</p>
           <p>Попыток: {run.attempts ?? 0} · Файлов результата сохранено: {run.saved_results}</p>
           {#if run.queued_at}<p>Поставлена в очередь: {localTime(run.queued_at)}</p>{/if}
           {#if run.started_at}<p>Первый запуск: {localTime(run.started_at)}</p>{/if}

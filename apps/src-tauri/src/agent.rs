@@ -117,6 +117,7 @@ pub fn reply(
         stream,
         run.as_ref(),
         None,
+        None,
     )
 }
 
@@ -278,7 +279,7 @@ pub async fn chat_registered_recover(
                 &request,
                 resume,
                 || run.stopped(),
-                |snapshot, envelope, updates| {
+                |snapshot, envelope, updates, deadline| {
                     let (endpoint, model): (String, String) =
                         serde_json::from_str(&snapshot.model_id).map_err(|_| FAILED)?;
                     let server = crate::models::server::Server::local(&endpoint)?;
@@ -292,13 +293,14 @@ pub async fn chat_registered_recover(
                         if request.starts_with("schedule-") {
                             messages = registered_context(&store, &binding, &request, messages)?;
                         }
-                        return tauri::async_runtime::block_on(request_with_messages(
+                        return tauri::async_runtime::block_on(crate::models::request_before(
                             ModelAction::Reply,
                             &server,
                             Some(&model),
                             Some(&messages),
                             &[],
                             None,
+                            deadline,
                         ));
                     }
                     reply_attempt(
@@ -310,6 +312,7 @@ pub async fn chat_registered_recover(
                         None,
                         Some(&run),
                         None,
+                        deadline,
                     )
                 },
             )
@@ -394,7 +397,7 @@ pub async fn chat_registered_text(
                 &system,
                 selected_version.as_deref(),
                 || run.stopped(),
-                |updates| {
+                |updates, deadline| {
                     let delivery = search.take().and_then(|options| {
                         if !updates.is_empty() {
                             return None;
@@ -428,6 +431,7 @@ pub async fn chat_registered_text(
                         None,
                         Some(&run),
                         delivery,
+                        deadline,
                     )
                 },
             )
@@ -452,6 +456,7 @@ fn reply_attempt(
     stream: Option<crate::models::ChatStream>,
     run: Option<&cancel::Run<'_>>,
     mut delivery: Option<crate::manual_memory::delivery::Delivery<'_>>,
+    deadline: Option<std::time::Instant>,
 ) -> Result<ModelReply, String> {
     crate::models::check_messages(&messages)?;
     let runtime = app
@@ -552,6 +557,7 @@ fn reply_attempt(
     let mut denied = HashSet::new();
     let mut requested = false;
     let mut reasoning = None;
+    let mut usage = None;
     let mut pending_call = None;
     loop {
         if run.as_ref().is_some_and(|run| run.stopped()) {
@@ -663,13 +669,14 @@ fn reply_attempt(
                 }
                 let answer = if let Some(run) = &run {
                     let handle = tauri::async_runtime::spawn(async move {
-                        request_with_messages(
+                        crate::models::request_before(
                             ModelAction::Reply,
                             &server,
                             model.as_deref(),
                             Some(&messages),
                             &images,
                             stream.as_ref(),
+                            deadline,
                         )
                         .await
                     });
@@ -690,15 +697,21 @@ fn reply_attempt(
                 let ModelReply::Answer {
                     content,
                     reasoning: details,
+                    usage: reported,
                 } = answer
                 else {
                     return Err(FAILED.into());
                 };
                 reasoning = details;
+                usage = reported;
                 write_frame(&mut input, &json!({"content": content}))?;
             }
             Frame::Result { content } if requested && pending_call.is_none() => {
-                return Ok(ModelReply::Answer { content, reasoning })
+                return Ok(ModelReply::Answer {
+                    content,
+                    reasoning,
+                    usage,
+                })
             }
             Frame::Error { message } => return Err(message),
             _ => return Err(FAILED.into()),
@@ -713,6 +726,8 @@ pub struct TaskActivity {
     approvals: i64,
     denials: i64,
     pending: i64,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
 }
 
 #[tauri::command]
@@ -736,6 +751,8 @@ fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskA
                 approvals: r.get(2)?,
                 denials: r.get(3)?,
                 pending: r.get(4)?,
+                input_tokens: r.get(5)?,
+                output_tokens: r.get(6)?,
             })
         })
         .map_err(|_| "Журнал недоступен.")?;
@@ -807,8 +824,8 @@ pub async fn chat_text_consultation(
         let messages=[ChatMessage{role:"user".into(),content:"Две последовательные попытки локальной текстовой задачи завершились ошибкой. Предложи короткий безопасный способ продолжить диагностику.".into()}];
         let envelope=serde_json::to_string(&messages).map_err(|_|FAILED)?;
         let profile=serde_json::to_string(&(server.endpoint(),&model)).map_err(|_|FAILED)?;
-        store.run_text_attempt(&consultant,&format!("consult-{failed_request}"),&envelope,&profile,"",None,|| false,|_| {
-            tauri::async_runtime::block_on(request_with_messages(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None))
+        store.run_text_attempt(&consultant,&format!("consult-{failed_request}"),&envelope,&profile,"",None,|| false,|_,deadline| {
+            tauri::async_runtime::block_on(crate::models::request_before(ModelAction::Reply,&server,Some(&model),Some(&messages),&[],None,deadline))
         }).map(Some).map_err(|e|e.to_string())
     }).await.map_err(|_|FAILED.to_string())?
 }
@@ -860,7 +877,7 @@ pub async fn chat_export_activity(
             let memory=rusqlite::Connection::open_with_flags(memory,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_|"Память недоступна.")?;
             memory.query_row("SELECT count(*) FROM facts",[],|r|r.get(0)).map_err(|_|"Память недоступна.")?
         }else{0};
-        let report=json!({"version":1,"daily_utc_minute":minute,"memory_entries":facts,"local_text_skills":skills,"tasks":tasks});
+        let report=json!({"version":2,"daily_utc_minute":minute,"memory_entries":facts,"local_text_skills":skills,"tasks":tasks});
         let data=serde_json::to_vec_pretty(&report).map_err(|_|"Не удалось сформировать отчёт.")?;
         let Some(file)=app.dialog().file().add_filter("JSON",&["json"]).set_file_name("bot-report.json").blocking_save_file() else{return Ok(false)};
         let path=file.into_path().map_err(|_|"Выберите локальный файл.")?;

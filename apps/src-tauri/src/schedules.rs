@@ -1,4 +1,4 @@
-use crate::models::{request_with_messages, server::Server, ChatMessage, ModelAction};
+use crate::models::{request_before, server::Server, ChatMessage, ModelAction};
 use crate::task_store::{ChatBinding, TaskStore};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -91,14 +91,16 @@ fn reply(
     server: &Server,
     model: &str,
     messages: &[ChatMessage],
+    deadline: Option<std::time::Instant>,
 ) -> Result<crate::models::ModelReply, String> {
-    tauri::async_runtime::block_on(request_with_messages(
+    tauri::async_runtime::block_on(request_before(
         ModelAction::Reply,
         server,
         Some(model),
         Some(messages),
         &[],
         None,
+        deadline,
     ))
 }
 
@@ -107,7 +109,12 @@ fn change(
     binding: &ChatBinding,
     operation: Action,
     time: i64,
-    mut execute: impl FnMut(&Server, &str, &[ChatMessage]) -> Result<crate::models::ModelReply, String>,
+    mut execute: impl FnMut(
+        &Server,
+        &str,
+        &[ChatMessage],
+        Option<std::time::Instant>,
+    ) -> Result<crate::models::ModelReply, String>,
 ) -> Result<Option<Schedule>, Error> {
     let mut db = store.open()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -237,7 +244,7 @@ fn change(
                     binding,
                     id,
                     || false,
-                    |updates| {
+                    |updates, deadline| {
                         messages.extend(updates.iter().map(|s| ChatMessage {
                             role: "user".into(),
                             content: s.clone(),
@@ -266,7 +273,7 @@ fn change(
                                     .map_err(|_| "Память недоступна.")?;
                             }
                         }
-                        execute(&server, &schedule.model, &outbound)
+                        execute(&server, &schedule.model, &outbound, deadline)
                     },
                 )?;
                 return read(&store.open()?, binding);
@@ -355,12 +362,13 @@ mod tests {
             server: "http://127.0.0.1:1234".into(),
             model: "fixture".into(),
         };
-        let model = |_: &Server, _: &str, msg: &[ChatMessage]| {
+        let model = |_: &Server, _: &str, msg: &[ChatMessage], _: Option<std::time::Instant>| {
             assert_eq!(msg.len(), 2);
             assert_eq!(msg[0].content, "own instruction");
             assert_eq!(msg[1].content, "fixture");
             Ok(crate::models::ModelReply::Answer {
                 content: "done".into(),
+                usage: None,
                 reasoning: None,
             })
         };

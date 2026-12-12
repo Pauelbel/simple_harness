@@ -13,6 +13,7 @@ pub(super) struct Completion {
     reasoning: String,
     finished: bool,
     done: bool,
+    usage: Option<super::TokenUsage>,
 }
 
 impl Completion {
@@ -39,6 +40,15 @@ impl Completion {
                 if !json["error"].is_null() {
                     return Err(BROKEN.into());
                 }
+                if let Some(usage) = super::TokenUsage::reported(&json["usage"]) {
+                    let prior = self.usage.get_or_insert_with(Default::default);
+                    if usage.prompt_tokens.is_some() {
+                        prior.prompt_tokens = usage.prompt_tokens;
+                    }
+                    if usage.completion_tokens.is_some() {
+                        prior.completion_tokens = usage.completion_tokens;
+                    }
+                }
                 let choice = &json["choices"][0];
                 let delta = &choice["delta"];
                 let content = delta["content"].as_str().unwrap_or_default();
@@ -62,7 +72,7 @@ impl Completion {
         if !self.finished && !self.done {
             return Err(BROKEN.into());
         }
-        Ok(json!({"choices": [{"message": {
+        Ok(json!({"usage":self.usage,"choices": [{"message": {
             "content": self.content, "reasoning_content": self.reasoning,
         }}]}))
     }

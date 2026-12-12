@@ -322,7 +322,7 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
                 "",
                 None,
                 || false,
-                |_| model(),
+                |_, _| model(),
             )
         };
     assert!(send(&forged, "foreign", &|| panic!(
@@ -371,7 +371,7 @@ fn registered_text_sender_serializes_model_calls_and_releases_failures() -> Resu
             "",
             None,
             || true,
-            |_| -> std::result::Result<(), String> { panic!("cancelled call") }
+            |_, _| -> std::result::Result<(), String> { panic!("cancelled call") }
         )
         .is_err());
     send(&first, "after", &|| Ok(()))?;
@@ -499,7 +499,7 @@ fn registered_update_is_delivered_once_at_model_return() -> Result<()> {
         "",
         None,
         || false,
-        |updates| {
+        |updates, _| {
             calls += 1;
             if calls == 1 {
                 assert!(updates.is_empty());
@@ -676,7 +676,7 @@ fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
             "",
             None,
             || false,
-            |_| Ok(serde_json::json!({"content":"neutral sample"})),
+            |_, _| Ok(serde_json::json!({"content":"neutral sample"})),
         )?;
         store.request_save(&a, request)?;
         Ok(store.save_call(&a, request)?.unwrap())
@@ -710,7 +710,7 @@ fn resumes_only_the_bound_saved_call_on_the_next_slot() -> Result<()> {
                 "",
                 None,
                 || false,
-                |_| {
+                |_, _| {
                     started.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(5)).unwrap();
                     Ok(())
@@ -804,7 +804,7 @@ fn text_step_limit_pauses_and_explicit_recovery_adopts_new_budget() -> Result<()
         "",
         None,
         || false,
-        |_| {
+        |_, _| {
             calls += 1;
             store
                 .append_registered_update(
@@ -829,7 +829,7 @@ fn text_step_limit_pauses_and_explicit_recovery_adopts_new_budget() -> Result<()
             &request,
             true,
             || false,
-            |_, _, _| panic!("unchanged budget ran")
+            |_, _, _, _| panic!("unchanged budget ran")
         )
         .is_err());
     reopened.open()?.execute(
@@ -841,11 +841,75 @@ fn text_step_limit_pauses_and_explicit_recovery_adopts_new_budget() -> Result<()
         &request,
         true,
         || false,
-        |_, _, updates| {
+        |_, _, updates, _| {
             assert_eq!(updates, &[String::from("follow up")]);
             Ok("finished")
         },
     )?;
     assert_eq!(final_result, Some("finished"));
+    Ok(())
+}
+
+#[test]
+fn timed_unknown_outcome_cannot_be_replayed_and_token_cap_blocks_first_call() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = TaskStore::in_app_data(dir.path().into());
+    let b = store
+        .register_new_bot(|| Ok(Some(dir.path().into())))?
+        .unwrap();
+    store
+        .open()?
+        .execute("INSERT INTO bot_token_limit VALUES(?,20)", [&b.bot_id])?;
+    assert!(store
+        .run_text_attempt::<()>(
+            &b,
+            "capped",
+            "[]",
+            "profile",
+            "",
+            None,
+            || false,
+            |_, _| panic!("unverified charge")
+        )
+        .is_err());
+    assert_eq!(
+        store.recovery_detail(&b)?.unwrap().limit_reason.as_deref(),
+        Some("tokens")
+    );
+    store.recover_text::<()>(&b, "capped", false, || false, |_, _, _, _| panic!())?;
+    let db = store.open()?;
+    db.execute("DELETE FROM bot_token_limit WHERE bot=?", [&b.bot_id])?;
+    db.execute(
+        "INSERT INTO bot_text_limits(bot,seconds) VALUES(?,1)",
+        [&b.bot_id],
+    )?;
+    assert!(store
+        .run_text_attempt::<()>(
+            &b,
+            "timed",
+            "[]",
+            "profile",
+            "",
+            None,
+            || false,
+            |_, deadline| {
+                assert!(deadline.is_some());
+                Err(TEXT_DEADLINE.into())
+            }
+        )
+        .is_err());
+    assert_eq!(
+        store.recovery_detail(&b)?.unwrap().limit_reason.as_deref(),
+        Some("time_unknown")
+    );
+    assert!(store
+        .recover_text::<()>(
+            &b,
+            "timed",
+            true,
+            || false,
+            |_, _, _, _| panic!("duplicate request")
+        )
+        .is_err());
     Ok(())
 }

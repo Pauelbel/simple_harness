@@ -112,12 +112,31 @@ pub(crate) fn check_messages(messages: &[ChatMessage]) -> Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct TokenUsage {
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+}
+
+impl TokenUsage {
+    fn reported(value: &serde_json::Value) -> Option<Self> {
+        let count = |key: &str| value.get(key)?.as_u64()?.try_into().ok();
+        let usage = Self {
+            prompt_tokens: count("prompt_tokens"),
+            completion_tokens: count("completion_tokens"),
+        };
+        (usage.prompt_tokens.is_some() || usage.completion_tokens.is_some()).then_some(usage)
+    }
+}
+
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum ModelReply {
     List(Vec<String>),
     Probe(String),
     Answer {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<TokenUsage>,
         content: String,
         reasoning: Option<String>,
     },
@@ -133,6 +152,37 @@ pub(crate) async fn model_request(
 }
 
 pub(crate) async fn request_with_messages(
+    action: ModelAction,
+    server: &Server,
+    model: Option<&str>,
+    messages: Option<&[ChatMessage]>,
+    images: &[String],
+    stream: Option<&ChatStream>,
+) -> Result<ModelReply> {
+    request_before(action, server, model, messages, images, stream, None).await
+}
+
+pub(crate) async fn request_before(
+    action: ModelAction,
+    server: &Server,
+    model: Option<&str>,
+    messages: Option<&[ChatMessage]>,
+    images: &[String],
+    stream: Option<&ChatStream>,
+    deadline: Option<std::time::Instant>,
+) -> Result<ModelReply> {
+    if deadline.is_some_and(|end| end <= std::time::Instant::now()) {
+        return Err(crate::task_store::TEXT_DEADLINE.into());
+    }
+    let request = request_inner(action, server, model, messages, images, stream);
+    match deadline {
+        Some(end) => tokio::time::timeout_at(end.into(), request)
+            .await
+            .map_err(|_| crate::task_store::TEXT_DEADLINE.to_owned())?,
+        None => request.await,
+    }
+}
+async fn request_inner(
     action: ModelAction,
     server: &Server,
     model: Option<&str>,
@@ -246,6 +296,7 @@ pub(crate) async fn request_with_messages(
                     );
                 }
                 Ok(ModelReply::Answer {
+                    usage: TokenUsage::reported(&value["usage"]),
                     content: reply,
                     reasoning,
                 })
@@ -311,3 +362,20 @@ async fn model_json(
 #[cfg(test)]
 #[path = "../../../tests/native-models.rs"]
 mod tests;
+
+#[cfg(test)]
+mod token_usage_tests {
+    use super::TokenUsage;
+    use serde_json::json;
+    #[test]
+    fn preserves_only_reported_nonnegative_integer_counts() {
+        let usage =
+            TokenUsage::reported(&json!({"prompt_tokens":0,"completion_tokens":12})).unwrap();
+        assert_eq!(usage.prompt_tokens, Some(0));
+        assert_eq!(usage.completion_tokens, Some(12));
+        let partial =
+            TokenUsage::reported(&json!({"prompt_tokens":"7","completion_tokens":2})).unwrap();
+        assert_eq!(partial.prompt_tokens, None);
+        assert!(TokenUsage::reported(&json!({"total_tokens":8,"completion_tokens":-1})).is_none());
+    }
+}

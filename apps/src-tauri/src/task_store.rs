@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{error::Error, fs, path::PathBuf};
 
+pub(crate) const TEXT_DEADLINE: &str = "Истекло время запроса. Исход у модели неизвестен.";
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub struct TaskStore(PathBuf);
@@ -219,6 +220,7 @@ impl TaskStore {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_context(bot TEXT PRIMARY KEY REFERENCES text_schedules(bot) ON DELETE CASCADE, context TEXT NOT NULL)")?;
         tx.execute_batch(include_str!("task_timing.sql"))?;
         tx.execute_batch(include_str!("text_limits.sql"))?;
+        tx.execute_batch(include_str!("token_usage.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -516,7 +518,7 @@ impl TaskStore {
         system: &str,
         selected_version: Option<&str>,
         stopped: impl Fn() -> bool,
-        execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
+        execute: impl FnMut(&[String], Option<std::time::Instant>) -> std::result::Result<T, String>,
     ) -> Result<T> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -612,6 +614,10 @@ impl TaskStore {
               AND instr(c.detail,'save_task_result'||char(10))=1 AND p.decision IS NOT NULL)",
             [],
         )?;
+        // An interrupted timed request has no acknowledged provider outcome.
+        tx.execute("INSERT OR IGNORE INTO task_checkpoints(run_id,detail) SELECT run_id,'text_limit:time_unknown' FROM timed_text_call",[])?;
+        tx.execute("UPDATE text_budget SET reason='time_unknown' WHERE task_id IN(SELECT task_id FROM timed_text_call)",[])?;
+        tx.execute("DELETE FROM timed_text_call", [])?;
         let interrupted = tx.execute(
             "UPDATE text_progress SET paused=1 WHERE paused=0 AND task_id IN
             (SELECT task_id FROM tasks WHERE status IN ('queued','running'))",
@@ -723,7 +729,12 @@ impl TaskStore {
         request: &str,
         resume: bool,
         stopped: impl Fn() -> bool,
-        mut execute: impl FnMut(&Snapshot, &str, &[String]) -> std::result::Result<T, String>,
+        mut execute: impl FnMut(
+            &Snapshot,
+            &str,
+            &[String],
+            Option<std::time::Instant>,
+        ) -> std::result::Result<T, String>,
     ) -> Result<Option<T>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -740,6 +751,23 @@ impl TaskStore {
             }
             let pause=tx.query_row("SELECT reason,final_result FROM text_budget WHERE task_id=? AND reason IS NOT NULL",[&id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?))).optional()?;
             if let Some((reason, finished)) = pause {
+                if reason == "time_unknown" {
+                    return Err(TEXT_DEADLINE.into());
+                }
+                if !finished {
+                    let enabled: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM bot_token_limit WHERE bot=?)",
+                        [&binding.bot_id],
+                        |r| r.get(0),
+                    )?;
+                    if enabled {
+                        return Err(
+                            "Модель не гарантирует верхнюю границу расхода. Запрос не отправлен."
+                                .into(),
+                        );
+                    }
+                    tx.execute("DELETE FROM task_token_limit WHERE task_id=?", [&id])?;
+                }
                 if reason == "loop" {
                     return Err("Одинаковый запрос уже повторялся. Откажитесь от задачи и измените задание.".into());
                 }
@@ -773,9 +801,9 @@ impl TaskStore {
         if !resume {
             return Ok(None);
         }
-        self.dispatch_text(db, binding, id, stopped, |updates| {
+        self.dispatch_text(db, binding, id, stopped, |updates, deadline| {
             prior.extend_from_slice(updates);
-            execute(&snapshot, &message, &prior)
+            execute(&snapshot, &message, &prior, deadline)
         })
         .map(Some)
     }
@@ -786,7 +814,7 @@ impl TaskStore {
         binding: &ChatBinding,
         id: String,
         stopped: impl Fn() -> bool,
-        mut execute: impl FnMut(&[String]) -> std::result::Result<T, String>,
+        mut execute: impl FnMut(&[String], Option<std::time::Instant>) -> std::result::Result<T, String>,
     ) -> Result<T> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
@@ -835,6 +863,18 @@ impl TaskStore {
             // Identify effective input by the last delivered update (zero for the original).
             let input: i64 =
                 tx.query_row(include_str!("text_budget_input.sql"), [&id], |r| r.get(0))?;
+            // These providers report usage only after completion. None exposes a
+            // verified preflight input count or an atomic total-token ceiling.
+            let capped: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_token_limit WHERE task_id=?)",
+                [&id],
+                |r| r.get(0),
+            )?;
+            if capped {
+                Self::pause_for_limit(&tx, &id, run, "tokens", false)?;
+                tx.commit()?;
+                return Err("Верхняя граница токенов неизвестна. Запрос не отправлен.".into());
+            }
             let reason: Option<String> = tx.query_row(
                 include_str!("text_budget_check.sql"),
                 params![id, run, input],
@@ -846,23 +886,47 @@ impl TaskStore {
                 return Err("Задача приостановлена. Проверьте причину в чате.".into());
             }
             tx.execute("UPDATE text_budget SET used_steps=used_steps+1,used_attempts=used_attempts+(last_run IS NOT ?2),last_run=?2,repeated=CASE WHEN last_input=?3 THEN repeated+1 ELSE 1 END,last_input=?3 WHERE task_id=?1",params![id,run,input])?;
+            let remaining: Option<u64> = tx.query_row(
+                "SELECT seconds*1000-used_ms FROM text_budget WHERE task_id=?",
+                [&id],
+                |r| r.get(0),
+            )?;
+            if remaining.is_some() {
+                tx.execute("INSERT INTO timed_text_call VALUES(?,?)", params![id, run])?;
+            }
             tx.commit()?;
             let start = std::time::Instant::now();
             let result = if stopped() {
                 Err("Запуск остановлен.".into())
             } else {
-                execute(&updates)
+                execute(
+                    &updates,
+                    remaining.map(|ms| start + std::time::Duration::from_millis(ms)),
+                )
             };
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if remaining.is_some() {
+                tx.execute(
+                    "DELETE FROM timed_text_call WHERE task_id=? AND run_id=?",
+                    params![id, run],
+                )?;
+            }
             let elapsed = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
             tx.execute(
                 "UPDATE text_budget SET used_ms=used_ms+? WHERE task_id=?",
                 params![elapsed, id],
             )?;
+            if !stopped() && result.as_ref().err().is_some_and(|e| e == TEXT_DEADLINE) {
+                Self::pause_for_limit(&tx, &id, run, "time_unknown", false)?;
+                tx.commit()?;
+                return Err(TEXT_DEADLINE.into());
+            }
             if let Ok(value) = &result {
+                let saved = serde_json::to_string(value)?;
+                tx.execute("INSERT INTO text_step_usage SELECT task_id,used_steps,json_extract(?2,'$.usage.prompt_tokens'),json_extract(?2,'$.usage.completion_tokens') FROM text_budget WHERE task_id=?1",params![id,saved])?;
                 tx.execute(
                     "UPDATE text_progress SET result=?2 WHERE task_id=?1",
-                    params![id, serde_json::to_string(value)?],
+                    params![id, saved],
                 )?;
             }
             let status = if stopped() {

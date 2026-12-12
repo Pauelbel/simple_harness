@@ -56,7 +56,7 @@
   const waiting = $derived(chat.pending?.id === selected.id)
   type TaskStatus = [request:string, status:string, attempt:number]
   let task = $state<TaskStatus | null>(null)
-  const limitReasons:Record<string,string>={steps:'Исчерпан лимит шагов.',attempts:'Исчерпан лимит попыток.',time:'Исчерпан лимит времени.',loop:'Остановлен повтор того же запроса без новых данных.'}
+  const limitReasons:Record<string,string>={tokens:'Запрос не отправлен: модель не гарантирует общий максимум токенов.',time_unknown:'Время истекло или вызов прервался. Исход у модели неизвестен; повтор заблокирован.',steps:'Исчерпан лимит шагов.',attempts:'Исчерпан лимит попыток.',time:'Исчерпан лимит времени.',loop:'Остановлен повтор того же запроса без новых данных.'}
   let checkpoint = $state<{message:string,updates:string[],answer:string,reason?:string} | null>(null)
   type SaveCall = {request:number,attempt:number,decision:string|null,reason:string|null,status:string}
   let saveCall = $state<SaveCall|null>(null)

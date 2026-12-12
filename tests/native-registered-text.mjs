@@ -57,6 +57,10 @@ const model=createServer(async(req,res)=>{
   }
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
+  if(prompt==='schedule fixture'){
+    res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}],usage:{prompt_tokens:9,completion_tokens:3}}))
+    return
+  }
   if(prompt==='палитра'){
     const facts=body.messages.filter(m=>m.role==='user' && m.content.startsWith('{"local_memory":')).flatMap(m=>JSON.parse(m.content).local_memory)
     res.end(JSON.stringify({choices:[{message:{content:facts.includes('Палитра для диаграммы: индиго')?'индиго':'нет данных'}}]}))
@@ -373,7 +377,7 @@ with db:
     const report=JSON.parse(await readFile(join(fixture,'verified-report.json'),'utf8'))
     assert.deepEqual(Object.keys(report).sort(),['daily_utc_minute','local_text_skills','memory_entries','tasks','version'])
     assert.equal(report.tasks.length,Math.min(100,testCount(a)))
-    for(const task of report.tasks)assert.deepEqual(Object.keys(task).sort(),['approvals','denials','pending','position','status'])
+    for(const task of report.tasks)assert.deepEqual(Object.keys(task).sort(),['approvals','denials','input_tokens','output_tokens','pending','position','status'])
     console.log('PASS: exported redacted JSON via native Save dialog')
   }
   if(process.argv.includes('--report-only')){
@@ -415,7 +419,9 @@ with db:
   assert.equal(arrivals.filter(x=>x.prompt==='schedule fixture').length,1)
   const activity=await invoke('chat_task_activity',{bot:a.botId})
   assert.equal(activity[0].status,'completed')
-  assert.deepEqual(Object.keys(activity[0]).sort(),['approvals','denials','pending','position','status'])
+  assert.equal(activity[0].input_tokens,9)
+  assert.equal(activity[0].output_tokens,3)
+  assert.deepEqual(Object.keys(activity[0]).sort(),['approvals','denials','input_tokens','output_tokens','pending','position','status'])
   await invoke('chat_acknowledge_result',{binding:a,request:'schedule-'+saved.revision+'-'+occurrence})
   await schedule({action:'disable',revision:saved.revision})
   assert.equal(await schedule({action:'read'}),null)
