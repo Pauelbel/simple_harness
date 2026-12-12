@@ -1012,6 +1012,24 @@ with db:
   }
   const own='Фиалка проверочная', foreign='Фиалка соседняя', secret='sk-EXPORTEDFIXTURE999'
   const memoryAdd=(binding,text)=>invoke('chat_manual_bot_memory',{binding,operation:{kind:'add',text}})
+  const section='Редакции инструкции бота'
+  for(const save of [false,true])await scenario(save?'saved instruction after restart':'declined instruction after restart',async()=>{
+    const original=await invoke('candidate-description')
+    await invoke('dependency-settings')
+    await action(section,'Предложить правку описания')
+    await action(section,'Принять в черновик')
+    assert.equal(await invoke('candidate-description'),original)
+    await action('',save?'Сохранить бота':'Отмена')
+    const expected=save?'fixture '+original:original
+    await until(async()=>await invoke('candidate-description')===expected)
+    await restartCandidate()
+    await until(async()=>await invoke('candidate-description')===expected,'restored saved description')
+    const prompt=save?'candidate accepted':'candidate cancelled'
+    await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
+    const system=arrivals.findLast(x=>x.prompt===prompt).body.messages.find(m=>m.role==='system').content
+    assert.ok(system.includes('Назначение бота:\n'+expected))
+    if(!save)assert.ok(!system.includes('fixture '+original))
+  })
   await scenario('clock minute and pinned context',async()=>{
     await memoryAdd(a,own);await memoryAdd(b,foreign)
     await invoke('chat_memory_delivery',{binding:a,setting:{action:'enable',route:{server,model:'fixture'}}})
@@ -1035,24 +1053,6 @@ with db:
       await schedule({action:'disable',revision:saved.revision})
       await invoke('chat_acknowledge_result',{binding:a,request:'schedule-'+saved.revision+'-'+saved.next})
     }finally{catalog.close()}
-  })
-  const section='Редакции инструкции бота'
-  for(const save of [false,true])await scenario(save?'saved instruction after restart':'declined instruction after restart',async()=>{
-    const original=await invoke('candidate-description')
-    await invoke('dependency-settings')
-    await action(section,'Предложить правку описания')
-    await action(section,'Принять в черновик')
-    assert.equal(await invoke('candidate-description'),original)
-    await action('',save?'Сохранить бота':'Отмена')
-    const expected=save?'fixture '+original:original
-    await until(async()=>await invoke('candidate-description')===expected)
-    await restartCandidate()
-    await until(async()=>await invoke('candidate-description')===expected,'restored saved description')
-    const prompt=save?'candidate accepted':'candidate cancelled'
-    await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
-    const system=arrivals.findLast(x=>x.prompt===prompt).body.messages.find(m=>m.role==='system').content
-    assert.ok(system.includes('Назначение бота:\n'+expected))
-    if(!save)assert.ok(!system.includes('fixture '+original))
   })
   await scenario('reviewed bot JSON saved',async()=>{
     const marker='Экспортная фикстура', other='Соседняя экспортная фикстура'
