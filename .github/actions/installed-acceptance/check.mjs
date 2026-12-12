@@ -34,7 +34,7 @@ const model=createServer(async(req,res)=>{
   for await(const part of req)raw+=part
   const body=JSON.parse(raw)
   const text=body.messages?.at(-1)?.content
-  calls.push({text,time:Date.now()})
+  calls.push({text,time:Date.now(),system:body.messages.filter(m=>m.role==='system').map(m=>m.content)})
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:text===original?proposed:'минута'}}]}))
 })
@@ -44,7 +44,7 @@ const bot=randomUUID(),chat=randomUUID()
 const database=join(state,'bot-tasks.sqlite3')
 const evidence=resolve('acceptance-evidence')
 await mkdir(evidence,{recursive:true})
-let app,page,browser,db
+let app,page,browser,db,endpoint
 async function until(get,why,ms=30000){
   const end=Date.now()+ms
   while(Date.now()<end){const result=await get();if(result)return result;await pause(200)}
@@ -52,10 +52,23 @@ async function until(get,why,ms=30000){
 }
 async function launch(){
   // Only the isolated test WebView exposes its loopback debugging port.
-  app=spawn(join(destination,exes[0]),[],{cwd:destination,env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview'),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port=19237'}})
-  await until(()=>fetch('http://127.0.0.1:19237/json/version').then(r=>r.ok,()=>false),'WebView unavailable')
-  browser=await chromium.connectOverCDP('http://127.0.0.1:19237')
+  const reserve=createServer()
+  await new Promise(r=>reserve.listen(0,'127.0.0.1',r))
+  const port=reserve.address().port
+  await new Promise(r=>reserve.close(r))
+  endpoint='http://127.0.0.1:'+port
+  app=spawn(join(destination,exes[0]),[],{cwd:destination,stdio:'ignore',windowsHide:true,env:{...process.env,WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview'),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--force-renderer-accessibility --remote-debugging-address=127.0.0.1 --remote-debugging-port='+port}})
+  try {
+    browser=await until(async()=>{
+      if(app.exitCode!==null)throw Error('Installed process exited with code '+app.exitCode)
+      return chromium.connectOverCDP(endpoint,{timeout:750}).catch(()=>null)
+    },'Installed WebView did not accept a local connection')
+  }catch(e){
+    console.log('Window diagnostics',execFileSync('powershell.exe',['-NoProfile','-Command',
+      'Get-Process -Id '+app.pid+' -ErrorAction SilentlyContinue | Select-Object Responding,MainWindowTitle; @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count'],{encoding:'utf8'}))
+    throw e
+  }
   page=await until(()=>browser.contexts().flatMap(c=>c.pages()).find(p=>p.url().startsWith('http://tauri.localhost')),'Installed main window unavailable')
   await page.waitForFunction(()=>!!window.__TAURI_INTERNALS__)
 }
@@ -63,7 +76,7 @@ async function quit(){
   const ended=once(app,'exit')
   await page.evaluate(()=>{void window.__TAURI_INTERNALS__.invoke('close_window',{quit:true})}).catch(()=>{})
   await ended
-  await until(()=>fetch('http://127.0.0.1:19237/json/version').then(()=>false,()=>true),'Old WebView still running')
+  await until(()=>fetch(endpoint+'/json/version').then(()=>false,()=>true),'Old WebView still running')
 }
 const historyKey='simple-harness.dialogues.v2'
 async function saved(){return page.evaluate(([key,id])=>JSON.parse(localStorage.getItem(key)).bots.find(b=>b.id===id),[historyKey,bot])}
@@ -120,6 +133,14 @@ try{
   await accept.click()
   assert.equal(await description.inputValue(),proposed)
   assert.equal((await saved()).description,original)
+  await modal.getByRole('button',{name:'Отмена',exact:true}).click()
+  assert.equal((await saved()).description,original)
+  assert.deepEqual((await saved()).promptVersions??[],[])
+  await editor()
+  const again=modal.getByText('Редакции инструкции бота',{exact:true})
+  if(!await again.evaluate(e=>e.parentElement.open))await again.click()
+  await propose.click()
+  await accept.click()
   await modal.getByRole('button',{name:'Сохранить бота'}).click()
   await modal.waitFor({state:'hidden'})
   assert.deepEqual((await saved()).promptVersions,[original])
@@ -134,6 +155,10 @@ try{
   assert.deepEqual((await saved()).promptVersions,[original])
   assert.equal(tasks().length,1)
   await page.screenshot({path:join(evidence,'prompt-after-restart.png')})
+  await reopened.getByRole('button',{name:'Отмена',exact:true}).click()
+  await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('Проверка новой инструкции')
+  await page.getByRole('button',{name:'Отправить',exact:true}).click()
+  await until(()=>calls.some(c=>c.text==='Проверка новой инструкции' && c.system.some(s=>s.includes(proposed)) && !c.system.some(s=>s.includes(original))),'New instruction missing from actual model request')
   console.log('PASS original retained until approval and save; new instruction and previous version visible after process restart')
 }finally{
   db?.close()
