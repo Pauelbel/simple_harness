@@ -10,9 +10,9 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 pub struct TaskStore(PathBuf);
 #[cfg(all(windows, feature = "extensions"))]
 #[path = "catalog_adapter.rs"]
-mod catalog_adapter;
+pub(crate) mod catalog_adapter;
 
-struct CatalogCheckpoint {
+pub(crate) struct CatalogCheckpoint {
     call_id: String,
     query: String,
     metadata: String,
@@ -561,6 +561,20 @@ impl TaskStore {
         stopped: impl Fn() -> bool,
         execute: impl FnMut(&[String], Option<std::time::Instant>) -> std::result::Result<T, String>,
     ) -> Result<T> {
+        let (db, id) =
+            self.prepare_text_attempt(binding, request_id, text, model, system, selected_version)?;
+        self.dispatch_text(db, binding, id, stopped, execute)
+    }
+
+    pub(crate) fn prepare_text_attempt(
+        &self,
+        binding: &ChatBinding,
+        request_id: &str,
+        text: &str,
+        model: &str,
+        system: &str,
+        selected_version: Option<&str>,
+    ) -> Result<(Connection, String)> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active: bool = tx.query_row(
@@ -582,7 +596,7 @@ impl TaskStore {
             selected_version,
         )?;
         tx.commit()?;
-        self.dispatch_text(db, binding, id, stopped, execute)
+        Ok((db, id))
     }
 
     pub(crate) fn enqueue_text(
@@ -777,6 +791,34 @@ impl TaskStore {
             Option<std::time::Instant>,
         ) -> std::result::Result<T, String>,
     ) -> Result<Option<T>> {
+        self.recover_text_phase(
+            binding,
+            request,
+            resume,
+            stopped,
+            |snapshot, envelope, updates, deadline, phase| {
+                if phase.is_some() {
+                    return Err("Для продолжения требуется адаптер каталога.".into());
+                }
+                execute(snapshot, envelope, updates, deadline)
+            },
+        )
+    }
+
+    pub(crate) fn recover_text_phase<T: Serialize>(
+        &self,
+        binding: &ChatBinding,
+        request: &str,
+        resume: bool,
+        stopped: impl Fn() -> bool,
+        mut execute: impl FnMut(
+            &Snapshot,
+            &str,
+            &[String],
+            Option<std::time::Instant>,
+            Option<&CatalogCheckpoint>,
+        ) -> std::result::Result<T, String>,
+    ) -> Result<Option<T>> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = tx.query_row("SELECT position,t.task_id,bot_id,chat_id,request_id,message,snapshot
@@ -842,10 +884,17 @@ impl TaskStore {
         if !resume {
             return Ok(None);
         }
-        self.dispatch_text(db, binding, id, stopped, |updates, deadline| {
-            prior.extend_from_slice(updates);
-            execute(&snapshot, &message, &prior, deadline)
-        })
+        self.dispatch_text_steps(
+            db,
+            binding,
+            id,
+            TextClaim::Queued,
+            stopped,
+            |updates, deadline, phase| {
+                prior.extend_from_slice(updates);
+                execute(&snapshot, &message, &prior, deadline, phase).map(TextStep::Final)
+            },
+        )
         .map(Some)
     }
 
@@ -882,19 +931,14 @@ impl TaskStore {
             .optional()?)
     }
 
-    fn dispatch_text_steps<T: Serialize>(
+    fn claim_text(
         &self,
-        mut db: Connection,
+        db: &mut Connection,
         binding: &ChatBinding,
-        id: String,
+        id: &str,
         claim: TextClaim,
-        stopped: impl Fn() -> bool,
-        mut execute: impl FnMut(
-            &[String],
-            Option<std::time::Instant>,
-            Option<&CatalogCheckpoint>,
-        ) -> std::result::Result<TextStep<T>, String>,
-    ) -> Result<T> {
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<i64> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let initial = match claim {
             TextClaim::Queued => "queued",
@@ -917,7 +961,7 @@ impl TaskStore {
                 params![id, binding.bot_id,binding.chat_id,initial],
             )? == 1
             {
-                if matches!(claim, TextClaim::ApprovedCatalog) && Self::catalog_scope(&tx, binding, &id)?.is_none() {
+                if matches!(claim, TextClaim::ApprovedCatalog) && Self::catalog_scope(&tx, binding, id)?.is_none() {
                     return Err("Нет разрешения владельца на поиск.".into());
                 }
                 tx.commit()?;
@@ -927,8 +971,25 @@ impl TaskStore {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let run = self
-            .current_run(&binding.bot_id, &id)?
+            .current_run(&binding.bot_id, id)?
             .ok_or("Missing run")?;
+        Ok(run)
+    }
+
+    fn dispatch_text_steps<T: Serialize>(
+        &self,
+        mut db: Connection,
+        binding: &ChatBinding,
+        id: String,
+        claim: TextClaim,
+        stopped: impl Fn() -> bool,
+        mut execute: impl FnMut(
+            &[String],
+            Option<std::time::Instant>,
+            Option<&CatalogCheckpoint>,
+        ) -> std::result::Result<TextStep<T>, String>,
+    ) -> Result<T> {
+        let run = self.claim_text(&mut db, binding, &id, claim, &stopped)?;
         let mut updates = {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let updates = Self::deliver_updates(&tx, run)?;

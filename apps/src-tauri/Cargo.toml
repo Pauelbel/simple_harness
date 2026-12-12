@@ -14,6 +14,7 @@ tauri-build = { version = "2.5.3", features = [] }
 
 [features]
 default = ["extensions"]
+catalog-candidate = ["extensions"]
 models-candidate = ["extensions"]
 models-host = ["extensions"]
 extensions = ['dep:base64', 'dep:reqwest', 'dep:ring', 'dep:rustls']

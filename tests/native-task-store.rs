@@ -979,6 +979,37 @@ fn catalog_phase_counts_steps_and_survives_a_limit() -> Result<()> {
             |r| r.get(0),
         )?;
         assert_eq!(completed, limit == 2);
+        if limit == 1 {
+            reopened.execute(
+                "UPDATE bot_text_limits SET steps=2 WHERE bot=?",
+                [&binding.bot_id],
+            )?;
+            reopened.execute(
+                "UPDATE local_text_skill_versions SET description='changed' WHERE id='v'",
+                [],
+            )?;
+            drop(reopened);
+            let fresh = TaskStore::in_app_data(dir.path().into());
+            let mut resumed = 0;
+            let answer = fresh.recover_text_phase(
+                &binding,
+                "fixture",
+                true,
+                || false,
+                |_, _, _, _, phase| {
+                    resumed += 1;
+                    let saved = phase.expect("saved search");
+                    assert_eq!(saved.call_id, "fixture-id");
+                    assert_eq!(saved.query, "fixture");
+                    assert!(
+                        saved.metadata.contains("visible") && !saved.metadata.contains("changed")
+                    );
+                    Ok("done")
+                },
+            )?;
+            assert_eq!(answer, Some("done"));
+            assert_eq!(resumed, 1);
+        }
     }
     Ok(())
 }

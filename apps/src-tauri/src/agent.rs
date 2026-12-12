@@ -274,12 +274,12 @@ pub async fn chat_registered_recover(
         let run = tasks.1.begin(&request)?;
         let store = app.state::<crate::task_store::TaskStore>();
         let reply = store
-            .recover_text(
+            .recover_text_phase(
                 &binding,
                 &request,
                 resume,
                 || run.stopped(),
-                |snapshot, envelope, updates, deadline| {
+                |snapshot, envelope, updates, deadline, phase| {
                     let (endpoint, model): (String, String) =
                         serde_json::from_str(&snapshot.model_id).map_err(|_| FAILED)?;
                     let server = crate::models::server::Server::local(&endpoint)?;
@@ -289,6 +289,21 @@ pub async fn chat_registered_recover(
                         role: "user".into(),
                         content: content.clone(),
                     }));
+                    if let Some(saved) = phase {
+                        #[cfg(any(test, feature = "catalog-candidate"))]
+                        {
+                            let base = registered_context(&store, &binding, &request, messages)?;
+                            return saved.finish_catalog(
+                                &server,
+                                &model,
+                                base.iter().map(|m| json!(m)).collect(),
+                                deadline,
+                                &|| run.stopped(),
+                            );
+                        }
+                        #[cfg(not(any(test, feature = "catalog-candidate")))]
+                        return Err("Адаптер каталога отключён.".into());
+                    }
                     if request.starts_with("schedule-") || request.starts_with("consult-") {
                         if request.starts_with("schedule-") {
                             messages = registered_context(&store, &binding, &request, messages)?;
@@ -388,14 +403,57 @@ pub async fn chat_registered_text(
         });
         let mut search = memory_search;
         let mut memory_status = None;
-        let reply = store
-            .run_text_attempt(
+        let (mut db, task) = store
+            .prepare_text_attempt(
                 &binding,
                 &request_id,
                 &envelope,
                 &profile,
                 &system,
                 selected_version.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+        #[cfg(any(test, feature = "catalog-candidate"))]
+        if let Some(query) = messages
+            .last()
+            .and_then(|m| m.content.strip_prefix("/catalog "))
+            .filter(|q| {
+                !q.trim().is_empty() && q.chars().count() <= 160 && !q.chars().any(char::is_control)
+            })
+        {
+            let current = store
+                .claim_catalog_review(&mut db, &binding, &task, &|| run.stopped())
+                .map_err(|e| e.to_string())?;
+            let base = registered_context(&store, &binding, &request_id, messages.clone())?;
+            if store
+                .review_catalog_query(&app, &binding, &task, current, query, &|| run.stopped())
+                .map_err(|e| e.to_string())?
+            {
+                let result = store
+                    .dispatch_catalog_model(
+                        db,
+                        &binding,
+                        task,
+                        &server,
+                        &model,
+                        &base.iter().map(|m| json!(m)).collect::<Vec<_>>(),
+                        &mut delivered,
+                        || run.stopped(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(RegisteredReply {
+                    reply: crate::task_store::catalog_adapter::catalog_answer(result)?,
+                    updates: delivered,
+                    memory_search: None,
+                });
+            }
+            // A denied review requeues the same task for its normal text attempt.
+        }
+        let reply = store
+            .dispatch_text(
+                db,
+                &binding,
+                task,
                 || run.stopped(),
                 |updates, deadline| {
                     let delivery = search.take().and_then(|options| {

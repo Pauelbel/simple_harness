@@ -36,7 +36,82 @@ fn decode(
     })
 }
 
+fn bounded_request(
+    server: &Server,
+    model: &str,
+    outbound: &[Value],
+    tools: &[Value],
+    deadline: Option<std::time::Instant>,
+    stopped: &dyn Fn() -> bool,
+) -> std::result::Result<Value, String> {
+    let end =
+        deadline.unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(120));
+    if stopped() || std::time::Instant::now() >= end {
+        return Err(TEXT_DEADLINE.into());
+    }
+    tauri::async_runtime::block_on(async {
+        let mut pending = Box::pin(tool_requests::request(
+            server, model, outbound, tools, 512, 8192, None,
+        ));
+        loop {
+            if stopped() {
+                return Err("Запуск остановлен.".to_owned());
+            }
+            let now = std::time::Instant::now();
+            if now >= end {
+                return Err(TEXT_DEADLINE.to_owned());
+            }
+            let poll = end.min(now + std::time::Duration::from_millis(50));
+            if let Ok(result) = tokio::time::timeout_at(poll.into(), pending.as_mut()).await {
+                return result;
+            }
+        }
+    })
+}
+
+impl CatalogCheckpoint {
+    fn append_messages(&self, outbound: &mut Vec<Value>) {
+        outbound.push(json!({"role":"assistant","content":null,"tool_calls":[{
+                    "id":self.call_id,"type":"function","function":{"name":NAME,
+                    "arguments":json!({"query":self.query}).to_string()}}]}));
+        outbound.push(json!({"role":"tool","tool_call_id":self.call_id,"content":self.metadata}));
+    }
+    pub(crate) fn finish_catalog(
+        &self,
+        server: &Server,
+        model: &str,
+        mut messages: Vec<Value>,
+        deadline: Option<std::time::Instant>,
+        stopped: &dyn Fn() -> bool,
+    ) -> std::result::Result<crate::models::ModelReply, String> {
+        self.append_messages(&mut messages);
+        let reply = bounded_request(server, model, &messages, &[], deadline, stopped)?;
+        catalog_answer(reply)
+    }
+}
+pub(crate) fn catalog_answer(
+    reply: Value,
+) -> std::result::Result<crate::models::ModelReply, String> {
+    Ok(crate::models::ModelReply::Answer {
+        content: reply["content"]
+            .as_str()
+            .ok_or("Нет итогового текста.")?
+            .into(),
+        reasoning: reply["reasoning"].as_str().map(str::to_owned),
+        usage: None,
+    })
+}
+
 impl TaskStore {
+    pub(crate) fn claim_catalog_review(
+        &self,
+        db: &mut Connection,
+        binding: &ChatBinding,
+        id: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<i64> {
+        self.claim_text(db, binding, id, TextClaim::Queued, stopped)
+    }
     // Called by the native owner of the running attempt before handing it off.
     // The normal registered route remains text-only until native acceptance.
     pub(crate) fn review_catalog_query(
@@ -94,6 +169,7 @@ impl TaskStore {
         server: &Server,
         model: &str,
         messages: &[Value],
+        delivered: &mut Vec<String>,
         stopped: impl Fn() -> bool,
     ) -> Result<Value> {
         let id = task.clone();
@@ -115,12 +191,7 @@ impl TaskStore {
                     if saved.query != scope {
                         return Err("Разрешение изменилось.".into());
                     }
-                    outbound.push(json!({"role":"assistant","content":null,"tool_calls":[{
-                    "id":saved.call_id,"type":"function","function":{"name":NAME,
-                    "arguments":json!({"query":saved.query}).to_string()}}]}));
-                    outbound.push(
-                    json!({"role":"tool","tool_call_id":saved.call_id,"content":saved.metadata}),
-                );
+                    saved.append_messages(&mut outbound);
                 } else {
                     tools.push(
                         json!({"type":"function","function":{"name":NAME,"parameters":{
@@ -128,37 +199,13 @@ impl TaskStore {
                     "properties":{"query":{"type":"string","enum":[scope]}}}}}),
                     );
                 }
+                delivered.extend_from_slice(updates);
                 for update in updates {
                     let message = json!({"role":"user","content":update});
                     history.push(message.clone());
                     outbound.push(message);
                 }
-                let end = deadline.unwrap_or_else(|| {
-                    std::time::Instant::now() + std::time::Duration::from_secs(120)
-                });
-                if stopped() || std::time::Instant::now() >= end {
-                    return Err(TEXT_DEADLINE.into());
-                }
-                let reply = tauri::async_runtime::block_on(async {
-                    let mut pending = Box::pin(tool_requests::request(
-                        server, model, &outbound, &tools, 512, 8192, None,
-                    ));
-                    loop {
-                        if stopped() {
-                            return Err("Запуск остановлен.".to_owned());
-                        }
-                        let now = std::time::Instant::now();
-                        if now >= end {
-                            return Err(TEXT_DEADLINE.to_owned());
-                        }
-                        let poll = end.min(now + std::time::Duration::from_millis(50));
-                        if let Ok(result) =
-                            tokio::time::timeout_at(poll.into(), pending.as_mut()).await
-                        {
-                            return result;
-                        }
-                    }
-                })?;
+                let reply = bounded_request(server, model, &outbound, &tools, deadline, &stopped)?;
                 decode(reply, &scope, phase.is_some())
             },
         )
