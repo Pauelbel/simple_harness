@@ -43,14 +43,23 @@ def provision(destination):
     (runtime / "python313._pth").write_text("python313.zip\n.\npackages\n", encoding="ascii")
 
 
+def ordinary_integrity(groups):
+    # A filtered administrator token can be medium integrity and report
+    # IsUserAnAdmin=False while still carrying the Administrators SID as deny-only.
+    sids = {row[2] for row in groups}
+    if "S-1-5-32-544" in sids:
+        raise RuntimeError("ordinary non-administrator account required")
+    integrity, = [int(sid.split("-")[-1]) for sid in sids if sid.startswith("S-1-16-")]
+    return integrity
+
+
 def ordinary_account(expected_sid=None):
     whoami = Path(os.environ["SystemRoot"]) / "System32/whoami.exe"
     def identity(option):
         output = subprocess.check_output([whoami, option, "/fo", "csv", "/nh"], text=True)
         return list(csv.reader(output.splitlines()))
     sid = identity("/user")[0][1]
-    integrity, = [int(row[2].split("-")[-1]) for row in identity("/groups")
-                  if row[2].startswith("S-1-16-")]
+    integrity = ordinary_integrity(identity("/groups"))
     if (expected_sid is not None and sid != expected_sid) or not sid.startswith("S-1-5-21-") or integrity > 8192 or ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("ordinary disposable account required")
     print(f"OS={sys.getwindowsversion()} architecture={platform.machine()} integrity={integrity}", flush=True)
