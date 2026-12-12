@@ -143,9 +143,12 @@ pub async fn chat_resolve_save(
     approve: Option<bool>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<crate::task_store::TaskStore>()
+        let store = app.state::<crate::task_store::TaskStore>();
+        store
             .resolve_save(&binding, &parent, request, attempt, approve)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        crate::manual_memory::extraction::after(&store, &binding, &parent, true);
+        Ok(())
     })
     .await
     .map_err(|_| FAILED.to_string())?
@@ -247,7 +250,8 @@ pub async fn chat_registered_recover(
     tauri::async_runtime::spawn_blocking(move || {
         let tasks = app.state::<Tasks>();
         let run = tasks.1.begin(&request)?;
-        app.state::<crate::task_store::TaskStore>()
+        let store = app.state::<crate::task_store::TaskStore>();
+        let reply = store
             .recover_text(
                 &binding,
                 &request,
@@ -274,7 +278,11 @@ pub async fn chat_registered_recover(
                     )
                 },
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if reply.is_some() {
+            crate::manual_memory::extraction::after(&store, &binding, &request, false);
+        }
+        Ok(reply)
     })
     .await
     .map_err(|_| FAILED.to_string())?
@@ -350,6 +358,7 @@ pub async fn chat_registered_text(
                 },
             )
             .map_err(|e| e.to_string())?;
+        crate::manual_memory::extraction::after(&store, &binding, &request_id, false);
         Ok(RegisteredReply {
             reply,
             updates: delivered,

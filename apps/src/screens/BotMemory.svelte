@@ -11,7 +11,20 @@
     library:ModelLibrary
     bot:Bot|undefined; chatId?:string; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
   }=$props()
-  type DisplayEntry = Pick<MemoryEntry,'id'|'text'> & {changedAt?:number; source?:{chat:string}}
+  type DisplayEntry = Pick<MemoryEntry,'id'|'text'> & {changedAt?:number; source?:{chat:string};origin?:string}
+  type Route={server:string;model:string}
+  let extraction=$state<Route|null>(null)
+  let configuring=$state(false)
+  async function configure(action:'read'|'disable'|'enable',route?:Route){
+    if(!bot?.registeredChatId)return
+    configuring=true
+    try{
+      extraction=await invoke<Route|null>('chat_memory_extraction_settings',{
+        binding:{botId:bot.id,chatId:chatId ?? bot.registeredChatId},
+        setting:action==='enable'?{action,route}:{action}
+      })
+    }finally{configuring=false}
+  }
   let editing=$state<DisplayEntry>()
   let text=$state('')
   let error=$state('')
@@ -22,7 +35,7 @@
   let busy=$state(false)
   let request=0
   const registered=$derived(!!bot?.registeredChatId)
-  const entries=$derived(registered ? manual : memory.entries(bot))
+  const entries:DisplayEntry[]=$derived(registered ? manual : memory.entries(bot))
   function call(operation: Record<string,string>) {
     return invoke<{id:string;text:string;chat:string}[]>('chat_manual_bot_memory',{
       binding:{botId:bot?.id,chatId:chatId ?? bot?.registeredChatId},operation
@@ -35,7 +48,7 @@
       const provider=library.embedding
       const result=await searchManualMemory({botId:bot.id,chatId:chatId ?? bot.registeredChatId},query,provider)
       if(version===request) {
-        manual=result.entries.map(row=>({id:row.id,text:row.text,source:{chat:row.chat}}))
+        manual=result.entries.map(row=>({id:row.id,text:row.text,source:{chat:row.chat},origin:row.origin}))
         searchStatus=provider && query.trim() && !result.semantic ? 'Доступны результаты полнотекстового поиска.' : ''
         error=''
       }
@@ -43,11 +56,14 @@
   }
   $effect(()=>{
     const owner=bot
-    if(owner?.memoryEnabled) untrack(()=>owner.registeredChatId ? void search() : memory.load(owner))
+    if(owner?.memoryEnabled) untrack(()=>{
+      if(owner.registeredChatId) { void search(); void configure('read').catch(e=>error=String(e)) }
+      else memory.load(owner)
+    })
   })
-  function update(value:boolean) {
+  async function update(value:boolean) {
     if (!bot) return
-    try { toggle(bot.id,value); error='' }
+    try { if(!value && bot.registeredChatId) await configure('disable'); toggle(bot.id,value); error='' }
     catch (e) { error=String(e) }
   }
   function edit(entry?:DisplayEntry) {
@@ -82,10 +98,29 @@
     {#if bot.memoryEnabled}
       {#if registered}
         <details>
+          <summary>Автоизвлечение памяти этого бота</summary>
+          <p class="hint">После завершения задачи и подтверждённого сохранения результата локальная модель проверяет короткое утверждение владельца. Например, «Правило: формат отчёта = Markdown».</p>
+          <label>Модель извлечения
+            <select class="control-field" disabled={configuring} value={extraction ? modelId(extraction) : ''} onchange={async e=>{
+              const profile=library.embeddingChoices.find(p=>modelId(p)===e.currentTarget.value)
+              try { await configure(profile?'enable':'disable',profile && {server:profile.server,model:profile.model});error='' }
+              catch(reason){error=String(reason)}
+            }}>
+              <option value="">Выключено</option>
+              {#each library.embeddingChoices as profile}
+                <option value={modelId(profile)}>{profile.model} · {profile.server}</option>
+              {/each}
+              {#if extraction && !library.embeddingChoices.some(p=>modelId(p)===modelId(extraction!))}
+                <option value={modelId(extraction)}>{extraction.model} · {extraction.server}</option>
+              {/if}
+            </select>
+          </label>
+        </details>
+        <details>
           <summary>Модель семантического поиска</summary>
           <p class="hint">Настройка общая для ботов. При поиске и перед задачей выбранная локальная модель получает поисковый текст и записи памяти текущего бота для индексации.</p>
           <label>Локальная модель
-            <select class="control-field" value={library.embedding ? modelId(library.embedding) : ''} onchange={e=>{
+            <select aria-label="Локальная модель поиска" class="control-field" value={library.embedding ? modelId(library.embedding) : ''} onchange={e=>{
               try { library.selectEmbedding(e.currentTarget.value); void search() } catch(reason) { error=String(reason) }
             }}>
               <option value="">Только полнотекстовый поиск</option>
@@ -110,6 +145,7 @@
         <div class="memory-entry">
           <button type="button" class="collection-row" onclick={()=>edit(entry)}>{entry.text}</button>
           {#if entry.changedAt}<small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>{/if}
+          {#if entry.origin}<small>{entry.origin}</small>{/if}
           {#if entry.source}
             {@const source=entry.source}
             <button type="button" class="button" onclick={()=>openSource(source.chat)}>Открыть источник</button>

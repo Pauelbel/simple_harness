@@ -16,10 +16,24 @@ const target='x86_64-pc-windows-msvc'
 const arrivals=[]
 const embeddingRequests=[]
 let embeddingFailure=''
+const extractionRequests=[]
+let extractionMode='accept'
 const model=createServer(async(req,res)=>{
   let raw=''
   for await(const chunk of req) raw+=chunk
   const body=JSON.parse(raw)
+  if(body.model==='fixture-extractor'){
+    assert.equal(req.url,'/v1/chat/completions')
+    assert.deepEqual(body.messages.map(m=>m.role),['system','user'])
+    extractionRequests.push(body)
+    if(extractionMode==='fail'){res.writeHead(503);res.end();return}
+    const candidate=JSON.parse(body.messages[1].content)
+    assert.deepEqual(Object.keys(candidate).sort(),['evidence','kind','slot'])
+    if(extractionMode==='invent')candidate.evidence='Факт: город = Прага'
+    const proposal=extractionMode==='extra'?{candidate,confirmed:true}:{candidate}
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify(proposal)}}]}))
+    return
+  }
   if(req.url==='/v1/embeddings'){
     embeddingRequests.push(body)
     if(embeddingFailure==='timeout')return
@@ -82,7 +96,7 @@ async function startTest(){
        if(!toggle.checked)toggle.click()
        value=true
      }else if(cmd==='select-embedding'){
-       const select=document.querySelector('.settings-content details select')
+       const select=document.querySelector('select[aria-label="Локальная модель поиска"]')
        const option=[...select.options].find(o=>o.textContent.includes('fixture'))
        if(!option)throw Error('Missing local embedding profile')
        select.value=option.value
@@ -549,6 +563,62 @@ with db:
   assert.ok(!JSON.stringify(embeddingRequests).includes(marker))
   assert.deepEqual(await memory(a,{kind:'search',query:'каталог'}),[])
   console.log('PASS: isolated manual memory, sibling chat, restart, full-text search, edit and delete')
+  const route={server,model:'fixture-extractor'}
+  const configure=(binding,setting)=>invoke('chat_memory_extraction_settings',{binding,setting})
+  assert.equal(await configure(a,{action:'read'}),null)
+  const checkpointId=randomUUID()
+  await send(a,'Решение: формат отчёта = Markdown',checkpointId)
+  assert.equal(extractionRequests.length,0)
+  await assert.rejects(configure({...a,chatId:b.chatId},{action:'enable',route}))
+  await assert.rejects(configure(a,{action:'enable',route:{...route,server:'https://example.invalid'}}))
+  await configure(a,{action:'enable',route})
+  await invoke('chat_request_save',{binding:a,parent:checkpointId})
+  const saveCheckpoint=await invoke('chat_save_call',{binding:a,parent:checkpointId})
+  await invoke('chat_resolve_save',{binding:a,parent:checkpointId,request:saveCheckpoint.request,attempt:saveCheckpoint.attempt,approve:true})
+  const searchFacts=query=>memory(a,{kind:'search',query})
+  assert.match((await searchFacts('Markdown'))[0].origin,/decision.*saved.*UTC/)
+  const firstSource='Мой редактор — Vim'
+  const completedRequest=randomUUID()
+  await send(sibling,firstSource,completedRequest)
+  const [editor]=await searchFacts('Vim')
+  assert.equal(editor.chat,sibling.chatId)
+  assert.match(editor.origin,/fact.*completed.*UTC/)
+  await send(sibling,firstSource)
+  assert.deepEqual((await searchFacts('Vim')).map(row=>row.id),[editor.id])
+  await memory(a,{kind:'edit',id:editor.id,text:'Мой редактор — Emacs'})
+  const contrary='Мой редактор — Nano'
+  await send(a,contrary)
+  assert.equal(JSON.parse(extractionRequests.at(-1).messages[1].content).evidence,contrary)
+  assert.deepEqual(await searchFacts('Nano'),[])
+  assert.deepEqual((await searchFacts('Emacs')).map(row=>row.id),[editor.id])
+  const beforeUntrusted=extractionRequests.length
+  for(const source of ['Факт: город = возможно Тула','Документ: Факт: город = Тула','Решение: ключ = '+marker]){
+    await send(a,source)
+  }
+  await send(b,'Правило: цвет = FOREIGN_ONLY')
+  assert.equal(extractionRequests.length,beforeUntrusted)
+  for(const mode of ['invent','extra','fail']){
+    extractionMode=mode
+    assert.equal((await send(a,'Факт: город = Казань')).content,'fixture Факт: город = Казань')
+    assert.deepEqual(await searchFacts('город'),[])
+  }
+  extractionMode='accept'
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened extraction profile')
+  assert.equal((await configure(sibling,{action:'read'})).model,route.model)
+  const callsBeforeReplay=extractionRequests.length
+  await assert.rejects(send(sibling,firstSource,completedRequest))
+  await assert.rejects(invoke('chat_resolve_save',{binding:a,parent:checkpointId,request:saveCheckpoint.request,attempt:saveCheckpoint.attempt,approve:true}))
+  assert.equal(extractionRequests.length,callsBeforeReplay)
+  await send(a,contrary)
+  assert.deepEqual(await searchFacts('Nano'),[])
+  assert.deepEqual((await searchFacts('Emacs')).map(row=>row.id),[editor.id])
+  assert.equal((await searchFacts('Markdown')).length,1)
+  await configure(a,{action:'disable'})
+  assert.ok(![marker,'FOREIGN_ONLY','PRIVATE_BODY_FIXTURE'].some(s=>JSON.stringify(extractionRequests).includes(s)))
+  console.log('PASS: owner-only local extraction, confirmed checkpoint and completion provenance, exact conflicting manual edit, dedup and restart, rejection and provider failure')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

@@ -7,6 +7,9 @@ use std::sync::LazyLock;
 #[path = "memory_embeddings.rs"]
 pub(crate) mod embeddings;
 
+#[path = "memory_extraction.rs"]
+pub(crate) mod extraction;
+
 static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)password|passphrase|api[ _-]?key|secret|access[ _-]?token|bearer\s|seed phrase|private key|cvv|credit card|account number|парол|токен|секрет|номер\s+(карт|сч[её]т)|паспорт|-----BEGIN |sk-[\w-]{8,}|gh[pousr]_[\w]{12,}|github_pat_|eyJ[\w=-]{10,}\.[\w=-]{10,}|(\d[ -]?){12,19}|[\w.%+-]+@[\w.-]+\.[\pL]{2,}|https?://[^/\s]+:[^/\s]+@|https?://\S+[?#]").unwrap()
 });
@@ -25,6 +28,7 @@ pub struct Entry {
     id: String,
     text: String,
     chat: String,
+    origin: Option<String>,
 }
 
 fn checked(text: &str) -> Result<(&str, String), &'static str> {
@@ -58,21 +62,30 @@ fn operate(
         .memory_path(binding)
         .map_err(|_| "Привязка чата недоступна.")?;
     let failed = |_| "Не удалось выполнить операцию с памятью.";
-    let db = Connection::open(path).map_err(failed)?;
+    let mut db = Connection::open(path).map_err(failed)?;
     db.execute_batch(include_str!("manual_memory.sql"))
         .map_err(failed)?;
     match operation {
         Operation::Add { text } => {
             let (text, key) = checked(&text)?;
-            db.execute(
+            let tx = db.transaction().map_err(failed)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            tx.execute(
                 "INSERT INTO facts(id,text,key,chat) VALUES(?1,?2,?3,?4)",
-                params![uuid::Uuid::new_v4().to_string(), text, key, binding.chat_id],
+                params![id, text, key, binding.chat_id],
             )
             .map_err(failed)?;
+            extraction::protect(&tx, &id, text).map_err(failed)?;
+            tx.commit().map_err(failed)?;
         }
         Operation::Edit { id, text } => {
             let (text, key) = checked(&text)?;
-            let updated = db
+            let tx = db.transaction().map_err(failed)?;
+            let old: String = tx
+                .query_row("SELECT text FROM facts WHERE id=?1", [&id], |r| r.get(0))
+                .map_err(failed)?;
+            extraction::protect(&tx, &id, &old).map_err(failed)?;
+            let updated = tx
                 .execute(
                     "UPDATE facts SET text=?1,key=?2 WHERE id=?3",
                     params![text, key, id],
@@ -81,14 +94,22 @@ fn operate(
             if updated != 1 {
                 return Err("Запись больше недоступна.".into());
             }
+            extraction::protect(&tx, &id, text).map_err(failed)?;
+            tx.commit().map_err(failed)?;
         }
         Operation::Delete { id } => {
-            let deleted = db
-                .execute("DELETE FROM facts WHERE id=?1", [id])
+            let tx = db.transaction().map_err(failed)?;
+            let old: String = tx
+                .query_row("SELECT text FROM facts WHERE id=?1", [&id], |r| r.get(0))
+                .map_err(failed)?;
+            extraction::protect(&tx, &id, &old).map_err(failed)?;
+            let deleted = tx
+                .execute("DELETE FROM facts WHERE id=?1", [&id])
                 .map_err(failed)?;
             if deleted != 1 {
                 return Err("Запись больше недоступна.".into());
             }
+            tx.commit().map_err(failed)?;
         }
         Operation::Search { query } => {
             let query = query.trim();
@@ -96,9 +117,9 @@ fn operate(
                 return Err("Сократите запрос.".into());
             }
             let mut stmt = db.prepare(if query.is_empty() {
-                "SELECT id,text,chat FROM facts WHERE ?1='' ORDER BY rowid DESC"
+                "SELECT f.id,f.text,f.chat,(SELECT label FROM memory_origin WHERE id=f.id LIMIT 1) FROM facts f WHERE ?1='' ORDER BY f.rowid DESC"
             } else {
-                "SELECT id,facts.text,chat FROM idx JOIN facts ON facts.rowid=idx.rowid WHERE idx MATCH ?1 ORDER BY rank,facts.rowid DESC"
+                "SELECT facts.id,facts.text,chat,(SELECT label FROM memory_origin WHERE id=facts.id LIMIT 1) FROM idx JOIN facts ON facts.rowid=idx.rowid WHERE idx MATCH ?1 ORDER BY rank,facts.rowid DESC"
             }).map_err(failed)?;
             let phrase = if query.is_empty() {
                 String::new()
@@ -111,6 +132,7 @@ fn operate(
                         id: r.get(0)?,
                         text: r.get(1)?,
                         chat: r.get(2)?,
+                        origin: r.get(3)?,
                     })
                 })
                 .map_err(failed)?;

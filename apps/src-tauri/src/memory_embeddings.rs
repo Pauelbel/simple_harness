@@ -119,7 +119,7 @@ async fn rank(db: &mut Connection, provider: &Provider, query: &str) -> Result<V
         }
         tx.commit()?;
     }
-    let mut stmt=db.prepare("SELECT f.id,f.text,f.chat,v.vector FROM facts f JOIN vectors v ON f.id=v.id WHERE v.endpoint=?1 AND v.model=?2 ORDER BY f.rowid DESC")?;
+    let mut stmt=db.prepare("SELECT f.id,f.text,f.chat,v.vector,(SELECT label FROM memory_origin WHERE id=f.id LIMIT 1) FROM facts f JOIN vectors v ON f.id=v.id WHERE v.endpoint=?1 AND v.model=?2 ORDER BY f.rowid DESC")?;
     let mut rows = stmt.query(params![endpoint, provider.model])?;
     let mut scored = Vec::new();
     while let Some(row) = rows.next()? {
@@ -139,6 +139,7 @@ async fn rank(db: &mut Connection, provider: &Provider, query: &str) -> Result<V
                     id: row.get(0)?,
                     text: row.get(1)?,
                     chat: row.get(2)?,
+                    origin: row.get(4)?,
                 },
             ));
         }

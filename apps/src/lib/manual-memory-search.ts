@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { Profile } from './model-server'
 
-type Entry = {id:string; text:string; chat:string}
+type Entry = {id:string; text:string; chat:string; origin?:string}
 type Matches = {entries:Entry[]; semantic:boolean}
 export function searchManualMemory(binding:{botId:string;chatId:string},query:string,profile?:Profile):Promise<Matches> {
   if(profile && !profile.compatible && query.trim()) {
