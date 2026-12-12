@@ -374,7 +374,8 @@ with db:
     console.log('PASS: installed authorized report button')
     if(failures.length)throw failures[0]
     // Keep the subsequent application package staging directory single-purpose.
-    await rename(join(bundle,installers[0]),join(fixture,installers[0]))
+    const savedBundle=await mkdtemp(resolve('src-tauri/target/report-installer-'))
+    await rename(join(bundle,installers[0]),join(savedBundle,installers[0]))
     break acceptance
   }
   assert.equal(await invoke('dependency-settings'),true)

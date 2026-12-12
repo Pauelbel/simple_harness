@@ -77,14 +77,6 @@ jobs:
           cache-bin: "false"
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
       - run: npm ci
-      - name: Verify installed offline report before full acceptance
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/simple-harness-roadmap'
-        shell: pwsh
-        run: |
-          ../tests/initialize-ci-webview.ps1
-          npm run build
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node ../tests/native-registered-text.mjs --report-only
       - run: node ../scripts/build-plugin-packages.mjs --check
       - run: python -B -m unittest discover -s tests -p 'test_*.py'
         working-directory: .
