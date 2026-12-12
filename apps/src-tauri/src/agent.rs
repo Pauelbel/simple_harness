@@ -692,3 +692,26 @@ fn reply_attempt(
         }
     }
 }
+
+#[derive(serde::Serialize)]
+pub struct TaskActivity {
+    position: i64,
+    status: String,
+    approvals: i64,
+    denials: i64,
+    pending: i64,
+}
+
+#[tauri::command]
+pub fn chat_task_activity(
+    store: tauri::State<'_, crate::task_store::TaskStore>,
+    bot: String,
+) -> Result<Vec<TaskActivity>, String> {
+    let db = store.open().map_err(|_| "Журнал недоступен.")?;
+    let mut stmt = db.prepare(include_str!("task_activity.sql")).map_err(|_| "Журнал недоступен.")?;
+    let rows = stmt.query_map([bot], |r| Ok(TaskActivity {
+        position: r.get(0)?, status: r.get(1)?, approvals: r.get(2)?,
+        denials: r.get(3)?, pending: r.get(4)?,
+    })).map_err(|_| "Журнал недоступен.")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| "Не удалось прочитать журнал.".into())
+}

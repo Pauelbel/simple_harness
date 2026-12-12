@@ -112,6 +112,8 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_registered_text,
                     #[cfg(windows)]
+                    agent::chat_task_activity,
+                    #[cfg(windows)]
                     agent::chat_registered_status,
                     #[cfg(windows)]
                     agent::chat_request_save,

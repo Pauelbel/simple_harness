@@ -3,6 +3,7 @@
   import { invoke, isTauri } from '@tauri-apps/api/core'
   import BotAvatarPicker from './BotAvatarPicker.svelte'
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
+  import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
@@ -83,6 +84,7 @@
         <label>Лимит подмешивания памяти<input type="number" class="control-field" min="64" max="65536" placeholder={String(preset?.memoryLimit ?? '')} bind:value={tuning.memoryLimit} /></label>
       </details>
           {#if registered && isTauri()}
+            {#key opening}<BotActivity bot={editing}/>{/key}
             <fieldset>
               <legend>Установка пакетов (pip)</legend>
               <p class="hint">Выберите правило для будущих задач и подтвердите его в системном окне. Запуск скриптов и установка через новый маршрут пока отключены.</p>

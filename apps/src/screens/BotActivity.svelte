@@ -1,0 +1,36 @@
+<script lang="ts">
+  import { invoke } from '@tauri-apps/api/core'
+  let {bot}: {bot:string} = $props()
+  type Activity = {position:number; status:string; approvals:number; denials:number; pending:number}
+  const states: Record<string,string> = {queued:'В очереди', running:'В работе', waiting_permission:'Ожидает решения', approved:'Одобрена', completed:'Завершена', failed:'Ошибка', cancelled:'Отменена'}
+  let rows = $state<Activity[]>([])
+  let loading = $state(false), loaded = $state(false), error = $state(''), copied = $state(false)
+  async function refresh() {
+    if (loading) return
+    loading = true
+    copied = false
+    error = ''
+    try { rows = await invoke<Activity[]>('chat_task_activity', {bot}); loaded = true }
+    catch { loaded = false; error = 'Не удалось загрузить журнал.' }
+    finally { loading = false }
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(JSON.stringify({version:1, tasks:rows}, null, 2)); copied = true }
+    catch { error = 'Буфер обмена недоступен.' }
+  }
+</script>
+
+<details ontoggle={(event) => {if (event.currentTarget.open) void refresh()}}>
+  <summary>Задачи и разрешения</summary>
+  <p class="hint">Последние 100 задач этого бота. Отчёт содержит номера, состояния и количество решений.</p>
+  <button class="button" type="button" onclick={refresh} disabled={loading}>Обновить</button>
+  <button class="button" type="button" onclick={copy} disabled={!loaded || loading}>Копировать JSON</button>
+  {#if error}<p role="alert">{error}</p>{/if}
+  {#if copied}<p role="status">Отчёт скопирован.</p>{/if}
+  {#if loading}<p role="status">Загрузка…</p>
+  {:else if loaded}
+    {#each rows as row (row.position)}
+      <p>№ {row.position} · {states[row.status]} · Ожидают решения {row.pending} · Одобрено {row.approvals} · Отклонено {row.denials}</p>
+    {:else}<p>Задач пока нет.</p>{/each}
+  {/if}
+</details>
