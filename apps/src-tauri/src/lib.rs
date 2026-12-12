@@ -7,6 +7,8 @@ extern "C" {}
 #[cfg(all(windows, feature = "extensions"))]
 mod agent;
 #[cfg(all(windows, feature = "extensions"))]
+mod bot_export;
+#[cfg(all(windows, feature = "extensions"))]
 mod bot_files;
 #[cfg(all(windows, feature = "extensions"))]
 mod browser_report;
@@ -126,6 +128,8 @@ pub fn run() {
                     schedules::chat_schedule,
                     #[cfg(windows)]
                     agent::chat_export_activity,
+                    bot_export::chat_preview_bot_export,
+                    bot_export::chat_save_bot_export,
                     #[cfg(windows)]
                     agent::chat_task_activity,
                     #[cfg(windows)]

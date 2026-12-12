@@ -5,6 +5,7 @@
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
   import { instructions } from "../lib/dialogues.svelte"
   import BotSchedule from './BotSchedule.svelte'
+  import BotExport from './BotExport.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
@@ -126,6 +127,7 @@
               {#each versions as version,i}<details><summary>Версия {i+1}</summary><pre>{version}</pre></details>{/each}
             </details>
             {#if registeredChat && owner}{#key opening}
+              <BotExport bot={owner} chat={registeredChat}/>
               <BotSchedule bot={owner.id} chat={registeredChat} profile={owner.modelId ? library.saved.find(p=>modelId(p)===owner.modelId) : library.selected}
                 system={instructions(systemPrompt,owner.description)} memorySearch={owner.memoryEnabled ? scheduleMemory(owner) : undefined}/>
             {/key}{/if}

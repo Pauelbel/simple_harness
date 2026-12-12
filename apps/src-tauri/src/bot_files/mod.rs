@@ -625,3 +625,25 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
     }
 }
+
+pub(crate) fn write_export_json(path: &Path, data: &[u8]) -> Result<(), String> {
+    let path = clean(path.to_str().ok_or("Выберите локальный файл JSON.")?)?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+    {
+        return Err("Выберите файл с расширением .json.".into());
+    }
+    // Drive-letter paths can also refer to mapped network shares.
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = path.ancestors().last().ok_or("Выберите локальный диск.")?;
+    let root: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6) {
+        return Err("Выберите локальный диск.".into());
+    }
+    paths::Pinned::parent(path)?.write_new(data)
+}
