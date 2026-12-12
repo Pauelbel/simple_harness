@@ -56,19 +56,18 @@ if($Phase -eq 'setup'){
     if(!$dialog){Start-Sleep -Milliseconds 100}
   }while(!$dialog -and [datetime]::UtcNow -lt $deadline)
   if(!$dialog){throw 'Folder picker unavailable'}
-  $dialog.SetFocus()
-  [Windows.Forms.SendKeys]::SendWait('%d')
-  Start-Sleep -Milliseconds 250
-  [Windows.Forms.Clipboard]::SetText($Folder)
-  [Windows.Forms.SendKeys]::SendWait('^v')
-  [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-  $deadline=[datetime]::UtcNow.AddSeconds(8)
-  do {
-    $address=$dialog.FindAll($scope::Descendants,[Windows.Automation.Condition]::TrueCondition) |
-      Where-Object {$_.Current.Name -like "Address: *$(Split-Path -Leaf $Folder)"} | Select-Object -First 1
-    if(!$address){Start-Sleep -Milliseconds 120}
-  }while(!$address -and [datetime]::UtcNow -lt $deadline)
-  if(!$address){throw 'Folder picker did not navigate to the synthetic primary folder'}
+  $address=$dialog.FindAll($scope::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+    Where-Object {$_.Current.Name -like 'Address: *'} | Select-Object -First 1
+  if(!$address){throw 'Folder picker location unavailable'}
+  $parent=[IO.Path]::GetFullPath($address.Current.Name.Substring(9))
+  $docs=[Environment]::GetFolderPath('MyDocuments')
+  if($parent -ne $docs -and !$parent.StartsWith($docs+'\',[StringComparison]::OrdinalIgnoreCase)){
+    throw 'Expected an isolated runner Documents location'
+  }
+  $name='Acceptance-'+[guid]::NewGuid().ToString('N')
+  [void][IO.Directory]::CreateDirectory((Join-Path $parent $name))
+  $item=Control $name $kind::ListItem
+  $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
   Press 'Select Folder' $kind::Button
   OpenEditor
   Press 'Расписание текстовой задачи'
