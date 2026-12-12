@@ -1,6 +1,6 @@
 {
   "bundle": {
-    "resources": { "target/agent-runtime/": "agent-runtime/" },
+    "resources": { "target/agent-runtime/": "agent-runtime/", "target/browser-report/": "browser-report/" },
     "targets": [
       "nsis"
     ],

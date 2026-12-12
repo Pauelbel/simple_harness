@@ -45,6 +45,14 @@ fn main() {
     index_packages();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         prepare_core();
+        println!("cargo:rerun-if-changed=browser-report.cjs");
+        println!("cargo:rerun-if-changed=../../scripts/package-browser.mjs");
+        println!("cargo:rerun-if-changed=../package-lock.json");
+        assert!(Command::new("node")
+            .arg("../../scripts/package-browser.mjs")
+            .status()
+            .expect("Node is required to package the browser report")
+            .success());
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")

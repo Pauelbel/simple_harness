@@ -22,11 +22,11 @@ test('Simple Harness keeps the existing desktop profile and uses one icon for Wi
   for (const size of [16, 32, 48, 256]) assert.ok(sizes.includes(size), 'Missing Windows icon size ' + size)
 })
 
-test('desktop shell bundles only the isolated core runtime alongside its native commands', async () => {
+test('desktop shell bundles the isolated core and the offline browser report', async () => {
   const native = await read('src-tauri/src/lib.rs')
   assert.doesNotMatch(native, /release_qa_|release_worker_|qa_workspace|chat::|browser::|screenshots::|video::|skills::|save_app_data/)
   const windows = JSON.parse(await read('src-tauri/tauri.windows.conf.json'))
-  assert.deepEqual(windows.bundle.resources, { 'target/agent-runtime/': 'agent-runtime/' })
+  assert.deepEqual(windows.bundle.resources, { 'target/agent-runtime/': 'agent-runtime/', 'target/browser-report/': 'browser-report/' })
   assert.doesNotMatch(await read('src/main.ts'), /RecordingControls|ScreenshotSelection/)
 })
 

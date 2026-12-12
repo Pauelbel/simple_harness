@@ -9,6 +9,8 @@ mod agent;
 #[cfg(all(windows, feature = "extensions"))]
 mod bot_files;
 #[cfg(all(windows, feature = "extensions"))]
+mod browser_report;
+#[cfg(all(windows, feature = "extensions"))]
 mod context_planner;
 #[cfg(feature = "extensions")]
 mod extensions;
@@ -116,6 +118,8 @@ pub fn run() {
                     agent::chat_registered_text,
                     #[cfg(windows)]
                     agent::chat_text_consultation,
+                    #[cfg(windows)]
+                    browser_report::chat_read_queue_report,
                     #[cfg(windows)]
                     agent::chat_prompt_proposal,
                     #[cfg(windows)]

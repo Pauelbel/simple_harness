@@ -120,7 +120,7 @@
               {#each versions as version,i}<details><summary>Версия {i+1}</summary><pre>{version}</pre></details>{/each}
             </details>
             {#if registeredChat}{#key opening}<BotSchedule bot={editing} chat={registeredChat} profile={model ? library.saved.find(p => modelId(p) === model) : library.selected}/>{/key}{/if}
-            {#key opening}<BotActivity bot={editing}/>{/key}
+            {#if registeredChat}{#key opening}<BotActivity bot={editing} chat={registeredChat}/>{/key}{/if}
             <fieldset>
               <legend>Установка пакетов (pip)</legend>
               <p class="hint">Выберите правило для будущих задач и подтвердите его в системном окне. Запуск скриптов и установка через новый маршрут пока отключены.</p>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core'
-  let {bot}: {bot:string} = $props()
+  let {bot,chat}: {bot:string;chat:string} = $props()
   type Activity = {position:number; status:string; approvals:number; denials:number; pending:number}
   const states: Record<string,string> = {queued:'В очереди', running:'В работе', waiting_permission:'Ожидает решения', approved:'Одобрена', completed:'Завершена', failed:'Ошибка', cancelled:'Отменена'}
   let rows = $state<Activity[]>([])
@@ -14,6 +14,11 @@
     catch { loaded = false; error = 'Не удалось загрузить журнал.' }
     finally { loading = false }
   }
+  let report=$state<number|null>(null)
+  async function browse(){
+    try {report=await invoke<number|null>('chat_read_queue_report',{binding:{botId:bot,chatId:chat}})}
+    catch(e){error=String(e)}
+  }
   async function copy() {
     try { await navigator.clipboard.writeText(JSON.stringify({version:1, tasks:rows}, null, 2)); copied = true }
     catch { error = 'Буфер обмена недоступен.' }
@@ -25,6 +30,8 @@
   <p class="hint">Последние 100 задач этого бота. Отчёт содержит номера, состояния и количество решений.</p>
   <button class="button" type="button" onclick={refresh} disabled={loading}>Обновить</button>
   <button class="button" type="button" onclick={copy} disabled={!loaded || loading}>Копировать JSON</button>
+  <button class="button" type="button" onclick={browse}>Прочитать отчёт очереди в браузере</button>
+  {#if report!==null}<p role="status">На странице отчёта задач: {report}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if copied}<p role="status">Отчёт скопирован.</p>{/if}
   {#if loading}<p role="status">Загрузка…</p>
