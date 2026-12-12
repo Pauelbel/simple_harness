@@ -7,7 +7,11 @@ from pathlib import Path
 import sys
 import tempfile
 
-from wasi_python import Grant, run
+import resource
+import subprocess
+
+HOST_BYTES = 1024**3
+WALL_SECONDS = 60
 
 WHEEL = "pypdf-6.21.4-py3-none-any.whl"
 DIGEST = "33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c"
@@ -58,6 +62,22 @@ def fixture():
     return bytes(pdf)
 
 
+def worker(root):
+    if resource.getrlimit(resource.RLIMIT_AS) != (HOST_BYTES, HOST_BYTES):
+        raise RuntimeError("missing host address-space limit")
+    from wasi_python import Grant, run
+    selected, trusted = root/'selected', root/'trusted'
+    result = run(['-c', GUEST], root=False,
+                 grants=[Grant(selected,'/selected'), Grant(trusted,'/trusted')],
+                 import_path=['/trusted/'+WHEEL], env={}, fuel=5_000_000_000,
+                 deadline_s=20, memory_bytes=384*1024*1024, output_bytes=4096,
+                 cache_dir=False)
+    if result.exit_code or result.trapped or any(result.truncated):
+        raise RuntimeError((result.exit_code, result.trapped, result.truncated, result.stderr[-1000:]))
+    assert json.loads(result.stdout) == [12, 'late quartz sample']
+    print(result.stdout.decode().strip())
+
+
 def main():
     wheel = Path(sys.argv[1]).read_bytes()
     if hashlib.sha256(wheel).hexdigest() != DIGEST:
@@ -70,17 +90,30 @@ def main():
         pdf = fixture()
         (selected/'input.pdf').write_bytes(pdf)
         (trusted/WHEEL).write_bytes(wheel)
-        result = run(['-c', GUEST], root=False,
-                     grants=[Grant(selected,'/selected'), Grant(trusted,'/trusted')],
-                     import_path=['/trusted/'+WHEEL], env={}, fuel=5_000_000_000,
-                     deadline_s=20, memory_bytes=384*1024*1024, output_bytes=4096,
-                     cache_dir=root/'cache')
-        if result.exit_code or result.trapped or any(result.truncated):
-            raise RuntimeError((result.exit_code, result.trapped, result.truncated, result.stderr[-1000:]))
-        assert json.loads(result.stdout) == [12, 'late quartz sample']
-        assert (selected/'input.pdf').read_bytes() == pdf
-        print(result.stdout.decode().strip())
+        command = ['prlimit', f'--as={HOST_BYTES}:{HOST_BYTES}', '--core=0:0',
+                   '--', sys.executable, '-I', str(Path(__file__).resolve()), '--worker', str(root)]
+        try:
+            child = subprocess.run(command, capture_output=True, timeout=WALL_SECONDS,
+                                   env={'PATH':'/usr/bin:/bin', 'RAYON_NUM_THREADS':'1'})
+        except subprocess.TimeoutExpired:
+            raise SystemExit('PDF refused: cold worker exceeded 60 seconds')
+        finally:
+            if (selected/'input.pdf').read_bytes() != pdf:
+                raise RuntimeError('synthetic source changed')
+        if child.returncode:
+            detail = child.stderr.lower()
+            memory = any(token in detail for token in
+                         (b'memoryerror', b'cannot allocate memory', b'memory allocation',
+                          b'failed to reserve', b'out of memory'))
+            reason = 'memory allocation failed' if memory else 'worker failed'
+            raise SystemExit(f'PDF refused: {reason} under 1 GiB address-space cap (exit {child.returncode}); source unchanged')
+        if json.loads(child.stdout) != [12, 'late quartz sample']:
+            raise RuntimeError('unexpected worker output')
+        print(child.stdout.decode().strip())
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:2] == ['--worker']:
+        worker(Path(sys.argv[2]))
+    else:
+        main()
