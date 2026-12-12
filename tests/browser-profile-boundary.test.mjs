@@ -46,3 +46,17 @@ test('two local read grants isolate cookies and stop redirects before the next r
   await assert.rejects(first(grant),/response denied/)
   assert.deepEqual(visits.map(v=>[v.method,v.path]),Array(5).fill(['GET','/report']))
 })
+
+test('installed report entry point rejects an address before loading the browser',async()=>{
+  const {execFile}=await import('node:child_process')
+  const {promisify}=await import('node:util')
+  const {fileURLToPath}=await import('node:url')
+  const helper=fileURLToPath(new URL('../apps/src-tauri/browser-report.cjs',import.meta.url))
+  // The adjacent packaged browser runtime is absent here. Reaching its load
+  // would return stage 14 rather than the input rejection stage.
+  await assert.rejects(promisify(execFile)(process.execPath,[helper,'unused-fixture-profile','http://127.0.0.1:1/report']),error=>{
+    assert.equal(error.code,12)
+    assert.equal(error.stdout,'')
+    return true
+  })
+})
