@@ -31,7 +31,25 @@ test('script draft editor loads and saves only through the bound host commands',
   await page.getByRole('button',{name:'Открыть черновик скрипта'}).click()
   const editor=page.getByLabel('Текст черновика')
   assert.equal(await editor.inputValue(),'# fixture')
+  const metadata={version:1,script_version:'1.2.0-rc.1',input_schema:{type:'string'},output_schema:{type:'integer'},dependencies:{example:'1.2.3'},permissions:[]}
+  const check=page.getByRole('button',{name:'Проверить контракт'})
+  for(const [change,message] of [
+    [{},'Декларация соответствует'],
+    [{version:2},'версия контракта'],
+    [{script_version:'01.2.0'},'SemVer'],
+    [{input_schema:{type:'unknown'}},'input_schema'],
+    [{output_schema:{$ref:'https://example.invalid'}},'output_schema'],
+    [{dependencies:{example:'>=1'}},'точные числовые версии'],
+    [{permissions:['shell']},'permissions: []'],
+    [{script_version:undefined},'Отсутствует поле script_version'],
+  ]){
+    await editor.fill('# script-contract: '+JSON.stringify({...metadata,...change})+'\nraise RuntimeError()')
+    await check.click()
+    await page.getByRole('status').filter({hasText:message}).waitFor()
+  }
   await editor.fill('# updated')
+  await check.click()
+  await page.getByText('Первая строка должна начинаться',{exact:false}).waitFor()
   await page.getByRole('button',{name:'Сохранить черновик скрипта'}).click()
   await page.getByText('Черновик сохранён.').waitFor()
   const binding={botId:'owner',chatId:'chat-a'}
