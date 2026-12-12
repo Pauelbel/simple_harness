@@ -216,6 +216,7 @@ impl TaskStore {
         )",
         )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_context(bot TEXT PRIMARY KEY REFERENCES text_schedules(bot) ON DELETE CASCADE, context TEXT NOT NULL)")?;
+        tx.execute_batch(include_str!("task_timing.sql"))?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)

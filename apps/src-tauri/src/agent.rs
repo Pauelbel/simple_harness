@@ -743,6 +743,44 @@ fn activity(store: &crate::task_store::TaskStore, bot: &str) -> Result<Vec<TaskA
         .map_err(|_| "Не удалось прочитать журнал.".into())
 }
 
+#[derive(serde::Serialize)]
+pub struct TaskRunDetail {
+    position: i64,
+    attempts: Option<i64>,
+    queued_at: Option<i64>,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+    saved_results: i64,
+}
+
+#[tauri::command]
+pub fn chat_task_run_details(
+    store: tauri::State<'_, crate::task_store::TaskStore>,
+    binding: crate::task_store::ChatBinding,
+) -> Result<Vec<TaskRunDetail>, String> {
+    store
+        .memory_path(&binding)
+        .map_err(|_| "Неизвестный бот.")?;
+    let db = store.open().map_err(|_| "Журнал недоступен.")?;
+    let mut stmt = db
+        .prepare(include_str!("task_run_details.sql"))
+        .map_err(|_| "Журнал недоступен.")?;
+    let rows = stmt
+        .query_map([binding.bot_id], |r| {
+            Ok(TaskRunDetail {
+                position: r.get(0)?,
+                attempts: r.get(1)?,
+                queued_at: r.get(2)?,
+                started_at: r.get(3)?,
+                finished_at: r.get(4)?,
+                saved_results: r.get(5)?,
+            })
+        })
+        .map_err(|_| "Журнал недоступен.")?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "Не удалось прочитать журнал.".into())
+}
+
 #[tauri::command]
 pub async fn chat_text_consultation(
     app: AppHandle,

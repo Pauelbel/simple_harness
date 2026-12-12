@@ -2,6 +2,9 @@
   import { invoke } from '@tauri-apps/api/core'
   let {bot,chat}: {bot:string;chat:string} = $props()
   type Activity = {position:number; status:string; approvals:number; denials:number; pending:number}
+  type Detail={position:number;attempts:number|null;queued_at:number|null;started_at:number|null;finished_at:number|null;saved_results:number}
+  let details=$state<Record<number,Detail>>({})
+  const localTime=(seconds:number)=>new Date(seconds*1000).toLocaleString()
   const states: Record<string,string> = {queued:'В очереди', running:'В работе', waiting_permission:'Ожидает решения', approved:'Одобрена', completed:'Завершена', failed:'Ошибка', cancelled:'Отменена'}
   let rows = $state<Activity[]>([])
   let loading = $state(false), loaded = $state(false), error = $state(''), copied = $state(false)
@@ -10,7 +13,15 @@
     loading = true
     copied = false
     error = ''
-    try { rows = await invoke<Activity[]>('chat_task_activity', {bot}); loaded = true }
+    try {
+      const [activity,runs]=await Promise.all([
+        invoke<Activity[]>('chat_task_activity',{bot}),
+        invoke<Detail[]>('chat_task_run_details',{binding:{botId:bot,chatId:chat}}),
+      ])
+      rows=activity
+      details=Object.fromEntries(runs.map(run=>[run.position,run]))
+      loaded=true
+    }
     catch { loaded = false; error = 'Не удалось загрузить журнал.' }
     finally { loading = false }
   }
@@ -45,6 +56,15 @@
   {:else if loaded}
     {#each rows as row (row.position)}
       <p>№ {row.position} · {states[row.status]} · Ожидают решения {row.pending} · Одобрено {row.approvals} · Отклонено {row.denials}</p>
+      {#if details[row.position]}
+        {@const run=details[row.position]}
+        <details><summary>Подробности задачи № {row.position}</summary>
+          <p>Попыток: {run.attempts ?? 0} · Файлов результата сохранено: {run.saved_results}</p>
+          {#if run.queued_at}<p>Поставлена в очередь: {localTime(run.queued_at)}</p>{/if}
+          {#if run.started_at}<p>Первый запуск: {localTime(run.started_at)}</p>{/if}
+          {#if run.finished_at}<p>Завершена: {localTime(run.finished_at)}</p>{/if}
+        </details>
+      {/if}
     {:else}<p>Задач пока нет.</p>{/each}
   {/if}
 </details>

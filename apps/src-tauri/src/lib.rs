@@ -132,6 +132,7 @@ pub fn run() {
                     bot_export::chat_save_bot_export,
                     #[cfg(windows)]
                     agent::chat_task_activity,
+                    agent::chat_task_run_details,
                     #[cfg(windows)]
                     agent::chat_registered_status,
                     #[cfg(windows)]
