@@ -78,7 +78,7 @@ pub fn revision(store: &TaskStore, b: &ChatBinding, server: &str, model: &str) -
         .ok()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Options {
     provider: Option<embeddings::Provider>,

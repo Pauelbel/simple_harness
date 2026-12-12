@@ -37,7 +37,7 @@ const blank = (botId: string, id:string = crypto.randomUUID()): Dialogue => ({ i
 export const title = (chat: Dialogue) => (chat.messages[0]?.content || chat.messages[0]?.images?.[0]?.name ||
   chat.draft || chat.images[0]?.name || (chat.botId ? 'Новый диалог' : 'Новый сеанс')).replace(/\s+/gu, ' ').trim().slice(0, 68)
 
-function instructions(systemPrompt: string, purpose?: string, instruction?: string, goal?: string) {
+export function instructions(systemPrompt: string, purpose?: string, instruction?: string, goal?: string) {
   const prefix = [systemPrompt]
   if (purpose) prefix.push('Назначение бота:\n' + purpose)
   if (goal) prefix.push('Пользователь закрепил цель этого чата: ' + goal + '\nОпредели проверяемый результат. Действуй доступными инструментами в рамках просьбы. Проверяй результат каждого шага. При препятствии попробуй другой разрешённый способ. Сообщи, что проверено и что ещё требуется.')

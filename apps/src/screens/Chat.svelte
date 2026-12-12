@@ -574,7 +574,7 @@
   {/if}
 {/snippet}
 
-<BotEditor bind:this={botEditor} save={storeBot} {library} bots={chat.bots} />
+<BotEditor {systemPrompt} bind:this={botEditor} save={storeBot} {library} bots={chat.bots} />
 <DeleteDialog bind:this={botDelete} heading="Удалить бота?" onDelete={() => chat.removeBot(deletingBot)}/>
 <dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
   {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}

@@ -1,5 +1,5 @@
 use crate::models::{request_with_messages, server::Server, ChatMessage, ModelAction};
-use crate::task_store::{ChatBinding, Snapshot, TaskStore};
+use crate::task_store::{ChatBinding, TaskStore};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -15,8 +15,17 @@ fn latest(now: i64, minute: i64) -> i64 {
     (now - minute * 60).div_euclid(DAY) * DAY + minute * 60
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Context {
+    system: String,
+    selected_version: Option<String>,
+    memory_search: Option<crate::manual_memory::delivery::Options>,
+}
 #[derive(Serialize)]
 pub struct Schedule {
+    selected_version: Option<String>,
+    context_saved: bool,
     minute: i64,
     text: String,
     next: i64,
@@ -29,6 +38,7 @@ pub struct Schedule {
 pub enum Action {
     Read,
     Save {
+        context: Context,
         minute: i64,
         text: String,
         server: String,
@@ -48,11 +58,11 @@ pub enum Action {
 }
 fn read(db: &rusqlite::Connection, binding: &ChatBinding) -> Result<Option<Schedule>, Error> {
     let row = db.query_row(
-        "SELECT minute,message,next,revision,server,model FROM text_schedules WHERE bot=? AND chat=?",
+        "SELECT minute,message,next,revision,server,model,json_extract(context,'$.selectedVersion'),context IS NOT NULL FROM text_schedules LEFT JOIN schedule_context USING(bot) WHERE bot=? AND chat=?",
         params![binding.bot_id, binding.chat_id],
         |r| Ok(Schedule {
             minute: r.get(0)?, text: r.get(1)?, next: r.get(2)?,
-            revision: r.get(3)?, server: r.get(4)?, model: r.get(5)?,
+            selected_version:r.get(6)?, context_saved:r.get(7)?, revision: r.get(3)?, server: r.get(4)?, model: r.get(5)?,
         }),
     ).optional()?;
     Ok(row)
@@ -101,7 +111,7 @@ fn change(
 ) -> Result<Option<Schedule>, Error> {
     let mut db = store.open()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let folder:String = tx.query_row(
+    let _:String = tx.query_row(
         "SELECT primary_folder FROM registered_bots JOIN registered_chats USING(bot_id) WHERE bot_id=? AND chat_id=?",
         params![binding.bot_id,binding.chat_id], |r|r.get(0),
     )?;
@@ -115,13 +125,15 @@ fn change(
     match operation {
         Action::Read => return read(&tx, binding),
         Action::Save {
+            context,
             minute,
             text,
             server,
             model,
         } => {
             let server = Server::local(&server)?;
-            if !(0..1440).contains(&minute)
+            if context.system.len() > 8000
+                || !(0..1440).contains(&minute)
                 || text.trim().is_empty()
                 || text.len() > 2048
                 || model.trim().is_empty()
@@ -134,6 +146,10 @@ fn change(
                  ON CONFLICT(bot) DO UPDATE SET chat=excluded.chat,minute=excluded.minute,message=excluded.message,
                  server=excluded.server,model=excluded.model,next=excluded.next,revision=lower(hex(randomblob(16)))",
                 params![binding.bot_id,binding.chat_id,minute,text,server.endpoint(),model,latest(time,minute)+DAY],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO schedule_context(bot,context) VALUES(?,?)",
+                params![binding.bot_id, serde_json::to_string(&context)?],
             )?;
         }
         Action::Disable { revision } => {
@@ -171,28 +187,51 @@ fn change(
             if confirm {
                 let server = Server::local(&schedule.server)?;
                 let profile = serde_json::to_string(&(server.endpoint(), &schedule.model))?;
-                let snapshot = Snapshot {
-                    model_id: profile,
-                    credential_target: None,
-                    system_prompt: String::new(),
-                    primary_folder: Some(folder.into()),
-                    grants: vec![],
-                    ask_permission: true,
-                    context_window: 8192,
-                    output_limit: 4096,
-                };
-                let mut messages = vec![ChatMessage {
+                let raw: String = tx
+                    .query_row(
+                        "SELECT context FROM schedule_context WHERE bot=?",
+                        [&binding.bot_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or("Сохраните расписание заново для привязки контекста бота.")?;
+                let context: Context = serde_json::from_str(&raw)?;
+                let mut messages = Vec::new();
+                if !context.system.is_empty() {
+                    messages.push(ChatMessage {
+                        role: "system".into(),
+                        content: context.system.clone(),
+                    });
+                }
+                messages.push(ChatMessage {
                     role: "user".into(),
-                    content: schedule.text,
-                }];
+                    content: schedule.text.clone(),
+                });
+                crate::models::check_messages(&messages)?;
+                let envelope = serde_json::to_string(&messages)?;
+                if envelope.chars().count() > 6000 {
+                    return Err("Контекст текстового профиля заполнен.".into());
+                }
                 let request = format!("schedule-{revision}-{occurrence}");
-                let id:String = tx.query_row(
-                    "INSERT INTO tasks(bot_id,chat_id,request_id,message,snapshot) VALUES(?,?,?,?,?) RETURNING task_id",
-                    params![binding.bot_id,binding.chat_id,request,serde_json::to_string(&messages)?,serde_json::to_string(&snapshot)?],
-                    |r|r.get(0),
+                let id = TaskStore::enqueue_text(
+                    &tx,
+                    binding,
+                    &request,
+                    &envelope,
+                    &profile,
+                    &context.system,
+                    context.selected_version.as_deref(),
                 )?;
-                tx.execute("INSERT INTO text_progress(task_id) VALUES(?)", [&id])?;
                 tx.commit()?;
+                let mut search = context.memory_search;
+                let revision = search.as_ref().and_then(|_| {
+                    crate::manual_memory::delivery::revision(
+                        store,
+                        binding,
+                        server.endpoint(),
+                        &schedule.model,
+                    )
+                });
                 store.dispatch_text(
                     db,
                     binding,
@@ -203,7 +242,31 @@ fn change(
                             role: "user".into(),
                             content: s.clone(),
                         }));
-                        execute(&server, &schedule.model, &messages)
+                        let mut outbound = crate::agent::registered_context(
+                            store,
+                            binding,
+                            &request,
+                            messages.clone(),
+                        )?;
+                        if let Some(options) = search
+                            .take()
+                            .filter(|_| updates.is_empty() && revision.is_some())
+                        {
+                            if let Some((_, Some(delivery))) = tauri::async_runtime::block_on(
+                                crate::manual_memory::delivery::prepare(
+                                    store,
+                                    binding,
+                                    revision.clone(),
+                                    options,
+                                    &schedule.text,
+                                ),
+                            ) {
+                                delivery
+                                    .append(&mut outbound)
+                                    .map_err(|_| "Память недоступна.")?;
+                            }
+                        }
+                        execute(&server, &schedule.model, &outbound)
                     },
                 )?;
                 return read(&store.open()?, binding);
@@ -282,14 +345,21 @@ mod tests {
             .unwrap();
         let start = DAY * 20;
         let save = || Action::Save {
+            context,
+            context: Context {
+                system: "own instruction".into(),
+                selected_version: None,
+                memory_search: None,
+            },
             minute: 60,
             text: "fixture".into(),
             server: "http://127.0.0.1:1234".into(),
             model: "fixture".into(),
         };
         let model = |_: &Server, _: &str, msg: &[ChatMessage]| {
-            assert_eq!(msg.len(), 1);
-            assert_eq!(msg[0].content, "fixture");
+            assert_eq!(msg.len(), 2);
+            assert_eq!(msg[0].content, "own instruction");
+            assert_eq!(msg[1].content, "fixture");
             Ok(crate::models::ModelReply::Answer {
                 content: "done".into(),
                 reasoning: None,

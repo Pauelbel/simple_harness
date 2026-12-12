@@ -215,6 +215,7 @@ impl TaskStore {
             next INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT(lower(hex(randomblob(16))))
         )",
         )?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_context(bot TEXT PRIMARY KEY REFERENCES text_schedules(bot) ON DELETE CASCADE, context TEXT NOT NULL)")?;
         skill_draft::ensure_catalog(&tx)?;
         tx.commit()?;
         Ok(db)
@@ -516,6 +517,37 @@ impl TaskStore {
     ) -> Result<T> {
         let mut db = self.open()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND chat_id=?2
+            AND status IN ('running','waiting_permission','approved'))",
+            params![binding.bot_id, binding.chat_id],
+            |r| r.get(0),
+        )?;
+        if active {
+            return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
+        }
+        let id = Self::enqueue_text(
+            &tx,
+            binding,
+            request_id,
+            text,
+            model,
+            system,
+            selected_version,
+        )?;
+        tx.commit()?;
+        self.dispatch_text(db, binding, id, stopped, execute)
+    }
+
+    pub(crate) fn enqueue_text(
+        tx: &rusqlite::Transaction<'_>,
+        binding: &ChatBinding,
+        request_id: &str,
+        text: &str,
+        model: &str,
+        system: &str,
+        selected_version: Option<&str>,
+    ) -> Result<String> {
         let folder: String = tx
             .query_row(
                 "SELECT primary_folder FROM registered_chats JOIN registered_bots USING(bot_id)
@@ -535,15 +567,6 @@ impl TaskStore {
             context_window: 8192,
             output_limit: 4096,
         };
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE bot_id=?1 AND chat_id=?2
-            AND status IN ('running','waiting_permission','approved'))",
-            params![binding.bot_id, binding.chat_id],
-            |r| r.get(0),
-        )?;
-        if active {
-            return Err("В этом чате уже есть активная задача. Добавьте к ней сообщение.".into());
-        }
         let mut pinned =
             Self::pin_snapshot(&tx, &serde_json::to_string(&snapshot)?, &binding.bot_id)?;
         if let Some(version) = selected_version {
@@ -564,8 +587,7 @@ impl TaskStore {
             .optional()?;
         let id = id.ok_or("Сообщение уже зарегистрировано. Повторная попытка не запущена.")?;
         tx.execute("INSERT INTO text_progress(task_id) VALUES (?1)", [&id])?;
-        tx.commit()?;
-        self.dispatch_text(db, binding, id, stopped, execute)
+        Ok(id)
     }
 
     pub(crate) fn pause_interrupted(&self) -> Result<bool> {

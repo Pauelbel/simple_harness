@@ -382,8 +382,8 @@ with db:
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
   const schedule=operation=>invoke('chat_schedule',{binding:a,operation})
   const fixed=Math.floor(Date.now()/86400000)*86400-86400
-  const saved=await schedule({action:'save',minute:0,text:'schedule fixture',model:'fixture',server})
-  await assert.rejects(schedule({action:'save',minute:0,text:'fixture',model:'fixture',server:'https://example.invalid'}))
+  const saved=await schedule({action:'save',context:{system:'schedule instruction'},minute:0,text:'schedule fixture',model:'fixture',server})
+  await assert.rejects(schedule({action:'save',context:{system:'schedule instruction'},minute:0,text:'fixture',model:'fixture',server:'https://example.invalid'}))
   const testState=new DatabaseSync(db)
   testState.prepare('UPDATE text_schedules SET next=? WHERE bot=?').run(fixed-86400,a.botId)
   assert.equal(await invoke('schedule-screen'),true)
@@ -865,6 +865,25 @@ with db:
   const actual=arrivals.at(-1).body
   assert.deepEqual(memoryRows(actual).map(m=>JSON.parse(m.content)),[{local_memory:[corrected]}])
   assert.ok(actual.messages.every(m=>m.role!=='system'||!m.content.includes(corrected)) && !actual.tools?.length)
+  await memory(b,{kind:'add',text:'Палитра чужого бота: охра'})
+  const scheduledOwner=await schedule({action:'save',minute:0,text:'палитра',model:'fixture',server,
+    context:{system:'schedule owner instruction',selectedVersion:approved,memorySearch:searchOptions}})
+  const clockDb=new DatabaseSync(db)
+  try {
+    const day=Math.floor(Date.now()/86400000)*86400
+    clockDb.prepare('UPDATE text_schedules SET next=? WHERE bot=?').run(day,a.botId)
+    const confirm={action:'confirm',occurrence:day,revision:scheduledOwner.revision}
+    const before=arrivals.length
+    await schedule(confirm)
+    await assert.rejects(schedule(confirm))
+    assert.equal(arrivals.length,before+1)
+    const outbound=arrivals.at(-1).body
+    assert.ok(outbound.messages[0].content.includes('schedule owner instruction'))
+    assert.deepEqual(memoryRows(outbound).map(m=>JSON.parse(m.content)),[{local_memory:[corrected]}])
+    assert.deepEqual(docsFor('палитра').at(-1),[firstBody])
+    assert.ok(!JSON.stringify(outbound).includes('FOREIGN_SKILL_FIXTURE') && !outbound.tools?.length)
+    await schedule({action:'disable',revision:scheduledOwner.revision})
+  } finally {clockDb.close()}
   const stored=new DatabaseSync(db,{readOnly:true})
   assert.ok(!stored.prepare('SELECT message FROM tasks WHERE request_id=?').get(sentId).message.includes(corrected))
   stored.close()

@@ -228,14 +228,13 @@ pub fn chat_recovery_detail(
 }
 
 // Build a fresh outbound copy for every attempt. The stored conversation never contains the document.
-fn registered_context(
-    app: &AppHandle,
+pub(crate) fn registered_context(
+    store: &crate::task_store::TaskStore,
     binding: &crate::task_store::ChatBinding,
     request: &str,
     mut messages: Vec<ChatMessage>,
 ) -> Result<Vec<ChatMessage>, String> {
-    let body = app
-        .state::<crate::task_store::TaskStore>()
+    let body = store
         .pinned_skill_body(binding, request)
         .map_err(|e| e.to_string())?;
     if let Some(body) = body {
@@ -290,6 +289,9 @@ pub async fn chat_registered_recover(
                         content: content.clone(),
                     }));
                     if request.starts_with("schedule-") || request.starts_with("consult-") {
+                        if request.starts_with("schedule-") {
+                            messages = registered_context(&store, &binding, &request, messages)?;
+                        }
                         return tauri::async_runtime::block_on(request_with_messages(
                             ModelAction::Reply,
                             &server,
@@ -303,7 +305,7 @@ pub async fn chat_registered_recover(
                         &app,
                         server,
                         Some(model),
-                        registered_context(&app, &binding, &request, messages)?,
+                        registered_context(&store, &binding, &request, messages)?,
                         vec![],
                         None,
                         Some(&run),
@@ -421,7 +423,7 @@ pub async fn chat_registered_text(
                         &app,
                         crate::models::server::Server::local(server.endpoint())?,
                         Some(model.clone()),
-                        registered_context(&app, &binding, &request_id, messages.clone())?,
+                        registered_context(&store, &binding, &request_id, messages.clone())?,
                         vec![],
                         None,
                         Some(&run),

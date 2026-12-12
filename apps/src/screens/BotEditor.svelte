@@ -3,15 +3,17 @@
   import { invoke, isTauri } from '@tauri-apps/api/core'
   import BotAvatarPicker from './BotAvatarPicker.svelte'
   import { defaultAvatar, validAvatar, type BotAvatar } from '../lib/bot-avatar'
+  import { instructions } from "../lib/dialogues.svelte"
   import BotSchedule from './BotSchedule.svelte'
   import BotActivity from './BotActivity.svelte'
   import BotFileSettings from './BotFileSettings.svelte'
   import { budgetFor, type BudgetTuning } from '../lib/context-budget'
   import type { Bot, BotFields } from '../lib/bot-history'
   import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
-  let {save, library, bots}: {save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary; bots:Bot[]} = $props()
+  let {save, library, bots,systemPrompt}: {systemPrompt:string;save:(fields:BotFields, id?:string, model?:string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning)=>Promise<void>; library:ModelLibrary; bots:Bot[]} = $props()
   let dialog: HTMLDialogElement
   let editing = $state<string>()
+  const owner=$derived(bots.find(b=>b.id===editing))
   let consultantId=$state('')
   let proposal=$state(''), original=$state(''), proposing=$state(false)
   let versions=$state<string[]>([])
@@ -61,6 +63,10 @@
     await tick()
     dialog.showModal()
     dialog.scrollTop = 0
+  }
+  function scheduleMemory(owner:Bot){
+    const budget=budgetFor(owner.contextWindow,owner.providerWindow,owner.tuning)
+    return {provider:library.embedding ? {server:library.embedding.server,model:library.embedding.model}:null,memoryLimit:budget.memoryLimit,inputLimit:budget.maximum}
   }
   let saving = $state(false)
   async function editDependencyMode(automatic:boolean) {
@@ -119,7 +125,10 @@
               {/if}
               {#each versions as version,i}<details><summary>Версия {i+1}</summary><pre>{version}</pre></details>{/each}
             </details>
-            {#if registeredChat}{#key opening}<BotSchedule bot={editing} chat={registeredChat} profile={model ? library.saved.find(p => modelId(p) === model) : library.selected}/>{/key}{/if}
+            {#if registeredChat && owner}{#key opening}
+              <BotSchedule bot={owner.id} chat={registeredChat} profile={owner.modelId ? library.saved.find(p=>modelId(p)===owner.modelId) : library.selected}
+                system={instructions(systemPrompt,owner.description)} memorySearch={owner.memoryEnabled ? scheduleMemory(owner) : undefined}/>
+            {/key}{/if}
             {#if registeredChat}{#key opening}<BotActivity bot={editing} chat={registeredChat}/>{/key}{/if}
             <fieldset>
               <legend>Установка пакетов (pip)</legend>
