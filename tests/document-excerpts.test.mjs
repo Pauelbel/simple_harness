@@ -20,3 +20,35 @@ test('unsupported files, binary bytes, unmatched questions and whole-document ma
   for(const file of [new File(['alpha'],'x.pdf'),new File(['alpha'],'x.txt'),new File(['alpha\x00'],'x.md'),new File([new Uint8Array([0xff])],'x.txt'),new File(['other text'],'x.txt')])
     await assert.rejects(selectExcerpts(file,'alpha'))
 })
+
+test('PDF extension and renamed PDF header stop before passage selection',async()=>{
+  const streams=['(irrelevant) Tj','(late quartz) Tj']
+  const objects=[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    ...[5,6].map(id=>'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 7 0 R >> >> /Contents '+id+' 0 R >>'),
+    ...streams.map(s=>{
+      const content='BT /F1 10 Tf '+s+' ET'
+      return '<< /Length '+content.length+' >>\nstream\n'+content+'\nendstream'
+    }),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  ]
+  let pdf='%PDF-1.4\n'
+  const offsets=[]
+  for(const obj of objects){
+    offsets.push(pdf.length)
+    pdf+=offsets.length+' 0 obj\n'+obj+'\nendobj\n'
+  }
+  pdf+='%'+'.'.repeat(40000)+'\n'
+  const xref=pdf.length
+  pdf+='xref\n0 8\n0000000000 65535 f \n'+offsets.map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')
+  pdf+='trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF'
+  for(const [name,expected] of [['source.PDF',[]],['source.md',[[0,32768]]]]){
+    const file=new File([pdf],name)
+    const reads=[]
+    const slice=file.slice.bind(file)
+    file.slice=(start,end)=>{reads.push([start,end]);return slice(start,end)}
+    await assert.rejects(selectExcerpts(file,'quartz'),/Чтение PDF пока недоступно/)
+    assert.deepEqual(reads,expected)
+  }
+})
