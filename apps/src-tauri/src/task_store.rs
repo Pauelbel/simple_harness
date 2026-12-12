@@ -258,6 +258,12 @@ impl TaskStore {
         )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_context(bot TEXT PRIMARY KEY REFERENCES text_schedules(bot) ON DELETE CASCADE, context TEXT NOT NULL)")?;
         tx.execute_batch(include_str!("task_timing.sql"))?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS consultation_links(
+            source_task TEXT PRIMARY KEY REFERENCES tasks(task_id),
+            advice_task TEXT UNIQUE NOT NULL REFERENCES tasks(task_id),
+            consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)))",
+        )?;
         tx.execute_batch(include_str!("text_limits.sql"))?;
         tx.execute_batch(include_str!("token_usage.sql"))?;
         tx.execute_batch(include_str!("script_draft.sql"))?;

@@ -397,7 +397,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
           try {
             const advice=await invoke<Answer|null>('chat_text_consultation',{source:{botId:owner.id,chatId:chat.id},
               consultant:{botId:consultant.id,chatId:consultant.registeredChatId},failedRequest:runId,server:selected.server,model:selected.model})
-            if(advice)chat.lastRun.detail += ' · Совет консультанта: '+advice.content
+            if(advice)chat.lastRun.detail += ' · Совет консультанта: '+advice.content+' · Нажмите «Продолжить задачу», чтобы использовать совет.'
           } catch { chat.lastRun.detail += ' · Совет консультанта недоступен.' }
         }
       }

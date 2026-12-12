@@ -68,6 +68,10 @@ const model=createServer(async(req,res)=>{
   }
   if(prompt==='повторпалитры')return
   if(prompt==='slot holder'||prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
+  if(prompt==='fail' && body.messages.some(m=>m.role==='user' && m.content.startsWith('{"consultant_reference":'))){
+    res.end(JSON.stringify({choices:[{message:{content:'fixture continued'}}]}))
+    return
+  }
   if(prompt==='fail'){res.writeHead(503);res.end();return}
   res.setHeader('content-type','application/json')
   res.end(JSON.stringify({choices:[{message:{content:'fixture '+prompt}}]}))
@@ -363,10 +367,19 @@ with db:
   await assert.rejects(send(a,'fail'))
   await assert.rejects(send(a,'fail',failed))
   const advisor={source:a,consultant:b,failedRequest:failed,server,model:'fixture'}
-  assert.ok((await invoke('chat_text_consultation',advisor)).content)
+  const recommendation=(await invoke('chat_text_consultation',advisor)).content
+  assert.ok(recommendation)
   assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
   assert.equal(arrivals.at(-1).body.tools,undefined)
-  await assert.rejects(invoke('chat_text_consultation',advisor))
+  assert.equal(await invoke('chat_text_consultation',advisor),null)
+  const next={binding:a,request:failed,resume:true}
+  await assert.rejects(invoke('chat_registered_recover',{...next,binding:b}))
+  assert.equal((await invoke('chat_registered_recover',next)).content,'fixture continued')
+  const continuation=arrivals.at(-1).body
+  assert.deepEqual(continuation.messages.filter(m=>m.content.startsWith('{"consultant_reference":')).map(m=>JSON.parse(m.content)),[{consultant_reference:recommendation}])
+  assert.equal(continuation.tools,undefined)
+  await assert.rejects(invoke('chat_registered_recover',next))
+  await invoke('chat_acknowledge_result',{binding:a,request:failed})
   await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
     console.log('PASS: installed consultant advice and duplicate rejection')
   }
