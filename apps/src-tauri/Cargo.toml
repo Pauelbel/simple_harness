@@ -30,6 +30,7 @@ tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2.5"
 rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1"
 base64 = { version = '0.23', optional = true }
 reqwest = { version = '0.13', default-features = false, features = ['rustls-no-provider', 'json'], optional = true }
 ring = { version = '0.17', optional = true }

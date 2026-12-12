@@ -61,7 +61,20 @@ async function startTest(){
  async function dispatch({id,cmd,args}){
    try {
      let value
-     if(cmd==='skill-screen'){
+     if(cmd==='memory-screen'){
+       document.querySelector('nav button[aria-label="Память"]').click()
+       await Promise.resolve()
+       const toggle=document.querySelector('.memory-toggle input')
+       if(!toggle.checked)toggle.click()
+       value=true
+     }else if(cmd==='memory-query'){
+       const input=document.querySelector('section input[type=search]')
+       input.value=args.query
+       input.dispatchEvent(new Event('input',{bubbles:true}))
+       await Promise.resolve()
+       input.form.requestSubmit()
+       value=true
+     }else if(cmd==='skill-screen'){
        document.querySelector('nav button[aria-label="Навыки"]').click()
        value=true
      }else if(cmd==='skill-button'){
@@ -345,6 +358,10 @@ with db:
   assert.equal(await held,'fixture continue')
   assert.deepEqual(arrivals.at(-1).body.messages.slice(-2).map(x=>x.content),['hold','continue'])
   const sibling=await invoke('chat_register_sibling',{existing:a})
+  const memory=(binding,operation)=>invoke('chat_manual_bot_memory',{binding,operation})
+  await memory(sibling,{kind:'add',text:'Фиолетовая папка'})
+  assert.deepEqual(await memory(b,{kind:'search',query:'папка'}),[])
+  await assert.rejects(memory({...b,chatId:sibling.chatId},{kind:'search',query:''}))
   await assert.rejects(send({...a,chatId:b.chatId},'foreign'))
   const first=send(a,'A1')
   await until(()=>arrivals.some(x=>x.prompt==='A1'))
@@ -469,6 +486,18 @@ with db:
   }
   console.log('PASS: saved exact task',pendingSave.parent,'and audited every loopback request:',arrivals.length)
   audit.close()
+  const [fact]=await memory(a,{kind:'search',query:'папка'})
+  assert.equal(fact.chat,sibling.chatId)
+  await invoke('memory-screen')
+  await invoke('memory-query',{query:'папка'})
+  await visible('Фиолетовая папка')
+  capture('manual-memory')
+  await memory(a,{kind:'edit',id:fact.id,text:'Зелёный каталог'})
+  assert.deepEqual(await memory(sibling,{kind:'search',query:'папка'}),[])
+  assert.equal((await memory(sibling,{kind:'search',query:'каталог'}))[0].id,fact.id)
+  await memory(sibling,{kind:'delete',id:fact.id})
+  assert.deepEqual(await memory(a,{kind:'search',query:'каталог'}),[])
+  console.log('PASS: isolated manual memory, sibling chat, restart, full-text search, edit and delete')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

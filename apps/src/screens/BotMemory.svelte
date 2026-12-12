@@ -1,33 +1,68 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import { invoke } from '@tauri-apps/api/core'
   import type { Bot } from '../lib/bot-history'
   import type { BotMemory } from '../lib/bot-memory.svelte'
   import type { MemoryEntry } from '../lib/bot-memory-store'
   import { maxMemoryText } from '../lib/bot-memory-extraction'
-  let {bot, memory, toggle, openSource}:{
-    bot:Bot|undefined; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
+  let {bot, memory, toggle, openSource, chatId}:{
+    bot:Bot|undefined; chatId?:string; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
   }=$props()
-  let editing=$state<MemoryEntry>()
+  type DisplayEntry = Pick<MemoryEntry,'id'|'text'> & {changedAt?:number; source?:{chat:string}}
+  let editing=$state<DisplayEntry>()
   let text=$state('')
   let error=$state('')
   let dialog:HTMLDialogElement
-  const entries=$derived(memory.entries(bot))
-  $effect(()=>{ const owner = bot; if(owner?.memoryEnabled) untrack(()=>memory.load(owner)) })
+  let manual=$state<DisplayEntry[]>([])
+  let query=$state('')
+  let busy=$state(false)
+  let request=0
+  const registered=$derived(!!bot?.registeredChatId)
+  const entries=$derived(registered ? manual : memory.entries(bot))
+  function call(operation: Record<string,string>) {
+    return invoke<{id:string;text:string;chat:string}[]>('chat_manual_bot_memory',{
+      binding:{botId:bot?.id,chatId:chatId ?? bot?.registeredChatId},operation
+    })
+  }
+  async function search() {
+    const version=++request
+    try {
+      const rows=await call({kind:'search',query})
+      if(version===request) {
+        manual=rows.map(row=>({id:row.id,text:row.text,source:{chat:row.chat}}))
+        error=''
+      }
+    } catch(e) { if(version===request) { manual=[]; error=String(e) } }
+  }
+  $effect(()=>{
+    const owner=bot
+    if(owner?.memoryEnabled) untrack(()=>owner.registeredChatId ? void search() : memory.load(owner))
+  })
   function update(value:boolean) {
     if (!bot) return
     try { toggle(bot.id,value); error='' }
     catch (e) { error=String(e) }
   }
-  function edit(entry:MemoryEntry) {
+  function edit(entry?:DisplayEntry) {
     editing=entry
-    text=entry.text
+    text=entry?.text ?? ''
     error=''
     dialog.showModal()
   }
-  function save(remove=false) {
-    if (!bot || !editing) return
-    try { memory.change(bot,editing.id,remove?undefined:text); dialog.close(); error='' }
+  async function save(remove=false) {
+    if (!bot?.memoryEnabled || busy) return
+    busy=true
+    try {
+      if(registered) {
+        await call(editing ? (remove ? {kind:'delete',id:editing.id} : {kind:'edit',id:editing.id,text}) : {kind:'add',text})
+        dialog.close()
+        await search()
+      } else if(editing) {
+        memory.change(bot,editing.id,remove?undefined:text); dialog.close(); error=''
+      }
+    }
     catch (e) { error=String(e) }
+    finally { busy=false }
   }
 </script>
 
@@ -35,22 +70,30 @@
   {#if bot}
     <h2>Память: {bot.title}</h2>
     <label class="memory-toggle"><input type="checkbox" role="switch" checked={bot.memoryEnabled}
-      onchange={e=>update(e.currentTarget.checked)} /> Запоминать между чатами</label>
+      onchange={e=>update(e.currentTarget.checked)} /> {registered ? 'Ручная память между чатами' : 'Запоминать между чатами'}</label>
     {#if error}<p role="alert">{error}</p>{/if}
     {#if bot.memoryEnabled}
-      <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
+      {#if registered}
+        <form onsubmit={e=>{e.preventDefault();void search()}}>
+          <label>Поиск по записям<input class="control-field" bind:value={query} maxlength="1024" type="search" /></label>
+          <button class="button">Найти</button>
+          <button type="button" class="button" onclick={()=>edit()}>Добавить запись</button>
+        </form>
+      {:else}
+        <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
+      {/if}
       {#if memory.error(bot)}<p role="alert">{memory.error(bot)}</p>{/if}
       {#each entries as entry (entry.id)}
         <div class="memory-entry">
           <button type="button" class="collection-row" onclick={()=>edit(entry)}>{entry.text}</button>
-          <small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>
+          {#if entry.changedAt}<small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>{/if}
           {#if entry.source}
             {@const source=entry.source}
             <button type="button" class="button" onclick={()=>openSource(source.chat)}>Открыть источник</button>
           {/if}
         </div>
       {:else}
-        <p class="hint">Записей пока нет.</p>
+        <p class="hint">{registered && query ? 'Совпадений нет.' : 'Записей пока нет.'}</p>
       {/each}
     {:else}
       <p class="hint">Память выключена. Записи не добавляются в запрос и не обновляются.</p>
@@ -64,9 +107,9 @@
     <h2>Запись памяти</h2>
     <label>Факт<textarea class="control-field" rows="8" bind:value={text} maxlength={maxMemoryText} required></textarea></label>
     {#if error}<p role="alert">{error}</p>{/if}
-    <footer><button type="button" class="button danger" onclick={()=>save(true)}>Удалить факт</button>
+    <footer>{#if editing}<button type="button" disabled={busy} class="button danger" onclick={()=>save(true)}>Удалить факт</button>{/if}
       <button type="button" class="button" onclick={()=>dialog.close()}>Отмена</button>
-      <button type="submit" class="button">Сохранить факт</button></footer>
+      <button type="submit" disabled={busy} class="button">Сохранить факт</button></footer>
   </form>
 </dialog>
 <style>

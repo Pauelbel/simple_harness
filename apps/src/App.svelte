@@ -316,7 +316,7 @@
           {/each}
         </nav>
         {#if memoryOwner}
-          {#key memoryOwner.id}<BotMemory bot={memoryOwner} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>{/key}
+          {#key memoryOwner.id}<BotMemory chatId={chat.active.botId === memoryOwner.id ? chat.active.id : undefined} bot={memoryOwner} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>{/key}
         {:else}
           <Memory {memory}/>
         {/if}

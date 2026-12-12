@@ -99,6 +99,16 @@ mod task_save;
 pub use task_save::SaveCall;
 
 impl TaskStore {
+    pub(crate) fn memory_path(&self, binding: &ChatBinding) -> Result<PathBuf> {
+        let owner: String = self.open()?.query_row(
+            "SELECT bot_id FROM registered_chats JOIN registered_bots USING(bot_id) WHERE chat_id=?1 AND bot_id=?2",
+            params![binding.chat_id, binding.bot_id],
+            |row| row.get(0),
+        )?;
+        let owner = uuid::Uuid::parse_str(&owner)?;
+        Ok(self.0.with_file_name(format!("memory-{owner}.sqlite3")))
+    }
+
     pub fn in_app_data(directory: PathBuf) -> Self {
         Self(directory.join("bot-tasks.sqlite3"))
     }

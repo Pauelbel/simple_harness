@@ -2373,6 +2373,7 @@ name = "my-simple-ai"
 version = "1.8.2"
 dependencies = [
  "base64 0.23.1",
+ "regex",
  "reqwest",
  "ring",
  "rusqlite",

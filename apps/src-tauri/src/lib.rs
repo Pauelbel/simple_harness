@@ -23,6 +23,8 @@ mod platform;
 mod settings;
 mod storage;
 pub mod task_store;
+#[cfg(all(windows, feature = "extensions"))]
+mod manual_memory;
 #[cfg(feature = "extensions")]
 mod transport;
 mod updates;
@@ -146,6 +148,8 @@ pub fn run() {
                     bot_files::chat_edit_dependency_mode,
                     #[cfg(windows)]
                     bot_files::chat_register_sibling,
+                    #[cfg(windows)]
+                    manual_memory::chat_manual_bot_memory,
                     #[cfg(windows)]
                     bot_files::chat_save_file_policy,
                     #[cfg(windows)]
