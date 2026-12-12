@@ -43,20 +43,28 @@ class OutputFile:
 
 
 def main():
-    request = json.load(sys.stdin.buffer)
+    # Rust emits an escaped JSON frame for at most 16 KiB each of code and input.
+    frame = sys.stdin.buffer.read(256 * 1024 + 1)
+    if len(frame) > 256 * 1024:
+        raise ValueError("worker frame too large")
+    request = json.loads(frame)
+    if (not isinstance(request, dict) or set(request) - {"code", "input", "output"}
+            or any(not isinstance(request.get(key), str)
+                   or len(request[key].encode("utf-8")) > 16384 for key in ("code", "input"))):
+        raise ValueError("invalid worker request")
     stage = Path(sys.argv[1])
     packages = stage / "packages"
-    wheels = sorted(packages.glob("*.whl"))
+    if packages.exists() and any(packages.iterdir()):
+        raise ValueError("verified dependency manifest required")
     grants = [Grant(str(stage / "inputs"), "/project")]
-    if wheels:
-        grants.append(Grant(str(packages), "/.venv"))
     output = OutputFile(request["output"]) if request.get("output") else None
     result = run(
         ["-c", request["code"]],
+        root=False, env={},
         stdin=request["input"].encode("utf-8"),
         grants=grants,
         mounts=[Mount(output, "/output", writable=True)] if output else [],
-        import_path=["/.venv/" + wheel.name for wheel in wheels],
+        import_path=[],
         deadline_s=20, fuel=5_000_000_000,
         memory_bytes=384 * 1024 * 1024, output_bytes=4096,
         cache_dir=sys.argv[2],

@@ -17,14 +17,8 @@ pub async fn chat_read_queue_report(
         let count:u32=db.query_row("SELECT count(*) FROM tasks WHERE bot_id=?",[&binding.bot_id],|r|r.get(0)).map_err(|_|"Журнал недоступен.")?;
         let runtime=app.path().resource_dir().map_err(|_|"Компонент браузера недоступен.")?.join("browser-report");
         let profile=directory.with_file_name(format!("browser-report-{owner}"));
-        let mut command=std::process::Command::new(runtime.join("node.exe"));
-        command.env_clear().current_dir(&runtime).arg("report.cjs").arg(profile).arg(count.to_string()).creation_flags(0x08000000);
-        for key in ["SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","TEMP","TMP","LOCALAPPDATA","APPDATA","PROGRAMDATA","USERPROFILE"]{
-            if let Some(value)=std::env::var_os(key){command.env(key,value);}
-        }
-        if let Some(root)=std::env::var_os("SystemRoot") {
-            command.env("PATH",std::path::Path::new(&root).join("System32"));
-        }
+        let mut command=offline_helper(&runtime,&profile);
+        command.arg(count.to_string());
         let result=command.output().map_err(|_|"Не удалось запустить браузер отчёта.")?;
         match result.status.code() {
             Some(0) if result.stdout == count.to_string().as_bytes() => {}
@@ -43,7 +37,22 @@ pub async fn chat_read_queue_report(
     }).await.map_err(|_|"Чтение отчёта прервано.")?
 }
 
+fn offline_helper(runtime:&std::path::Path,profile:&std::path::Path)->std::process::Command {
+    let mut command=std::process::Command::new(runtime.join("node.exe"));
+        command.env_clear().current_dir(&runtime).arg("report.cjs").arg(profile).creation_flags(0x08000000);
+        for key in ["SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","TEMP","TMP","LOCALAPPDATA","APPDATA","PROGRAMDATA","USERPROFILE"]{
+            if let Some(value)=std::env::var_os(key){command.env(key,value);}
+        }
+        if let Some(root)=std::env::var_os("SystemRoot") {
+            command.env("PATH",std::path::Path::new(&root).join("System32"));
+        }
+    command
+}
+
 // No command registration or packaged entry point until native acceptance.
 #[cfg(test)]
 #[path = "browser_text_fixture.rs"]
 mod browser_text_fixture;
+
+#[path = "browser_page.rs"]
+pub(crate) mod browser_page;

@@ -358,6 +358,7 @@ pub(super) fn execute(
 ) -> Result<String, String> {
     let call: Call = serde_json::from_value(raw)
         .map_err(|_| "Неизвестный инструмент или неверные аргументы.")?;
+    call.check_runtime_gate()?;
     let path = clean(call.path())?;
     let service = app.state::<Service>();
     let check = || {

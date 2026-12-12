@@ -187,10 +187,16 @@ pub(super) fn run(
     permitted: &dyn Fn(&Path) -> bool,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(String, Option<Vec<u8>>), String> {
+    run_with_runtime(&home(app)?,project,code,input,files,output,permitted,stopped)
+}
+
+fn run_with_runtime(
+    runtime: &Path, project: &Path, code: &str, input: &str, files: &[String],
+    output: Option<&str>, permitted: &dyn Fn(&Path)->bool, stopped: &dyn Fn()->bool,
+) -> Result<(String,Option<Vec<u8>>),String> {
     if code.is_empty() || code.len() > 16_384 || input.len() > 16_384 {
         return Err("Код и вход ограничены 16 КиБ каждый.".into());
     }
-    let runtime = home(app)?;
     if !runtime.join("python.exe").is_file() {
         return Err(
             "Сначала вызови prepare_python для установки среды с согласия пользователя.".into(),
@@ -224,13 +230,16 @@ pub(super) fn run(
             .checked_sub(size)
             .ok_or("Суммарный размер входных файлов превышает 16 МиБ.")?;
     }
-    let mut child = Command::new(runtime.join("python.exe"))
-        .current_dir(&runtime)
+    if stopped() { return Err("Выполнение Python остановлено.".into()); }
+    let mut command=Command::new(runtime.join("python.exe"));
+    command.env_clear();
+    for name in ["SystemRoot","WINDIR","TEMP","TMP"] {
+        if let Some(value)=std::env::var_os(name) {command.env(name,value);}
+    }
+    let mut child = command.current_dir(runtime)
         .args(["-I", "-S", "-B", "-c", WORKER])
         .arg(stage.path())
-        .arg(runtime.join("cache"))
-        .env_remove("WASI_PYTHON_CACHE")
-        .env_remove("WASI_PYTHON_ARTIFACTS")
+        .arg(stage.path().join("cache"))
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -238,11 +247,8 @@ pub(super) fn run(
         .spawn()
         .map_err(|_| "Не удалось открыть Python.")?;
     let mut stdin = child.stdin.take().unwrap();
-    let written = serde_json::to_writer(
-        &mut stdin,
-        &json!({"code":code,"input":input,"output":output}),
-    );
-    drop(stdin);
+    let frame = json!({"code":code,"input":input,"output":output});
+    let writer = thread::spawn(move || serde_json::to_writer(&mut stdin, &frame));
     let stdout = child.stdout.take().unwrap();
     let reader = thread::spawn(move || {
         let mut data = Vec::new();
@@ -250,7 +256,7 @@ pub(super) fn run(
     });
     let deadline = Instant::now() + Duration::from_secs(120);
     let done = loop {
-        if written.is_err() || stopped() || Instant::now() >= deadline {
+        if stopped() || Instant::now() >= deadline {
             break false;
         }
         match child.try_wait() {
@@ -263,12 +269,13 @@ pub(super) fn run(
         let _ = child.kill();
     }
     let _ = child.wait();
+    let written = writer.join().ok().and_then(Result::ok).is_some();
     let data = reader
         .join()
         .ok()
         .and_then(Result::ok)
         .ok_or("Не удалось прочитать результат Python.")?;
-    if !done {
+    if !done || !written || stopped() {
         return Err("Выполнение Python остановлено или среда недоступна.".into());
     }
     let result: Value =
@@ -287,4 +294,97 @@ pub(super) fn run(
         })
         .transpose()?;
     Ok((result.to_string(), bytes))
+}
+
+// Native acceptance only. The reviewed draft stays in managed storage. This
+// contract grants no guest filesystem, package, output-file or network access.
+#[cfg(test)]
+fn review_managed_script(
+    app: &AppHandle,
+    binding: &crate::task_store::ChatBinding,
+    task: &str,
+    attempt: i64,
+    input: &Value,
+    confirm: impl FnOnce(&Path, &str, &str, &Value) -> bool,
+    stopped: impl Fn() -> bool,
+) -> Result<Value, String> {
+    use super::folder_preparation::{prepare, Mode};
+    use crate::task_store::TaskStore;
+    reviewed_worker(&app.state::<TaskStore>(),binding,task,attempt,&home(app)?,input,
+        ||prepare(app,binding,task,Mode::ReadOnly).map(|f|f.directory),confirm,stopped)
+}
+
+#[cfg(test)]
+pub(super) fn reviewed_worker(
+    store:&crate::task_store::TaskStore, binding:&crate::task_store::ChatBinding, task:&str,
+    attempt:i64, runtime:&Path, input:&Value, folder:impl Fn()->Result<PathBuf,String>,
+    confirm:impl FnOnce(&Path,&str,&str,&Value)->bool, stopped:impl Fn()->bool,
+)->Result<Value,String>{
+    let current = || -> Result<(PathBuf, String, String), String> {
+        if stopped() { return Err("Задача остановлена.".into()); }
+        let db=store.open().map_err(|_| "Очередь недоступна.")?;
+        let active:bool=db.query_row(include_str!("../current_host_attempt.sql"),
+            rusqlite::params![binding.bot_id,binding.chat_id,task,attempt],|r|r.get(0))
+            .map_err(|_| "Очередь недоступна.")?;
+        if !active {return Err("Попытка задачи устарела.".into());}
+        let folder=folder()?;
+        let body=crate::script_draft::read_draft(&db,binding,true)?;
+        let header=body.lines().next().and_then(|line|line.strip_prefix("# script-contract: "))
+            .ok_or("Нет декларации.")?;
+        let contract:Value=serde_json::from_str(header).map_err(|_|"Неверная декларация.")?;
+        if !contract["dependencies"].as_object().is_some_and(|deps|deps.is_empty()) {
+            return Err("Для зависимостей нет подтверждённого набора.".into());
+        }
+        let digest=hex_digest(body.as_bytes());
+        Ok((folder,body,digest))
+    };
+    let input_text=serde_json::to_string(input).map_err(|_| "Неверный вход.")?;
+    if input_text.len()>16384 {return Err("Вход превышает 16 КиБ.".into());}
+    let (folder,body,digest)=verify_review(&current,|p,b,d|confirm(p,b,d,input),&stopped)?;
+    let header=body.lines().next().and_then(|line|line.strip_prefix("# script-contract: "))
+        .ok_or("Нет декларации.")?;
+    let contract:Value=serde_json::from_str(header).map_err(|_|"Неверная декларация.")?;
+    if !schema_type(input,&contract["input_schema"]) {return Err("Неверный тип входа.".into());}
+    // Empty permissions: never copy project files or packages and never publish a file.
+    let (response,_)=run_with_runtime(runtime,&folder,&body,&input_text,&[],None,&|_|false,&stopped)?;
+    if current()? != (folder,body,digest) {
+        return Err("Полномочия или версия изменились во время запуска.".into());
+    }
+    managed_output(&response,&contract["output_schema"])
+}
+
+#[cfg(test)]
+fn schema_type(value:&Value,schema:&Value)->bool {
+    match schema["type"].as_str() {
+        Some("object")=>value.is_object(), Some("array")=>value.is_array(),
+        Some("string")=>value.is_string(), Some("boolean")=>value.is_boolean(),
+        Some("integer")=>value.is_i64() || value.is_u64(), Some("number")=>value.is_number(),
+        Some("null")=>value.is_null(), _=>false,
+    }
+}
+
+#[cfg(test)]
+fn managed_output(response:&str,schema:&Value)->Result<Value,String> {
+    let result:Value=serde_json::from_str(response).map_err(|_|"Неверный ответ среды.")?;
+    if result["ok"]!=true || result["truncated"]!=json!([false,false]) {
+        return Err("Ответ неполный.".into());
+    }
+    let output=serde_json::from_str(result["stdout"].as_str().ok_or("Нет вывода.")?)
+        .map_err(|_|"Ожидался вывод JSON.")?;
+    if !schema_type(&output,schema) {return Err("Неверный тип результата.".into());}
+    Ok(output)
+}
+
+#[cfg(test)]
+fn verify_review(
+    current: impl Fn() -> Result<(PathBuf,String,String),String>,
+    confirm: impl FnOnce(&Path,&str,&str) -> bool,
+    stopped: impl Fn() -> bool,
+) -> Result<(PathBuf,String,String),String> {
+    if stopped() { return Err("Задача остановлена.".into()); }
+    let reviewed=current()?;
+    if !confirm(&reviewed.0,&reviewed.1,&reviewed.2) || stopped() || current()? != reviewed || stopped() {
+        return Err("Нет действующего подтверждения версии скрипта.".into());
+    }
+    Ok(reviewed)
 }

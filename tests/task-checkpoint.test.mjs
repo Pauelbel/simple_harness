@@ -19,7 +19,11 @@ test('task details show only the recorded checkpoint on its own row',async t=>{
   await page.evaluate(async()=>{
     const {default:Component}=await import('/src/screens/BotActivity.svelte')
     const {mount}=await import('/node_modules/.vite/deps/svelte.js')
-    window.__TAURI_INTERNALS__={invoke:async(command)=>{
+    window.__TAURI_INTERNALS__={invoke:async(command,payload)=>{
+      if(command==='chat_read_page_snapshot'){
+        window.pageSnapshotRequest=payload
+        return window.snapshotApproved?'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCJcAAAAASUVORK5CYII=':null
+      }
       if(command==='chat_open_save_requests')return [
         {bot:'owner',chat:'sibling',position:1,request:5,attempt:2,decided:!!window.decision},
         {bot:'foreign',chat:'private-marker',position:9,request:6,attempt:1}]
@@ -45,4 +49,17 @@ test('task details show only the recorded checkpoint on its own row',async t=>{
   await page.getByText('Подробности задачи № 2',{exact:true}).click()
   assert.equal(await page.getByText(/Последняя контрольная точка/).count(),1)
   assert.ok(!(await page.locator('main').innerText()).includes('private-marker'))
+  await page.getByText('Снимок HTTPS-страницы',{exact:true}).click()
+  await page.getByLabel('HTTPS-адрес').fill('https://example.test/guide.txt')
+  await page.getByLabel('Зачем открыть').fill('Прочитать справку')
+  assert.equal(await page.evaluate(()=>window.pageSnapshotRequest),undefined)
+  await page.getByRole('button',{name:'Запросить снимок'}).click()
+  await page.getByText('Чтение отменено.').waitFor()
+  assert.equal(await page.getByRole('img',{name:'Офлайн-снимок страницы'}).count(),0)
+  assert.deepEqual(await page.evaluate(()=>window.pageSnapshotRequest),{
+    binding:{botId:'owner',chatId:'chat-a'},address:'https://example.test/guide.txt',goal:'Прочитать справку',
+  })
+  await page.evaluate(()=>{window.snapshotApproved=true})
+  await page.getByRole('button',{name:'Запросить снимок'}).click()
+  assert.match(await page.getByRole('img',{name:'Офлайн-снимок страницы'}).getAttribute('src'),/^data:image\/png;base64,/)
 })

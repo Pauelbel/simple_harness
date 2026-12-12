@@ -60,3 +60,18 @@ test('installed report entry point rejects an address before loading the browser
     return true
   })
 })
+
+test('offline snapshot rejects oversized or invalid UTF-8 before Edge loads',async()=>{
+  const {spawn}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
+  const helper=fileURLToPath(new URL('../apps/src-tauri/browser-report.cjs',import.meta.url))
+  for(const data of [Buffer.alloc(4097,65),Buffer.from([255]),Buffer.from([0]),Buffer.alloc(0)]){
+    const child=spawn(process.execPath,[helper,'unused-fixture-profile','--snapshot'])
+    const output=[]
+    child.stdout.on('data',chunk=>output.push(chunk))
+    const exit=new Promise((resolve,reject)=>child.once('error',reject).once('close',resolve))
+    child.stdin.end(data)
+    assert.equal(await exit,12)
+    assert.equal(Buffer.concat(output).length,0)
+  }
+})

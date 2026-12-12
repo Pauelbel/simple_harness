@@ -41,6 +41,16 @@ def check(root, prepared=False):
     assert result["ok"] and "worker refused output deletion" in result["stdout"], result
     assert (stage / "result").read_bytes() == b"initial"
     print("Current worker: write/read passed; output delete refused", flush=True)
+    packages = stage / "packages"
+    packages.mkdir()
+    (packages / "fixture-1.0-py3-none-any.whl").write_bytes(b"unverified fixture")
+    rejected = subprocess.run(
+        [sys.executable, "-I", str(WORKER), str(stage), str(cache)],
+        input=json.dumps(dict(code="pass", input="")), text=True, capture_output=True, timeout=30,
+    )
+    assert rejected.returncode != 0 and "verified dependency manifest required" in rejected.stderr
+    assert (stage / "result").read_bytes() == b"initial"
+
 
     ro, rw, other = (root / name for name in ("ro", "rw", "other"))
     for directory in (ro, rw, other):

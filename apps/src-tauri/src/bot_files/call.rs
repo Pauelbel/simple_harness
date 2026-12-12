@@ -70,6 +70,14 @@ pub(super) enum Call {
     },
 }
 impl Call {
+    pub(super) fn check_runtime_gate(&self) -> Result<(), String> {
+        match self {
+            Self::PreparePython { .. } | Self::RunPython { .. } | Self::InstallPythonWheel { .. } =>
+                Err("Исполнение и установка Python закрыты до приёмки Windows 10.".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn path(&self) -> &str {
         match self {
             #[cfg(test)]

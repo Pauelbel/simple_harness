@@ -48,6 +48,22 @@
     try {report=await invoke<number|null>('chat_read_queue_report',{binding:{botId:bot,chatId:chat}})}
     catch(e){error=String(e)}
   }
+  let pageAddress=$state(''), pageGoal=$state(''), pageSnapshot=$state<string|null>(null)
+  let pagePending=$state(false), pageDeclined=$state(false)
+  async function snapshotPage(event:SubmitEvent){
+    event.preventDefault()
+    if(pagePending) return
+    pageSnapshot=null; pageDeclined=false; error=''
+    pagePending=true
+    try {
+      const address=new URL(pageAddress.trim()).href
+      const goal=pageGoal.trim()
+      const png=await invoke<string|null>('chat_read_page_snapshot',{binding:{botId:bot,chatId:chat},address,goal})
+      if(png===null) pageDeclined=true
+      else pageSnapshot='data:image/png;base64,'+png
+    }catch(e){error=String(e)}
+    finally{pagePending=false}
+  }
   let exported=$state(false)
   async function exportReport(){
     try{exported=await invoke<boolean>('chat_export_activity',{binding:{botId:bot,chatId:chat}})}
@@ -66,6 +82,18 @@
   <button class="button" type="button" onclick={copy} disabled={!loaded || loading}>Копировать JSON</button>
   <button class="button" type="button" onclick={browse}>Прочитать отчёт очереди в браузере</button>
   <button class="button" type="button" onclick={exportReport}>Экспортировать отчёт JSON</button>
+  <details>
+    <summary>Снимок HTTPS-страницы</summary>
+    <p>Для активной задачи этого чата. Читает только открытый текст UTF-8 после подтверждения. Без входа на сайт и переходов.</p>
+    <form onsubmit={snapshotPage}>
+      <label>HTTPS-адрес <input type="url" bind:value={pageAddress} maxlength="2048" required></label>
+      <label>Зачем открыть <input bind:value={pageGoal} maxlength="320" required></label>
+      <button class="button" type="submit" disabled={pagePending}>Запросить снимок</button>
+    </form>
+    {#if pagePending}<p role="status">Ожидаем снимок…</p>{/if}
+    {#if pageDeclined}<p role="status">Чтение отменено.</p>{/if}
+    {#if pageSnapshot}<img src={pageSnapshot} alt="Офлайн-снимок страницы" style="max-width:100%">{/if}
+  </details>
   {#if exported}<p role="status">Отчёт записан.</p>{/if}
   {#if report!==null}<p role="status">На странице отчёта задач: {report}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}

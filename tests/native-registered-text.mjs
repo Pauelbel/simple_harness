@@ -308,6 +308,15 @@ cleanEnv.PATH=join(cleanEnv.SystemRoot,'System32')
 const probe=await import('node:child_process').then(({spawnSync})=>spawnSync(join(helper,'node.exe'),[join(helper,'report.cjs'),join(fixture,'probe-profile'),'7'],{cwd:helper,env:cleanEnv,encoding:'utf8',timeout:45000}))
 assert.equal(probe.status,0,'Installed helper stage code '+probe.status)
 assert.equal(probe.stdout,'7')
+// Fixed offline input: any interpretation as markup changes the DOM, which the helper rejects.
+const literal='Fixture <img src="https://page.invalid/private"> & <script>throw 1</script>'
+for(const bot of [a,b]){
+  const profile=join(fixture,'browser-page-'+bot.botId)
+  const png=execFileSync(join(helper,'node.exe'),[join(helper,'report.cjs'),profile,'--snapshot'],
+    {cwd:helper,env:cleanEnv,input:literal,timeout:45000,maxBuffer:4*1024*1024})
+  assert.deepEqual([...png.subarray(0,8)],[137,80,78,71,13,10,26,10])
+  assert.ok((await stat(profile)).isDirectory())
+}
 const launch=()=>spawn(exe,[],{cwd:destination,stdio:'inherit',env:{...process.env,
   WEBVIEW2_USER_DATA_FOLDER:join(fixture,'webview')}})
 let app=launch()
@@ -385,12 +394,25 @@ with db:
   assert.equal(arrivals.length,callsBeforeRestart)
   const next={binding:a,request:failed,resume:true}
   await assert.rejects(invoke('chat_registered_recover',{...next,binding:b}))
-  assert.equal((await invoke('chat_registered_recover',next)).content,'fixture continued')
+  await until(()=>invoke('visible-text',{text:'Продолжить задачу'}),'consultation recovery action')
+  await invoke('recovery-ui',{label:'Продолжить задачу',click:true})
+  const restored=async()=>{
+    const pair=await invoke('displayed-pair',{request:failed})
+    return pair.count===1 && pair.answer.includes('fixture continued') &&
+      JSON.stringify(pair.pair)===JSON.stringify([['user','fail'],['assistant','fixture continued']])
+  }
+  await until(restored,'visible consultant continuation')
+  assert.equal(arrivals.length,callsBeforeRestart+1)
   const continuation=arrivals.at(-1).body
   assert.deepEqual(continuation.messages.filter(m=>m.content.startsWith('{"consultant_reference":')).map(m=>JSON.parse(m.content)),[{consultant_reference:recommendation}])
   assert.equal(continuation.tools,undefined)
   await assert.rejects(invoke('chat_registered_recover',next))
-  await invoke('chat_acknowledge_result',{binding:a,request:failed})
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopen completed consultation')
+  await until(restored,'persisted consultant continuation')
+  assert.equal(arrivals.length,callsBeforeRestart+1)
   await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
   const interrupted=randomUUID()
   await assert.rejects(send(a,'fail'))
@@ -1042,6 +1064,7 @@ with db:
   const memoryAdd=(binding,text)=>invoke('chat_manual_bot_memory',{binding,operation:{kind:'add',text}})
   const section='Редакции инструкции бота'
   for(const save of [false,true])await scenario(save?'saved instruction after restart':'declined instruction after restart',async()=>{
+    const before=arrivals.length
     const original=await invoke('candidate-description')
     await invoke('dependency-settings')
     await action(section,'Предложить правку описания')
@@ -1052,8 +1075,10 @@ with db:
     await until(async()=>await invoke('candidate-description')===expected)
     await restartCandidate()
     await until(async()=>await invoke('candidate-description')===expected,'restored saved description')
+    assert.equal(arrivals.length,before+1,'only one proposal request across restart')
     const prompt=save?'candidate accepted':'candidate cancelled'
     await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
+    assert.equal(arrivals.length,before+2,'one user submission after restart')
     const system=arrivals.findLast(x=>x.prompt===prompt).body.messages.find(m=>m.role==='system').content
     assert.ok(system.includes('Назначение бота:\n'+expected))
     if(!save)assert.ok(!system.includes('fixture '+original))

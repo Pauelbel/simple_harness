@@ -127,6 +127,8 @@ pub fn run() {
                     #[cfg(windows)]
                     browser_report::chat_read_queue_report,
                     #[cfg(windows)]
+                    browser_report::browser_page::chat_read_page_snapshot,
+                    #[cfg(windows)]
                     agent::chat_prompt_proposal,
                     #[cfg(windows)]
                     schedules::chat_schedule,

@@ -2,15 +2,19 @@ use std::time::Duration;
 
 type Result<T> = std::result::Result<T, String>;
 
-pub(crate) fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
+pub(crate) fn http_builder(seconds: u64) -> reqwest::ClientBuilder {
     // Match the existing updater TLS provider; do not enable another provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    let mut client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(seconds));
+        .timeout(Duration::from_secs(seconds))
+}
+
+pub(crate) fn http_client(loopback: bool, seconds: u64) -> Result<reqwest::Client> {
+    let mut client = http_builder(seconds);
     if loopback {
         client = client.no_proxy();
     }

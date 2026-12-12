@@ -314,4 +314,24 @@ fn vertical_worker_fixture() {
     }
     assert_eq!(std::fs::read_to_string(target).unwrap(), input);
     drop(lease);
+    let claimed=store.claim(&binding.bot_id).unwrap().unwrap();
+    assert_eq!(claimed.task_id,task);
+    let db=store.open().unwrap();
+    let attempt:i64=db.query_row("SELECT id FROM task_runs WHERE task_id=? AND status='running'",[&task],|r|r.get(0)).unwrap();
+    let source=r#"# script-contract: {"version":1,"script_version":"1.0.0","input_schema":{"type":"string"},"output_schema":{"type":"string"},"dependencies":{},"permissions":[]}
+import json, sys
+print(json.dumps(json.load(sys.stdin).upper()))"#;
+    db.execute("INSERT INTO bot_script_drafts(bot_id,body) VALUES(?,?)",rusqlite::params![binding.bot_id,source]).unwrap();
+    let current=||{
+        let (snapshot,registrations)=store.folder_inputs(&binding,&task).map_err(|_|BLOCKED.to_owned())?;
+        resolve(&binding.bot_id,&snapshot,&registrations,&decode_current(&std::fs::read(&policy_file).unwrap())?,Mode::ReadOnly)
+    };
+    let invoke=|allow:bool|super::super::python::reviewed_worker(&store,&binding,&task,attempt,
+        &harness.join("runtime"),&serde_json::json!("fixture"),current,
+        |path,body,digest,input|allow && path==dir && body==source &&
+            digest==crate::validation::hex_digest(source.as_bytes()) && input==&serde_json::json!("fixture"),
+        ||false);
+    assert!(invoke(false).is_err());
+    assert_eq!(invoke(true).unwrap(),serde_json::json!("FIXTURE"));
+
 }
