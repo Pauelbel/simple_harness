@@ -446,12 +446,17 @@ pub(super) fn execute(
         }
         response?;
     }
-    let _guard = service
-        .policy_lock
-        .lock()
-        .map_err(|_| "Права недоступны.")?;
-    let policy = check()?;
-    if call.needs_consent() {
+    if !call.needs_consent() {
+        return with_current_policy(&service.policy_lock, check, |policy| {
+            perform(policy, version.as_deref())
+        });
+    }
+    {
+        let _guard = service
+            .policy_lock
+            .lock()
+            .map_err(|_| "Права недоступны.")?;
+        check()?;
         validate_directory(&path)?;
         drop(_guard);
         return logged(app, bot, token, &call, || match &call {
@@ -476,7 +481,15 @@ pub(super) fn execute(
             _ => Err("Неизвестный запрос подтверждения.".into()),
         });
     }
-    perform(&policy, version.as_deref())
+}
+
+fn with_current_policy<T>(
+    lock: &Mutex<()>,
+    check: impl FnOnce() -> Result<Policy, String>,
+    perform: impl FnOnce(&Policy) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = lock.lock().map_err(|_| "Права недоступны.")?;
+    perform(&check()?)
 }
 #[cfg(test)]
 mod tests {
@@ -579,6 +592,64 @@ mod tests {
         assert!(critical(Path::new(".env.local")));
         assert!(!critical(Path::new("draft.md")));
     }
+    #[test]
+    fn shared_folder_rechecks_each_bot_before_committing_reviewed_edits() {
+        let fixture = tempfile::tempdir().unwrap();
+        let file = fixture.path().join("note.txt");
+        fs::write(&file, "header\nshared").unwrap();
+        let absolute = fs::canonicalize(&file).unwrap();
+        let path = clean(absolute.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap();
+        let root = path.parent().unwrap().to_str().unwrap();
+        let policy = |writable| Policy {
+            ask: true,
+            roots: vec![Root {
+                path: root.into(),
+                writable,
+            }],
+        };
+        let mut owners = HashMap::from([("first", policy(true)), ("second", policy(true))]);
+        let lock = Mutex::new(());
+        let commit = |owner: &Policy, revision: &str, old: &str, replacement: &str| {
+            with_current_policy(
+                &lock,
+                || {
+                    folder_allows(owner, &path, true)
+                        .then(|| owner.clone())
+                        .ok_or_else(|| "readonly".into())
+                },
+                |_| {
+                    operations::execute(
+                        &Call::EditFile {
+                            path: path.to_string_lossy().into_owned(),
+                            old: old.into(),
+                            replacement: replacement.into(),
+                        },
+                        &path,
+                        Some(revision),
+                        &HashMap::new(),
+                        &|_| false,
+                    )
+                },
+            )
+        };
+        let first = operations::version(&path).unwrap();
+        let second = operations::version(&path).unwrap();
+        commit(&owners["first"], &first, "header", "updated").unwrap();
+        // The target fragment still matches; only the original revision is stale.
+        assert!(commit(&owners["second"], &second, "shared", "lost")
+            .unwrap_err()
+            .contains("изменился"));
+        assert_eq!(fs::read(&file).unwrap(), b"updated\nshared");
+        let fresh = operations::version(&path).unwrap();
+        owners.insert("second", policy(false));
+        assert!(folder_allows(&owners["second"], &path, false));
+        assert_eq!(
+            commit(&owners["second"], &fresh, "shared", "lost").unwrap_err(),
+            "readonly"
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"updated\nshared");
+    }
+
     #[test]
     fn conflicting_edit_is_not_written_and_creation_never_replaces() {
         let fixture = tempfile::tempdir().unwrap();
