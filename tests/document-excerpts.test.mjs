@@ -52,3 +52,14 @@ test('PDF extension and renamed PDF header stop before passage selection',async(
     assert.deepEqual(reads,expected)
   }
 })
+
+test('Russian question selects the late inflected noun and excludes question wording alone',async()=>{
+  const question='Как долго хранятся черновики?'
+  const noise='Как долго идут сборки?'
+  const quote='Срок хранения черновика — 14 дней'
+  for(const name of ['памятка.txt','памятка.md']){
+    const file=new File([noise+'\n'+'другая строка\n'.repeat(9000)+quote],name)
+    assert.deepEqual(await selectExcerpts(file,question),{source:name,passages:[{line:9002,column:1,text:quote}]})
+    await assert.rejects(selectExcerpts(new File([noise],name),question),/Укажите название предмета или ключевое слово/)
+  }
+})

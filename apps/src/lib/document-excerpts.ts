@@ -9,13 +9,17 @@ export async function selectExcerpts(file:File, query:string):Promise<DocumentEx
     throw Error('Выберите текстовый файл .txt или .md с обычным именем.')
   if(!file.size || file.size>16*1024*1024)throw Error('Нужен непустой файл до 16 МиБ.')
   const words=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu)??[]
-  const terms=new Set(words(query).slice(0,128))
+  // Fold common noun endings only on long Cyrillic words; keep source quotes verbatim.
+  const key=(word:string)=>word.replace(/^([а-яё]{5,}?)(?:ами|ями|ов|ам|ах|ом|а|у|е|ы|и)$/u,'$1')
+  const questionWords=new Set(['как','что','где','когда','сколько','какой','какая','какие'])
+  const queryTerms=words(query.toLowerCase().replace(/(?<![\p{L}\p{N}])как\s+долго(?![\p{L}\p{N}])/gu,' '))
+  const terms=new Set(queryTerms.filter(word=>!questionWords.has(word)).slice(0,128).map(key))
   if(!terms.size)throw Error('Сначала напишите вопрос с ключевыми словами документа.')
   const best:{score:number;passage:Passage}[]=[]
   const decoder=new TextDecoder('utf-8',{fatal:true})
   let line=1,column=1,pending=''
   function consider(text:string){
-    const hits=new Set(words(text).filter(word=>terms.has(word)))
+    const hits=new Set(words(text).map(key).filter(word=>terms.has(word)))
     if(hits.size && (best.length<2 || hits.size>best[1].score)){
       best.push({score:hits.size,passage:{line,column,text}})
       best.sort((a,b)=>b.score-a.score)
@@ -62,6 +66,6 @@ export async function selectExcerpts(file:File, query:string):Promise<DocumentEx
     const size=encoder.encode(passage.text).length
     if(size<=remaining){passages.push(passage);remaining-=size}
   }
-  if(!passages.length)throw Error('Подходящих отдельных фрагментов не найдено. Уточните вопрос или выберите другой документ.')
+  if(!passages.length)throw Error('Подходящих отдельных фрагментов не найдено. Укажите название предмета или ключевое слово из документа.')
   return {source:file.name,passages}
 }
