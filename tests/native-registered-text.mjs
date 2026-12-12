@@ -76,6 +76,7 @@ const server='http://127.0.0.1:'+model.address().port
 const notes=join(process.env.APPDATA,identifier,'preview-notes')
 // FrontendDist tries URL before Directory. On Windows, a drive-qualified
 // path parses as a URL with scheme 'c' or 'd', so no UI assets are embedded.
+await import('node:fs/promises').then(fs=>fs.mkdir(resolve('src-tauri/target'),{recursive:true}))
 const assets=await mkdtemp(resolve('src-tauri/target/queue-test-ui-'))
 const frontendDist=relative(resolve('src-tauri'),assets).replaceAll('\\','/')
 assert.ok(!isAbsolute(frontendDist) && frontendDist.startsWith('target/queue-test-ui-'))
@@ -191,11 +192,11 @@ async function startTest(){
        automatic.scrollIntoView({block:'center'})
        if(!automatic.getClientRects().length) throw Error('Dependency setting hidden')
        value=true
-     }else if(cmd==='read-report-button'){
+     }else if(cmd==='read-report-button' || cmd==='export-report-button'){
        const dialog=document.querySelector('dialog[open][aria-label="Настройки бота"]')
        const summary=[...dialog.querySelectorAll('summary')].find(el=>el.textContent.trim()==='Задачи и разрешения')
        summary.parentElement.open=true
-       const button=[...summary.parentElement.querySelectorAll('button')].find(el=>el.textContent.includes('Прочитать отчёт очереди'))
+       const button=[...summary.parentElement.querySelectorAll('button')].find(el=>el.textContent.includes(cmd==='read-report-button'?'Прочитать отчёт очереди':'Экспортировать отчёт JSON'))
        button.scrollIntoView({block:'center'})
        button.click()
        value=true
@@ -312,7 +313,7 @@ async function invoke(cmd,args={}){
   if(error)throw Error(error)
   return value
 }
-try{
+try{ acceptance: {
   await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'bundled frontend native IPC handshake')
   const ready=JSON.parse(await readFile(join(notes,'ready.md'),'utf8'))
   assert.equal(ready.profile,notes)
@@ -335,6 +336,45 @@ with db:
  for bot,chat in [(sys.argv[3],sys.argv[4]),(sys.argv[5],sys.argv[6])]:
   db.execute("INSERT INTO registered_bots VALUES (?,?)",(bot,sys.argv[2]))
   db.execute("INSERT INTO registered_chats VALUES (?,?)",(chat,bot))`,db,fixture,a.botId,a.chatId,b.botId,b.chatId])
+  async function checkAdviceAndProposal(){
+  const original='Только текстовая фикстура'
+  assert.equal(await invoke('chat_prompt_proposal',{server,model:'fixture',original}),'fixture '+original)
+  await assert.rejects(invoke('chat_prompt_proposal',{server:'https://example.invalid',model:'fixture',original}))
+  console.log('PASS: installed local text prompt proposal')
+  const failed=randomUUID()
+  await assert.rejects(send(a,'fail'))
+  await assert.rejects(send(a,'fail',failed))
+  const advisor={source:a,consultant:b,failedRequest:failed,server,model:'fixture'}
+  assert.ok((await invoke('chat_text_consultation',advisor)).content)
+  assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
+  assert.equal(arrivals.at(-1).body.tools,undefined)
+  await assert.rejects(invoke('chat_text_consultation',advisor))
+  await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
+    console.log('PASS: installed consultant advice and duplicate rejection')
+  }
+  async function checkExport(){
+    await invoke('export-report-button')
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/save-report-fixture.ps1'),String(app.pid),fixture])
+    await until(()=>invoke('visible-text',{text:'Отчёт записан.'}))
+    const report=JSON.parse(await readFile(join(fixture,'verified-report.json'),'utf8'))
+    assert.deepEqual(Object.keys(report).sort(),['daily_utc_minute','local_text_skills','memory_entries','tasks','version'])
+    assert.equal(report.tasks.length,Math.min(100,testCount(a)))
+    for(const task of report.tasks)assert.deepEqual(Object.keys(task).sort(),['approvals','denials','pending','position','status'])
+    console.log('PASS: exported redacted JSON via native Save dialog')
+  }
+  if(process.argv.includes('--report-only')){
+    const failures=[]
+    await checkAdviceAndProposal().catch(e=>failures.push(e))
+    await invoke('dependency-settings')
+    await checkExport().catch(e=>failures.push(e))
+    await invoke('read-report-button')
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/confirm-skill-fixture.ps1'),String(app.pid),a.botId,'-BrowserReport'])
+    await until(async()=>await invoke('report-result')==='На странице отчёта задач: '+testCount(a),'installed report button')
+    execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/browser-report.png')])
+    console.log('PASS: installed authorized report button')
+    if(failures.length)throw failures[0]
+    break acceptance
+  }
   assert.equal(await invoke('dependency-settings'),true)
   execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/capture-queue-window.ps1'),String(app.pid),resolve('src-tauri/target/dependency-settings.png')],{stdio:'inherit'})
   const schedule=operation=>invoke('chat_schedule',{binding:a,operation})
@@ -871,6 +911,7 @@ with db:
   clickConfirmation(a.botId,'-BrowserReport')
   await until(async()=>await invoke('report-result')==='На странице отчёта задач: '+testCount(a),'visible browser report count')
   capture('browser-report')
+  await checkExport()
   await invoke('close-dependency-settings')
   for (const [binding,decline] of [[a,true],[a,false],[b,false]]) {
     const count=Number(testCount(binding))
@@ -885,22 +926,11 @@ with db:
     try{return audit.prepare('SELECT count(*) AS n FROM tasks WHERE bot_id=?').get(binding.botId).n}
     finally{audit.close()}
   }
-  const original='Только текстовая фикстура'
-  assert.equal(await invoke('chat_prompt_proposal',{server,model:'fixture',original}),'fixture '+original)
-  await assert.rejects(invoke('chat_prompt_proposal',{server:'https://example.invalid',model:'fixture',original}))
-  const failed=randomUUID()
-  await assert.rejects(send(a,'fail'))
-  await assert.rejects(send(a,'fail',failed))
-  const advisor={source:a,consultant:b,failedRequest:failed,server,model:'fixture'}
-  assert.ok((await invoke('chat_text_consultation',advisor)).content)
-  assert.deepEqual(arrivals.at(-1).body.messages.map(m=>m.role),['user'])
-  assert.equal(arrivals.at(-1).body.tools,undefined)
-  await assert.rejects(invoke('chat_text_consultation',advisor))
-  await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
+  await checkAdviceAndProposal()
   console.log('PASS: offline per-bot browser reports, text advice and prompt proposals')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
-}catch(error){
+} }catch(error){
   console.error('Native stages:',{pid:app.pid,exit:app.exitCode,
     profileCreated:await stat(notes).then(()=>true,()=>false),
     webviewCreated:await stat(join(fixture,'webview')).then(()=>true,()=>false),

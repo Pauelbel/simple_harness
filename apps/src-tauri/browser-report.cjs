@@ -8,6 +8,8 @@ async function readReport(profile, count) {
     const {chromium} = require('./playwright-core')
     stage = 10
     context = await chromium.launchPersistentContext(profile, {
+      // The GUI host starts this helper without a console. Context cleanup is explicit below.
+      handleSIGINT:false, handleSIGTERM:false, handleSIGHUP:false,
       channel:'msedge', chromiumSandbox:true, headless:true, offline:true,
       acceptDownloads:false, serviceWorkers:'block', javaScriptEnabled:false,
       args:['--disable-extensions','--disable-background-networking','--disable-sync',

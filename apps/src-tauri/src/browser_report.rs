@@ -18,7 +18,7 @@ pub async fn chat_read_queue_report(
         let runtime=app.path().resource_dir().map_err(|_|"Компонент браузера недоступен.")?.join("browser-report");
         let profile=directory.with_file_name(format!("browser-report-{owner}"));
         let mut command=std::process::Command::new(runtime.join("node.exe"));
-        command.env_clear().current_dir(&runtime).arg(runtime.join("report.cjs")).arg(profile).arg(count.to_string()).creation_flags(0x08000000);
+        command.env_clear().current_dir(&runtime).arg("report.cjs").arg(profile).arg(count.to_string()).creation_flags(0x08000000);
         for key in ["SystemRoot","WINDIR","ProgramFiles","ProgramFiles(x86)","TEMP","TMP","LOCALAPPDATA","APPDATA","PROGRAMDATA","USERPROFILE"]{
             if let Some(value)=std::env::var_os(key){command.env(key,value);}
         }
@@ -35,7 +35,9 @@ pub async fn chat_read_queue_report(
             Some(17) => return Err("Истекло время ожидания запуска Edge.".into()),
             Some(14) => return Err("Не удалось загрузить установленный компонент Playwright.".into()),
             Some(13) => return Err("Не удалось закрыть браузер отчёта.".into()),
-            _ => return Err("Не удалось инициализировать компонент отчёта или запустить Edge.".into()),
+            Some(10) => return Err("Playwright не смог открыть защищённый профиль Edge.".into()),
+            Some(code) => return Err(format!("Помощник завершился до получения отчёта (код {code}).")),
+            None => return Err("Процесс помощника был прерван.".into()),
         }
         Ok(Some(count))
     }).await.map_err(|_|"Чтение отчёта прервано.")?
