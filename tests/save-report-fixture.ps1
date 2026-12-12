@@ -6,24 +6,50 @@ $expectedTemp=$fs.GetFolder([IO.Path]::GetTempPath())
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $fixtureRoot.ParentFolder.ShortPath -ne $expectedTemp.ShortPath -or
     (Split-Path $Fixture -Leaf) -notlike 'registered-text-*') { throw 'Requires isolated CI fixture' }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$root=[Windows.Automation.AutomationElement]::RootElement
-$scope=[Windows.Automation.TreeScope]
-$element=[Windows.Automation.AutomationElement]
-$condition=[Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty,$AppProcess)
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class ReportSaveDialog {
+    delegate bool Callback(IntPtr window, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Callback callback, IntPtr unused);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int max);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr value, StringBuilder buffer);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SetText(IntPtr window, uint msg, IntPtr unused, string text);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr a, IntPtr b);
+    static string ClassName(IntPtr window) {
+        var result=new StringBuilder(128); GetClassName(window,result,result.Capacity); return result.ToString();
+    }
+    public static bool Save(int process, string path) {
+        bool clicked=false;
+        EnumWindows(delegate(IntPtr dialog,IntPtr unused){
+            uint pid; GetWindowThreadProcessId(dialog,out pid);
+            if(pid!=process || !IsWindowVisible(dialog) || ClassName(dialog)!="#32770") return true;
+            var ok=GetDlgItem(dialog,1);
+            if(ok==IntPtr.Zero || !IsWindowEnabled(ok)) return true;
+            EnumChildWindows(dialog,delegate(IntPtr child,IntPtr param){
+                if(ClassName(child)!="Edit" || !IsWindowVisible(child)) return true;
+                var text=new StringBuilder(512);
+                SendMessage(child,0x000D,(IntPtr)text.Capacity,text);
+                if(text.ToString()!="bot-report.json" && text.ToString()!="bot-report") return true;
+                if(SetText(child,0x000C,IntPtr.Zero,path)==IntPtr.Zero) return true;
+                clicked=PostMessage(ok,0x00F5,IntPtr.Zero,IntPtr.Zero);
+                return !clicked;
+            },IntPtr.Zero);
+            return !clicked;
+        },IntPtr.Zero);
+        return clicked;
+    }
+}
+'@
 $deadline=[DateTime]::UtcNow.AddSeconds(20)
 while ([DateTime]::UtcNow -lt $deadline) {
-    foreach ($window in $root.FindAll($scope::Children,$condition)) {
-        if ($window.Current.ClassName -ne '#32770') {continue}
-        $field=$window.FindFirst($scope::Descendants,[Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty,'1001'))
-        $button=$window.FindFirst($scope::Descendants,[Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty,'1'))
-        if (!$field -or !$button) {continue}
-        $value=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-        if ($value.Current.Value -notin @('bot-report','bot-report.json')) {continue}
-        $value.SetValue((Join-Path $Fixture 'verified-report.json'))
-        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        return
-    }
+    if ([ReportSaveDialog]::Save($AppProcess,(Join-Path $Fixture 'verified-report.json'))) {return}
     Start-Sleep -Milliseconds 100
 }
 throw 'Expected report Save dialog was unavailable'
