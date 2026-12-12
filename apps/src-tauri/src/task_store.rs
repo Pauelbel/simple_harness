@@ -8,6 +8,9 @@ pub(crate) const TEXT_DEADLINE: &str = "Истекло время запроса
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub struct TaskStore(PathBuf);
+#[cfg(all(windows, feature = "extensions"))]
+#[path = "catalog_adapter.rs"]
+mod catalog_adapter;
 
 struct CatalogCheckpoint {
     call_id: String,
@@ -856,6 +859,16 @@ impl TaskStore {
         })
     }
 
+    fn catalog_scope(db: &Connection, binding: &ChatBinding, id: &str) -> Result<Option<String>> {
+        Ok(db
+            .query_row(
+                include_str!("catalog_scope.sql"),
+                params![id, binding.bot_id, binding.chat_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     fn dispatch_text_steps<T: Serialize>(
         &self,
         mut db: Connection,
@@ -981,6 +994,10 @@ impl TaskStore {
                 Ok(TextStep::CatalogSearch { call_id, query }) => {
                     if stopped() {
                         Err("Запуск остановлен.".into())
+                    } else if Self::catalog_scope(&tx, binding, &id)?.as_deref()
+                        != Some(query.as_str())
+                    {
+                        Err("Владелец не разрешил этот поиск.".into())
                     } else if phase.is_some()
                         || call_id.is_empty()
                         || call_id.len() > 120

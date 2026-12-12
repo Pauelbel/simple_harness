@@ -934,6 +934,16 @@ fn catalog_phase_counts_steps_and_survives_a_limit() -> Result<()> {
             [],
         )?;
         let id = TaskStore::enqueue_text(&tx, &binding, "fixture", "[]", "local", "", None)?;
+        tx.execute(
+            "INSERT INTO task_runs(task_id,attempt,status) VALUES(?,1,'waiting_permission')",
+            [&id],
+        )?;
+        let approved_run = tx.last_insert_rowid();
+        tx.execute("INSERT INTO task_checkpoints VALUES (?,json_object('scope','search_published_skills','query','fixture'))",[approved_run])?;
+        tx.execute(
+            "INSERT INTO permission_requests(run_id,decision) VALUES (?,'approved')",
+            [approved_run],
+        )?;
         tx.commit()?;
         let mut calls = 0;
         let result = store.dispatch_text_steps(
