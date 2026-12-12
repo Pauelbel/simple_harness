@@ -15,6 +15,7 @@
   import Models from './Models.svelte'
   import ReplyProgress from './ReplyProgress.svelte'
   import ChatMarkdown from '../../../plugins/chat/ChatMarkdown.svelte'
+  import { selectExcerpts, type DocumentExcerpts } from '../lib/document-excerpts'
   import AttachmentMenu from './ComposerAttachmentMenu.svelte'
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
@@ -276,6 +277,18 @@
     } catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
     finally { adding = false }
   }
+  let attachment=$state<{chatId:string;query:string;server:string;model:string;data:DocumentExcerpts}>()
+  const currentDocument=$derived(attachment?.chatId===selected.id ? attachment : undefined)
+  async function addDocument(file:File){
+    if(disabled || !bot?.registeredChatId || profile.compatible)return
+    const chatId=selected.id,query=selected.draft.trim(),{server,model}=profile
+    attachment=undefined;adding=true;error=''
+    try{
+      const data=await selectExcerpts(file,query)
+      if(selected.id===chatId)attachment={chatId,query,server,model,data}
+    }catch(e){if(selected.id===chatId)error=e instanceof Error ? e.message : String(e)}
+    finally{adding=false}
+  }
   function paste(event: ClipboardEvent) {
     const files = Array.from(event.clipboardData?.files ?? [])
     if (desktop && files.length) { event.preventDefault(); void addFiles(files) }
@@ -295,8 +308,11 @@
     if (!canSend) return
     error = ''
     const version = bot?.registeredChatId && taskSkills?.chatId === selected.id ? taskSkills.selected : ''
+    if(currentDocument && (currentDocument.query!==selected.draft.trim() || currentDocument.server!==profile.server || currentDocument.model!==profile.model || profile.compatible)){error='Вопрос или модель изменились. Выберите цитаты заново или уберите документ.';return}
+    const excerpts=currentDocument?.data
+    attachment=undefined
     taskSkills = undefined
-    void chat.send({...profile}, systemPrompt, version || undefined).then(() => { if (active) input?.focus() })
+    void chat.send({...profile}, systemPrompt, version || undefined,excerpts).then(() => { if (active) input?.focus() })
   }
 </script>
 
@@ -390,7 +406,7 @@
   </aside>
 
   <div class="conversation" class:is-empty={empty}>
-    {#if bot?.registeredChatId}<p class="hint">Локальный текстовый профиль · без инструментов, вложений и сжатия.</p>{/if}
+    {#if bot?.registeredChatId}<p class="hint">Локальный текстовый профиль · можно выбрать цитаты из TXT или Markdown.</p>{/if}
     {#if windowError}<p class="error-banner" role="alert">{windowError}</p>{/if}
     <div class="transcript" data-chat-id={selected.id} role="log" aria-label="Сообщения чата" bind:this={log}>
       <div class="turns">
@@ -482,6 +498,14 @@
           </form>
         {/if}
       {/if}
+      {#if currentDocument}
+        <details><summary>Цитаты для отправки · {currentDocument.data.source}</summary>
+          {#each currentDocument.data.passages as passage}
+            <p>Строка {passage.line}, позиция {passage.column}</p><blockquote>{passage.text}</blockquote>
+          {/each}
+          <button class="button" type="button" onclick={()=>attachment=undefined}>Убрать документ</button>
+        </details>
+      {/if}
       {#if chat.hasActive}<form class="composer" onsubmit={send}>
         {#if !waiting && selected.images.length}
           <div class="photos">
@@ -492,7 +516,7 @@
             {/each}
           </div>
         {/if}
-        {#if desktop}<div class="composer-attachment"><AttachmentMenu disabled={disabled} onFiles={addFiles}/></div>{/if}
+        {#if desktop}<div class="composer-attachment"><AttachmentMenu disabled={disabled} onFiles={addFiles} onDocument={bot?.registeredChatId && !profile.compatible ? addDocument : undefined}/></div>{/if}
         <textarea aria-label="Сообщение" rows="1" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
           placeholder={selected.images.length ? 'Подпись к изображению…' : 'Напишите сообщение…'}
           value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => { selected.draft = e.currentTarget.value; chat.save() }}

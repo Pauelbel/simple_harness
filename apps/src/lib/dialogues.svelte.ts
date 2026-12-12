@@ -10,6 +10,7 @@ import { botFields, botHistoryKey, legacyHistoryKey, readBotHistory, type Bot, t
 import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary, type BudgetTuning } from './context-budget'
 import type { BotMemory } from './bot-memory.svelte'
 import { recallChats } from './bot-recall'
+import { documentRule, type DocumentExcerpts } from './document-excerpts'
 import { registeredContext } from './registered-context'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
@@ -269,11 +270,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     delete active.goal
     if (!save()) active.goal = goal
   }
-  async function send(profile: Profile, systemPrompt: string, selectedVersion?: string) {
+  async function send(profile: Profile, systemPrompt: string, selectedVersion?: string, document?:DocumentExcerpts) {
     const chat = active
     const owner = bot
     const prompt = chat.draft.trim()
     if (running.has(chat.id) || readOnly || !current || !profile.model || (!prompt && !chat.images.length)) return
+    if(document && (!owner?.registeredChatId || profile.compatible)) {error="Для цитат выберите локальный текстовый чат бота.";return}
     if (owner?.registeredChatId && (chat.images.length || profile.compatible || /^\/(цель|вспомни)(?:\s|$)/iu.test(prompt))) {
       error = 'Текстовый профиль поддерживает обычные сообщения локальной модели без вложений.'
       return
@@ -311,8 +313,8 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
         controller.signal.addEventListener('abort', cancel, {once:true})
         try {
-          const system=instructions(systemPrompt,owner.description)
-          const context=await registeredContext(owner,chat.id,history,user,system,profile)
+          const system=instructions(systemPrompt,owner.description)+(document ? "\n\n"+documentRule : "")
+          const context=await registeredContext(owner,chat.id,history,user,system,profile,document ? JSON.stringify({local_document:document}) : undefined)
           controller.signal.throwIfAborted()
           const budget=budgetFor(owner.contextWindow,owner.providerWindow,owner.tuning)
           const answer = await invoke<Answer & {updates?:string[],memory_search?:{count:number;semantic:boolean}}>('chat_registered_text', {
