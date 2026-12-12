@@ -31,7 +31,7 @@ pub struct Entry {
     origin: Option<String>,
 }
 
-fn checked(text: &str) -> Result<(&str, String), &'static str> {
+pub(crate) fn checked(text: &str) -> Result<(&str, String), &'static str> {
     let text = text.trim();
     if text.is_empty() || text.len() > 12000 || SENSITIVE.is_match(text) {
         return Err("Введите короткую запись без секретов и персональных данных.");

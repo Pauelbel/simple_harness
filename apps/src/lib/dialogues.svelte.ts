@@ -10,6 +10,7 @@ import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepar
 import type { BotMemory } from './bot-memory.svelte'
 import { recallChats } from './bot-recall'
 import { searchManualMemory } from './manual-memory-search'
+import { registeredContext } from './registered-context'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
 export type Dialogue = {
@@ -261,10 +262,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
         controller.signal.addEventListener('abort', cancel, {once:true})
         try {
+          const system=instructions(systemPrompt,owner.description)
+          const context=await registeredContext(owner,chat.id,history,user,system,profile)
+          controller.signal.throwIfAborted()
           const answer = await invoke<Answer & {updates?:string[]}>('chat_registered_text', {
             binding:{botId:owner.id,chatId:chat.id},requestId:runId,server:profile.server,model:profile.model,
-            system:instructions(systemPrompt,owner.description), selectedVersion,
-            messages:[...history,user].map(({role,content})=>({role,content})),
+            system, selectedVersion, ...context,
           })
           controller.signal.throwIfAborted()
           user.turnId = runId

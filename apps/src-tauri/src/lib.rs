@@ -22,6 +22,8 @@ mod models;
 mod models_host;
 mod notes;
 mod platform;
+#[cfg(all(windows, feature = "extensions"))]
+mod registered_summary;
 mod settings;
 mod storage;
 pub mod task_store;
@@ -160,6 +162,8 @@ pub fn run() {
                     bot_files::chat_decide_file_approval,
                     #[cfg(windows)]
                     context_planner::chat_plan_compaction,
+                    #[cfg(windows)]
+                    registered_summary::chat_registered_summary,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,

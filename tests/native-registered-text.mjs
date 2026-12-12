@@ -17,11 +17,20 @@ const arrivals=[]
 const embeddingRequests=[]
 let embeddingFailure=''
 const extractionRequests=[]
+const summaryRequests=[]
+let invalidSummary=false
 let extractionMode='accept'
 const model=createServer(async(req,res)=>{
   let raw=''
   for await(const chunk of req) raw+=chunk
   const body=JSON.parse(raw)
+  if(body.messages?.[0]?.content?.startsWith('Return JSON with a single keep array')){
+    summaryRequests.push(body)
+    const fields=JSON.parse(body.messages[1].content)
+    const keep=invalidSummary?[999]:fields.map((_,i)=>i)
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify({keep})}}]}))
+    return
+  }
   if(body.model==='fixture-extractor'){
     assert.equal(req.url,'/v1/chat/completions')
     assert.deepEqual(body.messages.map(m=>m.role),['system','user'])
@@ -102,6 +111,9 @@ async function startTest(){
        select.value=option.value
        select.dispatchEvent(new Event('change',{bubbles:true}))
        value=true
+     }else if(cmd==='original-turns'){
+       const state=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
+       value=state.chats.find(chat=>chat.id===testBot.chatId).messages.map(m=>[m.role,m.content])
      }else if(cmd==='memory-query'){
        const input=document.querySelector('section input[type=search]')
        input.value=args.query
@@ -619,6 +631,50 @@ with db:
   await configure(a,{action:'disable'})
   assert.ok(![marker,'FOREIGN_ONLY','PRIVATE_BODY_FIXTURE'].some(s=>JSON.stringify(extractionRequests).includes(s)))
   console.log('PASS: owner-only local extraction, confirmed checkpoint and completion provenance, exact conflicting manual edit, dedup and restart, rejection and provider failure')
+  const compact=(binding,operation)=>invoke('chat_registered_summary',{binding,operation})
+  const createSummary=anchor=>({action:'create',server,model:'fixture',limit:1536,anchor})
+  await send(sibling,'Цель: Соседняя контрольная цель')
+  await send(b,'Прогресс: Чужая контрольная стадия')
+  for(const line of ['Цель: составить отчёт','Ограничение: без вложений','Прогресс: таблица готова','Ошибка: пустая строка','Следующий шаг: проверить итоги']){
+    await invoke('send-from-form',{text:line,expected:'fixture '+line})
+  }
+  const originals=await invoke('original-turns')
+  const uiText='Рабочая запись '+ 'abc '.repeat(230)
+  for(let n=0;n<3;n++)await invoke('send-from-form',{text:uiText+n,expected:'fixture '+uiText+n})
+  assert.ok(arrivals.some(r=>r.body.messages.some(m=>m.content.startsWith('{"chat_summary":'))))
+  const originalsAfter=await invoke('original-turns')
+  assert.deepEqual(originalsAfter.slice(0,originals.length),originals)
+  const anchor=randomUUID()
+  await send(a,'Прогресс: проверка завершена',anchor)
+  const summary=await compact(a,createSummary(anchor))
+  for(const text of ['Цель: составить отчёт','Ограничение: без вложений','Решение: формат отчёта = Markdown','Прогресс: проверка завершена','Ошибка: пустая строка','Следующий шаг: проверить итоги'])assert.ok(summary.text.includes(text))
+  const host=JSON.parse(summary.text.split('\n').at(-1).replace(/^Host @ \d+: /,''))
+  assert.ok(host.denied>0 && host.approved>0 && host.saved>0 && host.updates>0)
+  assert.ok(host.save_decisions.some(d=>d.request===deniedSave.request && d.decision==='denied'))
+  for(const binding of [sibling,b]){
+    await assert.rejects(compact(binding,createSummary(anchor)))
+    await assert.rejects(invoke('chat_registered_text',{binding,server,model:'fixture',system:'',requestId:randomUUID(),summaryId:summary.id,messages:[{role:'user',content:'wrong summary'}]}))
+  }
+  const next=randomUUID()
+  await send(a,'Ошибка: контрольная ошибка',next)
+  invalidSummary=true
+  await assert.rejects(compact(a,createSummary(next)))
+  invalidSummary=false
+  assert.equal((await compact(a,{action:'latest'})).id,summary.id)
+  assert.ok(!['Соседняя контрольная цель','Чужая контрольная стадия',marker,'PRIVATE_BODY_FIXTURE',uiText].some(value=>JSON.stringify(summaryRequests).includes(value)))
+  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+  await unlink(join(notes,'ready.md'))
+  app=launch()
+  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened compacted chat')
+  assert.deepEqual(await invoke('original-turns'),originalsAfter)
+  assert.deepEqual(await compact(a,{action:'latest'}),summary)
+  assert.equal((await compact(a,createSummary(anchor))).id,summary.id)
+  const newer=await compact(a,createSummary(next))
+  assert.ok(newer.id>summary.id)
+  const verify=new DatabaseSync(db,{readOnly:true})
+  assert.equal(verify.prepare("SELECT count(*) AS n FROM host_effects WHERE step='save_task_result'").get().n,host.saved)
+  verify.close()
+  console.log('PASS: registered composer compaction, immutable revisions, originals after restart, scoped permissions/progress, no repeated effects, malformed reply retained previous revision')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

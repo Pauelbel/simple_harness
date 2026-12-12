@@ -297,6 +297,7 @@ pub async fn chat_registered_text(
     model: String,
     system: String,
     selected_version: Option<String>,
+    summary_id: Option<i64>,
     messages: Vec<ChatMessage>,
 ) -> Result<RegisteredReply, String> {
     let server = crate::models::server::Server::local(&server)?;
@@ -308,6 +309,20 @@ pub async fn chat_registered_text(
         return Err("Системная инструкция передаётся отдельно.".into());
     }
     let mut messages = messages;
+    if let Some(id) = summary_id {
+        let text = crate::registered_summary::pinned(
+            &app.state::<crate::task_store::TaskStore>(),
+            &binding,
+            id,
+        )?;
+        messages.insert(
+            0,
+            ChatMessage {
+                role: "user".into(),
+                content: json!({"chat_summary":text}).to_string(),
+            },
+        );
+    }
     if !system.is_empty() {
         messages.insert(
             0,

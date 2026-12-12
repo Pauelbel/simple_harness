@@ -124,7 +124,7 @@ impl TaskStore {
         Self(directory.join("bot-tasks.sqlite3"))
     }
 
-    fn open(&self) -> Result<Connection> {
+    pub(crate) fn open(&self) -> Result<Connection> {
         fs::create_dir_all(self.0.parent().ok_or("Missing app data directory")?)?;
         let mut db = Connection::open(&self.0)?;
         db.pragma_update(None, "foreign_keys", true)?;
