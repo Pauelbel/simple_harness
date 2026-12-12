@@ -1,0 +1,2 @@
+wasmtime==51.0.0 --hash=sha256:cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c
+wasi-python==0.1.7 --hash=sha256:56422778418171b1020d01e822ecba2393e9fcab704e90ecf6ae098469aa74fe
