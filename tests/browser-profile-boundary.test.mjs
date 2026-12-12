@@ -1,0 +1,48 @@
+// Isolated transport prototype. No Tauri command or model can invoke it.
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {createRequire} from 'node:module'
+import {test} from 'node:test'
+
+const require=createRequire(new URL('../apps/package.json',import.meta.url))
+const {request}=require('playwright-core')
+
+test('two local read grants isolate cookies and stop redirects before the next request',async t=>{
+  const visits=[]
+  let redirect=false
+  const server=createServer((req,res)=>{
+    visits.push({method:req.method,path:req.url,cookie:req.headers.cookie})
+    if(req.url==='/report' && redirect){
+      res.writeHead(302,{Location:'/private'})
+    }else{
+      res.setHeader('Set-Cookie','session=fixture-'+visits.length+'; HttpOnly; SameSite=Strict')
+    }
+    res.end('fixture')
+  })
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  t.after(()=>new Promise(resolve=>server.close(resolve)))
+  const grant='http://127.0.0.1:'+server.address().port+'/report'
+  async function createReader(){
+    const profile=await request.newContext()
+    t.after(()=>profile.dispose())
+    return async address=>{
+      if(address!==grant)throw Error('address denied')
+      const result=await profile.get(grant,{maxRedirects:0,timeout:3000})
+      try{
+        if(result.status()!==200)throw Error('response denied')
+        return (await result.text())==='fixture'
+      }finally{await result.dispose()}
+    }
+  }
+  const first=await createReader()
+  const second=await createReader()
+  assert.equal(await first(grant),true)
+  assert.equal(await second(grant),true)
+  assert.equal(await first(grant),true)
+  assert.equal(await second(grant),true)
+  assert.deepEqual(visits.map(v=>v.cookie),[undefined,undefined,'session=fixture-1','session=fixture-2'])
+  await assert.rejects(first(grant.replace('/report','/private')),/address denied/)
+  redirect=true
+  await assert.rejects(first(grant),/response denied/)
+  assert.deepEqual(visits.map(v=>[v.method,v.path]),Array(5).fill(['GET','/report']))
+})
