@@ -19,7 +19,7 @@ public static class ReportSaveDialog {
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, IntPtr value, StringBuilder buffer);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SetText(IntPtr window, uint msg, IntPtr unused, string text);
+    [DllImport("user32.dll", EntryPoint="SendMessageW")] static extern IntPtr EditMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr a, IntPtr b);
     static string ClassName(IntPtr window) {
@@ -37,7 +37,12 @@ public static class ReportSaveDialog {
                 var text=new StringBuilder(512);
                 SendMessage(child,0x000D,(IntPtr)text.Capacity,text);
                 if(text.ToString()!="bot-report.json" && text.ToString()!="bot-report") return true;
-                if(SetText(child,0x000C,IntPtr.Zero,path)==IntPtr.Zero) return true;
+                // Editing through the textbox sends the shell its change notifications.
+                EditMessage(child,0x00B1,IntPtr.Zero,new IntPtr(-1)); // EM_SETSEL
+                foreach(char ch in path) EditMessage(child,0x0102,(IntPtr)(int)ch,IntPtr.Zero); // WM_CHAR
+                text.Clear();
+                SendMessage(child,0x000D,(IntPtr)text.Capacity,text);
+                if(!String.Equals(text.ToString(),path,StringComparison.OrdinalIgnoreCase)) return true;
                 clicked=PostMessage(ok,0x00F5,IntPtr.Zero,IntPtr.Zero);
                 return !clicked;
             },IntPtr.Zero);
