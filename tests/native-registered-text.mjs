@@ -370,14 +370,29 @@ with db:
   await assert.rejects(invoke('chat_text_consultation',{...advisor,consultant:a}))
     console.log('PASS: installed consultant advice and duplicate rejection')
   }
+  const taskFields=['approvals','denials','input_tokens','last_limit_checkpoint','output_tokens','pending','position','status']
   async function checkExport(){
+    const limits=save=>invoke('chat_text_limits',{binding:a,save})
+    const prior=await limits(null)
+    const request=randomUUID()
+    try{
+      await limits({...prior,tokens:1})
+      await assert.rejects(send(a,'report budget fixture',request),/Верхняя граница токенов неизвестна/)
+    }finally{await limits(prior)}
+    await invoke('chat_registered_recover',{binding:a,request,resume:false})
+    const audit=new DatabaseSync(db,{readOnly:true})
+    let position
+    try{position=audit.prepare('SELECT position FROM tasks WHERE bot_id=? AND request_id=?').get(a.botId,request).position}
+    finally{audit.close()}
     await invoke('export-report-button')
     execFileSync('powershell.exe',['-NoProfile','-File',resolve('../tests/save-report-fixture.ps1'),String(app.pid),fixture])
     await until(()=>invoke('visible-text',{text:'Отчёт записан.'}))
     const report=JSON.parse(await readFile(join(fixture,'verified-report.json'),'utf8'))
     assert.deepEqual(Object.keys(report).sort(),['daily_utc_minute','local_text_skills','memory_entries','tasks','version'])
     assert.equal(report.tasks.length,Math.min(100,testCount(a)))
-    for(const task of report.tasks)assert.deepEqual(Object.keys(task).sort(),['approvals','denials','input_tokens','output_tokens','pending','position','status'])
+    for(const task of report.tasks)assert.deepEqual(Object.keys(task).sort(),taskFields)
+    assert.equal(report.tasks.find(task=>task.position===position)?.last_limit_checkpoint,'text_limit:tokens')
+    assert.ok(report.tasks.some(task=>task.last_limit_checkpoint===null))
     console.log('PASS: exported redacted JSON via native Save dialog')
   }
   if(process.argv.includes('--report-only')){
@@ -421,7 +436,8 @@ with db:
   assert.equal(activity[0].status,'completed')
   assert.equal(activity[0].input_tokens,9)
   assert.equal(activity[0].output_tokens,3)
-  assert.deepEqual(Object.keys(activity[0]).sort(),['approvals','denials','input_tokens','output_tokens','pending','position','status'])
+  assert.equal(activity[0].last_limit_checkpoint,null)
+  assert.deepEqual(Object.keys(activity[0]).sort(),taskFields)
   await invoke('chat_acknowledge_result',{binding:a,request:'schedule-'+saved.revision+'-'+occurrence})
   await schedule({action:'disable',revision:saved.revision})
   assert.equal(await schedule({action:'read'}),null)
