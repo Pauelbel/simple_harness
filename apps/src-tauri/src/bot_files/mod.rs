@@ -370,6 +370,19 @@ pub(super) fn execute(
         }
         Ok(current)
     };
+    #[cfg(test)]
+    if matches!(call, Call::DeleteText { .. }) {
+        reviewed_delete(&service.policy_lock, &path, check, |target| {
+            service.confirm(
+                app,
+                token,
+                json!({"token":token,"bot":bot,"operation":"delete_text","path":target,
+                "change":"Удалить этот текстовый файл."}),
+                stopped,
+            )
+        })?;
+        return Ok("Файл удалён.".into());
+    }
     let perform = |policy: &Policy, expected: Option<&str>| {
         logged(app, bot, token, &call, || {
             let usage = if matches!(call, Call::FindTextTools { .. }) {
@@ -501,6 +514,17 @@ pub(super) fn execute(
     }
 }
 
+#[cfg(test)]
+fn reviewed_delete(
+    lock: &Mutex<()>,
+    path: &Path,
+    check: impl Fn() -> Result<Policy, String>,
+    confirm: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let reviewed = with_current_policy(lock, &check, |_| paths::ReviewedDelete::prepare(path))?;
+    confirm(path)?;
+    with_current_policy(lock, check, |_| reviewed.commit())
+}
 fn with_current_policy<T>(
     lock: &Mutex<()>,
     check: impl FnOnce() -> Result<Policy, String>,
@@ -666,6 +690,59 @@ mod tests {
             "readonly"
         );
         assert_eq!(fs::read(&file).unwrap(), b"updated\nshared");
+    }
+
+    #[test]
+    fn delete_requires_exact_confirmation_and_current_write_grant() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("fixture.txt");
+        fs::write(&raw, "fixture").unwrap();
+        let canonical = raw.canonicalize().unwrap();
+        let path = clean(canonical.to_str().unwrap().trim_start_matches(r"\\?\")).unwrap();
+        let rw = Cell::new(true);
+        let root = path.parent().unwrap().to_string_lossy().into_owned();
+        let check = || {
+            let p = Policy {
+                ask: false,
+                roots: vec![Root {
+                    path: root.clone(),
+                    writable: rw.get(),
+                }],
+            };
+            folder_allows(&p, &path, true)
+                .then_some(p)
+                .ok_or("RW required".into())
+        };
+        let lock = Mutex::new(());
+        assert!(reviewed_delete(&lock, &path, check, |_| Err("denied".into())).is_err());
+        assert!(reviewed_delete(&lock, &path, check, |_| {
+            rw.set(false);
+            Ok(())
+        })
+        .is_err());
+        assert!(reviewed_delete(&lock, &path, check, |_| panic!("read-only")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"fixture");
+        rw.set(true);
+        let alias = dir.path().join("alias.txt");
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(reviewed_delete(&lock, &path, check, |_| panic!("hard link")).is_err());
+        fs::remove_file(alias).unwrap();
+        fs::write(&path, b"bad\0text").unwrap();
+        assert!(reviewed_delete(&lock, &path, check, |_| panic!("binary")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"bad\0text");
+        let directory = path.parent().unwrap().join("directory.txt");
+        fs::create_dir(&directory).unwrap();
+        assert!(paths::ReviewedDelete::prepare(&directory).is_err());
+        fs::write(&path, "fixture").unwrap();
+        reviewed_delete(&lock, &path, check, |target| {
+            assert_eq!(target, path);
+            assert!(fs::write(target, "racing edit").is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!path.exists());
+        assert!(reviewed_delete(&lock, &path, check, |_| panic!("missing")).is_err());
     }
 
     #[test]

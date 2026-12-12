@@ -11,7 +11,7 @@ use std::{
 const READ_LIMIT: usize = 256 * 1024;
 const RESULT_LIMIT: usize = 3500;
 
-fn read(file: &mut fs::File) -> Result<String, String> {
+pub(super) fn read(file: &mut fs::File) -> Result<String, String> {
     let mut bytes = Vec::new();
     file.take((READ_LIMIT + 1) as u64)
         .read_to_end(&mut bytes)

@@ -153,6 +153,56 @@ pub(super) fn inspect(file: &File, directory: bool) -> Result<(), String> {
     }
     Ok(())
 }
+fn disposition(file: &File, delete: u8) -> Result<(), String> {
+    let ok = unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &delete, 1) };
+    if ok == 0 {
+        return Err("Не удалось изменить состояние файла.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) struct ReviewedDelete {
+    pin: Pinned,
+    file: File,
+    revision: String,
+}
+#[cfg(test)]
+impl ReviewedDelete {
+    pub fn prepare(path: &Path) -> Result<Self, String> {
+        if path.extension().and_then(|e| e.to_str()) != Some("txt") || super::critical(path) {
+            return Err("Выберите обычный текстовый файл .txt.".into());
+        }
+        let pin = Pinned::parent(path.to_owned())?;
+        let mut file = OpenOptions::new()
+            .access_mode(0x80000000 | 0x00010000)
+            .share_mode(0)
+            .custom_flags(NO_FOLLOW)
+            .open(path)
+            .map_err(|_| "Файл недоступен.")?;
+        inspect(&file, false)?;
+        check_name(&file, path)?;
+        let revision = super::operations::read(&mut file)?;
+        Ok(Self {
+            pin,
+            file,
+            revision,
+        })
+    }
+    pub fn commit(mut self) -> Result<(), String> {
+        use std::io::Seek;
+        inspect(&self.file, false)?;
+        check_name(&self.file, &self.pin.path)?;
+        self.file
+            .rewind()
+            .map_err(|_| "Не удалось проверить ревизию.")?;
+        if super::operations::read(&mut self.file)? != self.revision {
+            return Err("Файл изменился.".into());
+        }
+        disposition(&self.file, 1)
+    }
+}
+
 pub(super) struct Pinned {
     _ancestors: Vec<File>,
     pub path: PathBuf,
@@ -192,20 +242,12 @@ impl Pinned {
         inspect(&file, false)?;
         check_name(&file, &self.path)?;
         // Mark only our newly created file for cleanup on close until its full contents are synced.
-        let disposition = |delete: u8| {
-            let ok = unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &delete, 1) };
-            if ok == 0 {
-                Err("Не удалось зафиксировать состояние нового файла.".to_owned())
-            } else {
-                Ok(())
-            }
-        };
-        disposition(1)?;
+        disposition(&file, 1)?;
         (&file)
             .write_all(bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| "Не удалось записать новый файл.")?;
-        disposition(0)
+        disposition(&file, 0)
     }
 }
 pub(super) fn validate_directory(path: &Path) -> Result<(), String> {

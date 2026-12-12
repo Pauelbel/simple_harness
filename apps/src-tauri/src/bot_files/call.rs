@@ -8,6 +8,10 @@ use serde::Deserialize;
     deny_unknown_fields
 )]
 pub(super) enum Call {
+    #[cfg(test)]
+    DeleteText {
+        path: String,
+    },
     PreparePython {
         path: String,
     },
@@ -68,6 +72,8 @@ pub(super) enum Call {
 impl Call {
     pub fn path(&self) -> &str {
         match self {
+            #[cfg(test)]
+            Self::DeleteText { path } => path,
             Self::ListFiles { path }
             | Self::PreparePython { path }
             | Self::RunPython { path, .. }
@@ -84,6 +90,8 @@ impl Call {
     }
     pub fn name(&self) -> &'static str {
         match self {
+            #[cfg(test)]
+            Self::DeleteText { .. } => "delete_text",
             Self::PreparePython { .. } => "prepare_python",
             Self::RunPython { .. } => "run_python",
             Self::InstallPythonWheel { .. } => "install_python_wheel",
@@ -99,6 +107,10 @@ impl Call {
         }
     }
     pub fn writes(&self) -> bool {
+        #[cfg(test)]
+        if matches!(self, Self::DeleteText { .. }) {
+            return true;
+        }
         matches!(
             self,
             Self::WriteFile { .. }
