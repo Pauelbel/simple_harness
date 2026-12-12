@@ -199,10 +199,22 @@ pub fn chat_acknowledge_result(
     app: AppHandle,
     binding: crate::task_store::ChatBinding,
     request: String,
+    displayed: Option<bool>,
 ) -> Result<(), String> {
     app.state::<crate::task_store::TaskStore>()
-        .acknowledge_result(&binding, &request)
+        .acknowledge_result(&binding, &request, displayed.unwrap_or(false))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_displayed_turns(
+    store: tauri::State<'_, crate::task_store::TaskStore>,
+    binding: crate::task_store::ChatBinding,
+    after: Option<String>,
+) -> Result<Vec<crate::task_store::DisplayedTurn>, String> {
+    store
+        .displayed_turns(&binding, after.as_deref())
+        .map_err(|_| "Не удалось восстановить переписку.".into())
 }
 
 #[tauri::command]

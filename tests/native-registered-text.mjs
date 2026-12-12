@@ -92,7 +92,19 @@ const testBot=${JSON.stringify(a)}
 localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:${JSON.stringify(server)},model:'fixture'}))
 if(!localStorage.getItem('simple-harness.dialogues.v2')) localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({current:testBot.chatId,
  bots:[{id:testBot.botId,registeredChatId:testBot.chatId,name:'Test',title:'Test queue',description:'Test',memoryEnabled:false}],
- chats:[{id:testBot.chatId,botId:testBot.botId,messages:[],draft:'',skill:'auto',images:[]}]}))
+ chats:[{id:testBot.chatId,botId:testBot.botId,messages:[],draft:'',skill:'auto',images:[]},{id:'ordinary-durability',botId:'',messages:[{role:'user',content:'ordinary original'},{role:'assistant',content:'ordinary reply'}],draft:'ordinary draft',skill:'auto',images:[]}]}))
+// Capture actual persisted WebView state before Svelte starts. For designated
+// synthetic turns, replay the observed stale-cache condition deterministically.
+const cached=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
+const cachedChat=cached.chats.find(c=>c.id===testBot.chatId)
+const bootIds=cachedChat.messages.filter(m=>m.turnId).map(m=>m.turnId)
+let injected=null
+const lastUser=cachedChat.messages.at(-2)
+if(lastUser?.role==='user' && /^durability stale [12]$/.test(lastUser.content) && cachedChat.messages.at(-1)?.role==='assistant'){
+ injected=lastUser.turnId
+ cachedChat.messages.splice(-2)
+ localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify(cached))
+}
 async function startTest(){
  const call=(cmd,args)=>window.__TAURI_INTERNALS__.invoke(cmd,args)
  stage.textContent='CI native IPC started: '+location.origin
@@ -100,7 +112,7 @@ async function startTest(){
  stage.textContent='CI native IPC returned: '+root
  if(root!==${JSON.stringify(notes)}) throw Error('Unexpected test profile: '+root)
  const record=(path,value)=>call('save_note',{path,content:JSON.stringify(value)})
- await record('ready.md',{origin:location.origin,profile:root})
+ await record('ready.md',{origin:location.origin,profile:root,bootIds,injected})
  async function dispatch({id,cmd,args}){
    try {
      let value
@@ -122,6 +134,18 @@ async function startTest(){
        if(!toggle || toggle.disabled)throw Error('Missing local chat memory setting')
        toggle.click()
        value=true
+     }else if(cmd==='displayed-pair'){
+       const log=document.querySelector('[role=log][data-chat-id="'+testBot.chatId+'"]')
+       const questions=log?[...log.querySelectorAll('.question[data-turn-id]')].filter(q=>q.dataset.turnId===args.request):[]
+       const answer=questions[0]?.nextElementSibling
+       const state=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
+       const chat=state.chats.find(c=>c.id===testBot.chatId)
+       const index=chat.messages.findIndex(m=>m.turnId===args.request)
+       value={chat:log?.dataset.chatId??null,current:state.current,count:questions.length,
+         question:questions[0]?.textContent??'',answer:answer?.matches('.answer')?answer.textContent:'',
+         pair:index<0?[]:chat.messages.slice(index,index+2).map(m=>[m.role,m.content])}
+     }else if(cmd==='ordinary-original'){
+       value=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')).chats.find(c=>c.id==='ordinary-durability')
      }else if(cmd==='original-turns'){
        const state=JSON.parse(localStorage.getItem('simple-harness.dialogues.v2'))
        value=state.chats.find(chat=>chat.id===testBot.chatId).messages.map(m=>[m.role,m.content])
@@ -654,6 +678,40 @@ with db:
   for(let n=0;n<3;n++)await invoke('send-from-form',{text:uiText+n,expected:'fixture '+uiText+n})
   assert.ok(arrivals.some(r=>r.body.messages.some(m=>m.content.startsWith('{"chat_summary":'))))
   const originalsAfter=await invoke('original-turns')
+  const ordinaryOriginal=await invoke('ordinary-original')
+  async function restartConfirmed(prompt,stale=false){
+    const disk=new DatabaseSync(db,{readOnly:true})
+    const record=()=>disk.prepare("SELECT request_id AS request,t.task_id AS task,t.status,p.acknowledged AS ack,json_extract(t.message,'$[#-1].content') AS prompt,json_extract(p.result,'$.content') AS answer FROM tasks t JOIN text_progress p USING(task_id) JOIN displayed_turns USING(task_id) WHERE bot_id=? AND chat_id=? AND json_extract(t.message,'$[#-1].content')=? ORDER BY position DESC LIMIT 1").get(a.botId,a.chatId,prompt)
+    await until(()=>record()?.ack===1,'host committed displayed turn')
+    const saved={...record()}
+    assert.equal(saved.status,'completed')
+    assert.equal(saved.answer,'fixture '+prompt)
+    const pair=[[ 'user',prompt ],['assistant',saved.answer]]
+    const visiblePair=async()=>{
+      const p=await invoke('displayed-pair',{request:saved.request})
+      return p.chat===a.chatId && p.current===a.chatId && p.count===1 && p.question.includes(prompt) && p.answer.includes(saved.answer) && JSON.stringify(p.pair)===JSON.stringify(pair)
+    }
+    await until(visiblePair,'exact committed pair visible before forced exit')
+    const effects=()=>disk.prepare('SELECT count(*) AS n FROM host_effects').get().n
+    const effectCount=effects(),calls=arrivals.length
+    disk.close()
+    execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
+    const stopped=new DatabaseSync(db,{readOnly:true})
+    assert.equal(stopped.prepare("SELECT json_extract(result,'$.content') AS value FROM text_progress WHERE task_id=? AND acknowledged=1").get(saved.task).value,saved.answer)
+    stopped.close()
+    await unlink(join(notes,'ready.md'))
+    app=launch()
+    await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened forced-exit profile')
+    const boot=JSON.parse(await readFile(join(notes,'ready.md'),'utf8'))
+    if(stale)assert.ok(boot.injected===saved.request || !boot.bootIds.includes(saved.request))
+    await until(visiblePair,'exact committed pair visible after forced exit')
+    const after=new DatabaseSync(db,{readOnly:true})
+    assert.equal(after.prepare('SELECT count(*) AS n FROM host_effects').get().n,effectCount)
+    after.close()
+    assert.equal(arrivals.length,calls)
+    assert.deepEqual(await invoke('ordinary-original'),ordinaryOriginal)
+    console.log('PASS: crash reconciliation',JSON.stringify({bot:a.botId,chat:a.chatId,request:saved.request,task:saved.task,ack:1,rawCacheHadTurn:boot.bootIds.includes(saved.request),staleInjected:boot.injected===saved.request,visibleCopies:1,additionalModelCalls:0,additionalEffects:0}))
+  }
   assert.deepEqual(originalsAfter.slice(0,originals.length),originals)
   const anchor=randomUUID()
   await send(a,'Прогресс: проверка завершена',anchor)
@@ -673,10 +731,7 @@ with db:
   invalidSummary=false
   assert.equal((await compact(a,{action:'latest'})).id,summary.id)
   assert.ok(!['Соседняя контрольная цель','Чужая контрольная стадия',marker,'PRIVATE_BODY_FIXTURE',uiText].some(value=>JSON.stringify(summaryRequests).includes(value)))
-  execFileSync('taskkill',['/PID',String(app.pid),'/T','/F'])
-  await unlink(join(notes,'ready.md'))
-  app=launch()
-  await until(()=>stat(join(notes,'ready.md')).then(()=>true,()=>false),'reopened compacted chat')
+  await restartConfirmed(uiText+2)
   assert.deepEqual(await invoke('original-turns'),originalsAfter)
   assert.deepEqual(await compact(a,{action:'latest'}),summary)
   assert.equal((await compact(a,createSummary(anchor))).id,summary.id)
@@ -753,6 +808,14 @@ with db:
     assert.ok(!JSON.stringify([...arrivals.map(r=>r.body),...embeddingRequests,...extractionRequests,...summaryRequests]).includes(marker))
   }
   console.log('PASS: corrected own-bot fact in the actual first local request, default/disabled/foreign/over-budget/replay excluded, empty tools and unchanged stored envelope')
+  await invoke('return-chat')
+  for(let i=1;i<=2;i++){
+    const prompt='durability stale '+i
+    await invoke('send-from-form',{text:prompt,expected:'fixture '+prompt})
+    await restartConfirmed(prompt,true)
+    assert.deepEqual((await searchFacts('индиго')).map(f=>f.id),[color.id])
+    assert.deepEqual(await compact(a,createSummary(anchor)),summary)
+  }
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')
   console.log('PASS: native IPC, FIFO, independent bot, empty tools, error, cancellation and ordinary session')
 }catch(error){

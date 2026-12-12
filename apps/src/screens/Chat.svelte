@@ -92,7 +92,7 @@
         const answer=detail.result ? JSON.parse(detail.result) : null
         checkpoint = {message,updates:detail.updates,answer:answer?.content ?? ''}
         if(detail.completed && answer && !live && chat.saveRecovered(binding.chatId,detail.request,message,detail.updates,answer)){
-          await invoke('chat_acknowledge_result',{binding,request:detail.request})
+          await invoke('chat_acknowledge_result',{binding,request:detail.request,displayed:true})
           if(closed) return
           checkpoint=null
         }
@@ -100,7 +100,8 @@
       task = value
       if (live || value || detail?.completed) timer = setTimeout(refresh, 750)
     }
-    void refresh()
+    if(live)void refresh()
+    else void chat.reconcileDisplayed({botId:bot.id,chatId:selected.id}).then(()=>{if(!closed)void refresh()}).catch(e=>{if(!closed)error=String(e)})
     return () => { closed = true; clearTimeout(timer) }
   })
   async function saveResult(action:'request'|'approve'|'deny'|'resume') {
@@ -390,11 +391,11 @@
   <div class="conversation" class:is-empty={empty}>
     {#if bot?.registeredChatId}<p class="hint">Локальный текстовый профиль · без инструментов, вложений и сжатия.</p>{/if}
     {#if windowError}<p class="error-banner" role="alert">{windowError}</p>{/if}
-    <div class="transcript" role="log" aria-label="Сообщения чата" bind:this={log}>
+    <div class="transcript" data-chat-id={selected.id} role="log" aria-label="Сообщения чата" bind:this={log}>
       <div class="turns">
         {#each selected.messages as item}
           {#if item.role === 'user'}
-            <div class="question"><span class="question-author">Вы</span>{item.content}{@render photos(item.images)}</div>
+            <div class="question" data-turn-id={item.turnId}><span class="question-author">Вы</span>{item.content}{@render photos(item.images)}</div>
           {:else}
             <article class="answer">
               {@render responseHeading(item.model,item.skill,item.reasoning)}

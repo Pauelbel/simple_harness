@@ -56,6 +56,35 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
   const running = new SvelteMap<string, Turn>()
   const inputs = new SvelteMap<string, {units:number;compacted:boolean}>()
   const memoryMatches = new SvelteMap<string, string>()
+  const restoring=new Map<string,Promise<void>>()
+  function reconcileDisplayed(binding:Binding):Promise<void> {
+    const pending=restoring.get(binding.chatId)
+    if(pending)return pending
+    const load=async()=>{
+      const target=chats.find(c=>c.id===binding.chatId && c.botId===binding.botId)
+      if(!target || readOnly)return
+      let after=target.messages.slice().reverse().find(m=>m.role==='user' && m.turnId)?.turnId
+      for(;;){
+        const rows=await invoke<(Answer & {request:string;prompt:string;model:string;updates:string[]})[]>('chat_displayed_turns',{binding,after})
+        if(!chats.includes(target) || !rows.length)return
+        let changed=false
+        for(const row of rows){
+          after=row.request
+          if(target.messages.some(m=>m.turnId===row.request))continue
+          target.messages.push({role:'user',content:row.prompt,turnId:row.request},
+            ...row.updates.map(content=>({role:'user' as const,content})),
+            {role:'assistant',content:row.content,reasoning:row.reasoning,model:row.model})
+          if(target.draft===row.prompt)target.draft=''
+          changed=true
+        }
+        if(changed && !save())throw Error('Не удалось сохранить восстановленную переписку.')
+        if(rows.length<32)return
+      }
+    }
+    const operation=load().finally(()=>restoring.delete(binding.chatId))
+    restoring.set(binding.chatId,operation)
+    return operation
+  }
   const visibleBots = $derived(bots.filter(bot => !bot.archived))
   const archivedIds = $derived(new Set(bots.filter(bot => bot.archived).map(bot => bot.id)))
   const visibleChats = $derived(chats.filter(chat => !archivedIds.has(chat.botId)))
@@ -247,8 +276,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     if (!save()) { chat.goal = priorGoal; delete chat.lastRun; return }
     running.set(chat.id, {id:chat.id,runId,user,controller})
     let completed = false
-    const history = chat.messages.slice()
+    let history=chat.messages.slice()
     try {
+      if(owner?.registeredChatId){
+        await reconcileDisplayed({botId:owner.id,chatId:chat.id})
+        history=chat.messages.slice()
+      }
       if (owner?.registeredChatId) {
         memoryMatches.delete(chat.id)
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
@@ -269,7 +302,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
           chat.messages = [...history,user,...(answer.updates ?? []).map(content=>({role:'user' as const,content})),{role:'assistant',content:answer.content,reasoning:answer.reasoning,model:profile.model,skill:skill?.name}]
           chat.draft = ''
           delete chat.lastRun
-          if (save()) await invoke('chat_acknowledge_result',{binding:{botId:owner.id,chatId:chat.id},request:runId}).catch(()=>{})
+          if (save()) await invoke('chat_acknowledge_result',{binding:{botId:owner.id,chatId:chat.id},request:runId,displayed:true}).catch(()=>{})
         } finally { controller.signal.removeEventListener('abort',cancel) }
         return
       }
@@ -374,6 +407,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     get memoryError() { return memory.error(bot) },
     get memorySearchStatus() { return bot?.memoryEnabled ? memoryMatches.get(active.id) : undefined },
     get readOnly() { return readOnly },
-    save, saveRecovered, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool, clearGoal,
+    save, saveRecovered, reconcileDisplayed, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool, clearGoal,
   }
 }

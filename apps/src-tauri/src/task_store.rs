@@ -73,6 +73,16 @@ pub struct RecoveryDetail {
     completed: bool,
 }
 
+#[derive(Serialize)]
+pub struct DisplayedTurn {
+    request: String,
+    prompt: String,
+    content: String,
+    reasoning: Option<String>,
+    model: String,
+    updates: Vec<String>,
+}
+
 pub enum Outcome {
     Completed,
     Failed,
@@ -611,11 +621,49 @@ impl TaskStore {
         }))
     }
 
-    pub(crate) fn acknowledge_result(&self, binding: &ChatBinding, request: &str) -> Result<()> {
-        self.open()?.execute("UPDATE text_progress SET acknowledged=1 WHERE task_id IN
+    pub(crate) fn acknowledge_result(
+        &self,
+        binding: &ChatBinding,
+        request: &str,
+        displayed: bool,
+    ) -> Result<()> {
+        let mut db = self.open()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if displayed {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS displayed_turns(task_id TEXT PRIMARY KEY REFERENCES tasks(task_id))")?;
+            tx.execute("INSERT OR IGNORE INTO displayed_turns SELECT t.task_id FROM tasks t JOIN registered_chats USING(bot_id,chat_id) JOIN text_progress p USING(task_id) WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3 AND t.status='completed' AND p.result IS NOT NULL",params![binding.bot_id,binding.chat_id,request])?;
+        }
+        tx.execute("UPDATE text_progress SET acknowledged=1 WHERE task_id IN
             (SELECT task_id FROM tasks JOIN registered_chats USING(bot_id,chat_id) WHERE status='completed'
             AND bot_id=?1 AND chat_id=?2 AND request_id=?3)",params![binding.bot_id,binding.chat_id,request])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn displayed_turns(
+        &self,
+        b: &ChatBinding,
+        after: Option<&str>,
+    ) -> Result<Vec<DisplayedTurn>> {
+        if !self.0.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let db = Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='displayed_turns' AND type='table')",[],|r|r.get::<_,bool>(0))? {return Ok(Vec::new())}
+        let mut stmt=db.prepare("SELECT request_id,json_extract(t.message,'$[#-1].content'),json_extract(p.result,'$.content'),json_extract(p.result,'$.reasoning'),json_extract(json_extract(snapshot,'$.model_id'),'$[1]'),(SELECT json_group_array(message) FROM (SELECT u.message FROM pending_updates u WHERE u.task_id=t.task_id AND delivered_run IS NOT NULL ORDER BY u.id)) FROM tasks t JOIN registered_chats USING(bot_id,chat_id) JOIN displayed_turns USING(task_id) JOIN text_progress p USING(task_id) WHERE bot_id=?1 AND chat_id=?2 AND position>coalesce((SELECT position FROM tasks WHERE bot_id=?1 AND chat_id=?2 AND request_id=?3),0) ORDER BY position LIMIT 32")?;
+        let mut rows = stmt.query(params![b.bot_id, b.chat_id, after])?;
+        let mut turns = Vec::new();
+        while let Some(r) = rows.next()? {
+            turns.push(DisplayedTurn {
+                request: r.get(0)?,
+                prompt: r.get(1)?,
+                content: r.get(2)?,
+                reasoning: r.get(3)?,
+                model: r.get(4)?,
+                updates: serde_json::from_str(&r.get::<_, String>(5)?)?,
+            });
+        }
+        Ok(turns)
     }
 
     pub(crate) fn recover_text<T: Serialize>(

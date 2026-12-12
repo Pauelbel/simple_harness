@@ -126,6 +126,8 @@ pub fn run() {
                     #[cfg(windows)]
                     agent::chat_acknowledge_result,
                     #[cfg(windows)]
+                    agent::chat_displayed_turns,
+                    #[cfg(windows)]
                     agent::chat_registered_update,
                     #[cfg(windows)]
                     bot_files::chat_register_new_bot,
