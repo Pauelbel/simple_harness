@@ -151,6 +151,8 @@ pub fn run() {
                     #[cfg(windows)]
                     manual_memory::chat_manual_bot_memory,
                     #[cfg(windows)]
+                    manual_memory::embeddings::chat_search_bot_memory,
+                    #[cfg(windows)]
                     bot_files::chat_save_file_policy,
                     #[cfg(windows)]
                     bot_files::chat_decide_file_approval,

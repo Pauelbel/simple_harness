@@ -434,6 +434,7 @@
         </details>
       {/if}
       {#if error || chat.error}<p class="error-banner" role="alert">{error || chat.error}</p>{/if}
+      {#if chat.memorySearchStatus}<p class="hint" role="status">{chat.memorySearchStatus}</p>{/if}
       {#if chat.memoryError}<p class="error-banner" role="status">{chat.memoryError}</p>{/if}
       {#if selected.lastRun && selected.lastRun.status !== 'running'}
         <p class="error-banner" role="status">{selected.lastRun.status === 'interrupted' ? 'Ответ прерван при выходе. Запрос не повторён.'

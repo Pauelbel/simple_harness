@@ -39,6 +39,10 @@ function read() {
 
 export function createModelLibrary() {
   let profiles = $state(read())
+  const embeddingKey='simple-harness.memory-embedding-model.v1'
+  let embeddingId=$state(localStorage.getItem(embeddingKey) ?? '')
+  const embeddingChoices=$derived(profiles.saved.filter(profile=>!profile.compatible))
+  const embedding=$derived(embeddingChoices.find(profile=>modelId(profile)===embeddingId))
   const checks = new SvelteMap<string, {status: Status}>()
 
   function persist(selected: Profile, saved: Profile[]) {
@@ -99,6 +103,13 @@ export function createModelLibrary() {
   }
 
   return {
+    get embedding() { return embedding },
+    get embeddingChoices() { return embeddingChoices },
+    selectEmbedding(id:string) {
+      if(id && !embeddingChoices.some(profile=>modelId(profile)===id)) throw Error('Выберите сохранённую локальную модель.')
+      localStorage.setItem(embeddingKey,id)
+      embeddingId=id
+    },
     get selected() { return profiles.selected },
     get saved() { return profiles.saved },
     save, remove, status, track,

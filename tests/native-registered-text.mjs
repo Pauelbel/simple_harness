@@ -14,10 +14,24 @@ const fixture=await mkdtemp(join(tmpdir(),'registered-text-'))
 const identifier='ai.mysimple.desktop.test-'+randomUUID()
 const target='x86_64-pc-windows-msvc'
 const arrivals=[]
+const embeddingRequests=[]
+let embeddingFailure=''
 const model=createServer(async(req,res)=>{
   let raw=''
   for await(const chunk of req) raw+=chunk
   const body=JSON.parse(raw)
+  if(req.url==='/v1/embeddings'){
+    embeddingRequests.push(body)
+    if(embeddingFailure==='timeout')return
+    if(embeddingFailure==='error'){res.writeHead(503);res.end();return}
+    assert.equal(body.model,'fixture')
+    assert.deepEqual(Object.keys(body).sort(),['input','model'])
+    const data=body.input.map((input,index)=>({index,embedding:
+      ['Фиолетовая папка','сиреневое хранилище'].includes(input)?[1,0]:[0,1]}))
+    res.setHeader('content-type','application/json')
+    res.end(JSON.stringify({data:data.reverse()}))
+    return
+  }
   const prompt=body.messages.at(-1).content
   arrivals.push({prompt,body,res})
   if(prompt==='slot holder'||prompt==='A1'||prompt==='cancel'||prompt==='hold'||prompt==='decline'||(prompt==='restart' && arrivals.filter(x=>x.prompt===prompt).length===1)) return
@@ -66,6 +80,13 @@ async function startTest(){
        await Promise.resolve()
        const toggle=document.querySelector('.memory-toggle input')
        if(!toggle.checked)toggle.click()
+       value=true
+     }else if(cmd==='select-embedding'){
+       const select=document.querySelector('.settings-content details select')
+       const option=[...select.options].find(o=>o.textContent.includes('fixture'))
+       if(!option)throw Error('Missing local embedding profile')
+       select.value=option.value
+       select.dispatchEvent(new Event('change',{bubbles:true}))
        value=true
      }else if(cmd==='memory-query'){
        const input=document.querySelector('section input[type=search]')
@@ -492,10 +513,40 @@ with db:
   await invoke('memory-query',{query:'папка'})
   await visible('Фиолетовая папка')
   capture('manual-memory')
+  const lookup=(binding,query,provider={server,model:'fixture'})=>invoke('chat_search_bot_memory',{binding,query,provider})
+  const marker='sk-QASECRETFIXTURE9999'
+  const synonym='сиреневое хранилище'
+  await assert.rejects(memory(a,{kind:'add',text:marker}))
+  const before=embeddingRequests.length
+  await assert.rejects(lookup({...b,chatId:a.chatId},synonym))
+  assert.equal((await lookup(a,marker)).semantic,false)
+  assert.equal((await lookup(a,synonym,{server:'https://example.invalid',model:'fixture'})).semantic,false)
+  assert.equal(embeddingRequests.length,before)
+  assert.deepEqual((await lookup(b,synonym)).entries,[])
+  assert.ok(!embeddingRequests.some(r=>r.input.includes('Фиолетовая папка')))
+  assert.deepEqual((await lookup(sibling,synonym)).entries.map(r=>r.id),[fact.id])
+  await invoke('select-embedding')
+  await invoke('memory-query',{query:synonym})
+  await until(()=>embeddingRequests.some(r=>r.input.includes('Фиолетовая папка')),'selected model indexed own fact')
+  assert.equal(embeddingRequests.filter(r=>r.input.includes('Фиолетовая папка')).length,1)
+  for(const mode of ['error','timeout']){
+    embeddingFailure=mode
+    const fallback=await lookup(a,'папка')
+    assert.equal(fallback.semantic,false)
+    assert.deepEqual(fallback.entries.map(r=>r.id),[fact.id])
+  }
+  embeddingFailure=''
+  await invoke('return-chat')
+  await invoke('send-from-form',{text:synonym,expected:'fixture '+synonym})
+  await visible('поиск по тексту и смыслу · найдено: 1')
+  assert.ok(!JSON.stringify(arrivals.at(-1).body).includes('Фиолетовая папка'))
   await memory(a,{kind:'edit',id:fact.id,text:'Зелёный каталог'})
+  assert.deepEqual((await lookup(a,synonym)).entries,[])
   assert.deepEqual(await memory(sibling,{kind:'search',query:'папка'}),[])
   assert.equal((await memory(sibling,{kind:'search',query:'каталог'}))[0].id,fact.id)
   await memory(sibling,{kind:'delete',id:fact.id})
+  assert.deepEqual((await lookup(a,'зелень')).entries,[])
+  assert.ok(!JSON.stringify(embeddingRequests).includes(marker))
   assert.deepEqual(await memory(a,{kind:'search',query:'каталог'}),[])
   console.log('PASS: isolated manual memory, sibling chat, restart, full-text search, edit and delete')
   console.log('PASS: installed permission window, exact request, sibling slot, restart, denial, one stored result')

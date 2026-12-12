@@ -1,11 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { invoke } from '@tauri-apps/api/core'
+  import { modelId, type ModelLibrary } from '../lib/model-library.svelte'
+  import { searchManualMemory } from '../lib/manual-memory-search'
   import type { Bot } from '../lib/bot-history'
   import type { BotMemory } from '../lib/bot-memory.svelte'
   import type { MemoryEntry } from '../lib/bot-memory-store'
   import { maxMemoryText } from '../lib/bot-memory-extraction'
-  let {bot, memory, toggle, openSource, chatId}:{
+  let {bot, memory, toggle, openSource, chatId, library}:{
+    library:ModelLibrary
     bot:Bot|undefined; chatId?:string; memory:BotMemory; toggle:(id:string, value:boolean)=>void; openSource:(id:string)=>void
   }=$props()
   type DisplayEntry = Pick<MemoryEntry,'id'|'text'> & {changedAt?:number; source?:{chat:string}}
@@ -15,6 +18,7 @@
   let dialog:HTMLDialogElement
   let manual=$state<DisplayEntry[]>([])
   let query=$state('')
+  let searchStatus=$state('')
   let busy=$state(false)
   let request=0
   const registered=$derived(!!bot?.registeredChatId)
@@ -27,9 +31,12 @@
   async function search() {
     const version=++request
     try {
-      const rows=await call({kind:'search',query})
+      if(!bot?.registeredChatId) return
+      const provider=library.embedding
+      const result=await searchManualMemory({botId:bot.id,chatId:chatId ?? bot.registeredChatId},query,provider)
       if(version===request) {
-        manual=rows.map(row=>({id:row.id,text:row.text,source:{chat:row.chat}}))
+        manual=result.entries.map(row=>({id:row.id,text:row.text,source:{chat:row.chat}}))
+        searchStatus=provider && query.trim() && !result.semantic ? 'Доступны результаты полнотекстового поиска.' : ''
         error=''
       }
     } catch(e) { if(version===request) { manual=[]; error=String(e) } }
@@ -74,11 +81,27 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if bot.memoryEnabled}
       {#if registered}
+        <details>
+          <summary>Модель семантического поиска</summary>
+          <p class="hint">Настройка общая для ботов. При поиске и перед задачей выбранная локальная модель получает поисковый текст и записи памяти текущего бота для индексации.</p>
+          <label>Локальная модель
+            <select class="control-field" value={library.embedding ? modelId(library.embedding) : ''} onchange={e=>{
+              try { library.selectEmbedding(e.currentTarget.value); void search() } catch(reason) { error=String(reason) }
+            }}>
+              <option value="">Только полнотекстовый поиск</option>
+              {#each library.embeddingChoices as profile}
+                <option value={modelId(profile)}>{profile.model} · {profile.server}</option>
+              {/each}
+            </select>
+          </label>
+          <p class="hint">Добавьте модель с поддержкой embeddings в настройках моделей.</p>
+        </details>
         <form onsubmit={e=>{e.preventDefault();void search()}}>
           <label>Поиск по записям<input class="control-field" bind:value={query} maxlength="1024" type="search" /></label>
           <button class="button">Найти</button>
           <button type="button" class="button" onclick={()=>edit()}>Добавить запись</button>
         </form>
+        {#if searchStatus}<p role="status">{searchStatus}</p>{/if}
       {:else}
         <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
       {/if}

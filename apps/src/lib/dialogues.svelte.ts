@@ -9,6 +9,7 @@ import { botFields, botHistoryKey, legacyHistoryKey, readBotHistory, type Bot, t
 import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary, type BudgetTuning } from './context-budget'
 import type { BotMemory } from './bot-memory.svelte'
 import { recallChats } from './bot-recall'
+import { searchManualMemory } from './manual-memory-search'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string; turnId?:string }
 export type Dialogue = {
@@ -54,6 +55,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
   type Turn = { id:string; runId:string; user:Entry; preview?:Answer; stopping?:boolean; compressing?:boolean; compacted?:boolean; units?:number; controller:AbortController }
   const running = new SvelteMap<string, Turn>()
   const inputs = new SvelteMap<string, {units:number;compacted:boolean}>()
+  const memoryMatches = new SvelteMap<string, string>()
   const visibleBots = $derived(bots.filter(bot => !bot.archived))
   const archivedIds = $derived(new Set(bots.filter(bot => bot.archived).map(bot => bot.id)))
   const visibleChats = $derived(chats.filter(chat => !archivedIds.has(chat.botId)))
@@ -248,6 +250,14 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     const history = chat.messages.slice()
     try {
       if (owner?.registeredChatId) {
+        memoryMatches.delete(chat.id)
+        if(owner.memoryEnabled && new TextEncoder().encode(prompt).length<=1024) {
+          try {
+            const result=await searchManualMemory({botId:owner.id,chatId:chat.id},prompt,library.embedding)
+            memoryMatches.set(chat.id,`Память · ${result.semantic ? 'поиск по тексту и смыслу' : 'полнотекстовый поиск'} · найдено: ${result.entries.length}`)
+          } catch { memoryMatches.set(chat.id,'Поиск по памяти недоступен.') }
+          controller.signal.throwIfAborted()
+        }
         const cancel = () => { void invoke('chat_cancel', {runId}).catch(() => undefined) }
         controller.signal.addEventListener('abort', cancel, {once:true})
         try {
@@ -364,6 +374,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory:Bo
     isRunning: (id:string) => running.has(id),
     get error() { return error },
     get memoryError() { return memory.error(bot) },
+    get memorySearchStatus() { return bot?.memoryEnabled ? memoryMatches.get(active.id) : undefined },
     get readOnly() { return readOnly },
     save, saveRecovered, select, selectBot, storeBot, removeBot, setMemory, create, remove, send, stop, recordTool, clearGoal,
   }

@@ -11,4 +11,7 @@ CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
   INSERT INTO idx(idx,rowid,text) VALUES('delete',old.rowid,old.text);
   INSERT INTO idx(rowid,text) VALUES(new.rowid,new.text);
 END;
+CREATE TABLE IF NOT EXISTS vectors(id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS invalidate_vector_edit AFTER UPDATE ON facts BEGIN DELETE FROM vectors WHERE id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_vector_delete AFTER DELETE ON facts BEGIN DELETE FROM vectors WHERE id=old.id; END;
 COMMIT;
