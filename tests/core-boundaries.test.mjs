@@ -10,8 +10,8 @@ test('Simple Harness keeps the existing desktop profile and uses one icon for Wi
   assert.equal(config.productName, 'Simple Harness')
   assert.equal(config.app.windows[0].title, config.productName)
   assert.equal(config.identifier, 'ai.mysimple.desktop')
-  assert.equal(dev.app.windows[0].title, config.productName + ' [Bots Next DEV]')
-  assert.equal(dev.identifier, 'ai.mysimple.desktop.bots-next')
+  assert.equal(dev.app.windows[0].title, config.productName + ' [DEV]')
+  assert.equal(dev.identifier, 'ai.mysimple.desktop.dev')
   assert.notEqual(dev.identifier, config.identifier)
   assert.ok(config.bundle.icon.includes('icons/icon.png'))
   assert.ok(config.bundle.icon.includes('icons/icon.ico'))
@@ -22,11 +22,11 @@ test('Simple Harness keeps the existing desktop profile and uses one icon for Wi
   for (const size of [16, 32, 48, 256]) assert.ok(sizes.includes(size), 'Missing Windows icon size ' + size)
 })
 
-test('desktop shell bundles only the isolated core runtime alongside its native commands', async () => {
+test('desktop shell uses native commands without a separate runtime', async () => {
   const native = await read('src-tauri/src/lib.rs')
   assert.doesNotMatch(native, /release_qa_|release_worker_|qa_workspace|chat::|browser::|screenshots::|video::|skills::|save_app_data/)
   const windows = JSON.parse(await read('src-tauri/tauri.windows.conf.json'))
-  assert.deepEqual(windows.bundle.resources, { 'target/agent-runtime/': 'agent-runtime/' })
+  assert.equal(windows.bundle.resources, undefined)
   assert.doesNotMatch(await read('src/main.ts'), /RecordingControls|ScreenshotSelection/)
 })
 

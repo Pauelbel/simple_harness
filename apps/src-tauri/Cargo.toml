@@ -1,13 +1,12 @@
 [package]
 name = "my-simple-ai"
-version = "1.8.3"
+version = "2.0.0"
 description = "Local Markdown workspace"
 authors = ["Simple Harness contributors"]
 edition = "2021"
 
 [lib]
 name = "my_simple_ai_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.3", features = [] }

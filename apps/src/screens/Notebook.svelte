@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import Icon from '../lib/Icon.svelte'
   import NotebookNameInput from '../lib/NotebookNameInput.svelte'
   import DeleteDialog from '../lib/DeleteDialog.svelte'
@@ -42,10 +42,16 @@
   let editorRevision = $state(0)
   let editor: ReturnType<typeof MarkdownEditor> | undefined = $state()
   let openingNote = $state(false)
-  const draft = createNoteDraft(() => editor?.readMarkdown(), message => { errorMessage = message })
+  const draft = createNoteDraft(() => editor?.readMarkdown(), message => {
+    if (message) reportFailure(message)
+    else errorMessage = ''
+  })
   const saving = $derived(draft.saving)
   let noteFontSize = $state(16)
-  let loading = $state(true)
+  let loading = $state(false)
+  let initialized = false
+  let refreshNeeded = $state(false)
+  let refreshTask = $state.raw<Promise<void>>()
   let errorMessage = $state('')
   let creating = $state<'folder' | 'note' | null>(null)
   let createBusy = $state(false)
@@ -59,8 +65,57 @@
   let filteredNotes = $derived(folderNotes.filter((note) =>
     `${note.title} ${note.excerpt}`.toLocaleLowerCase('ru').includes(searchTerm),
   ).sort((left, right) => Number(pinnedNotes.has(right.path)) - Number(pinnedNotes.has(left.path))))
-  let activeNote = $derived(notes.find((note) => note.path === activePath))
-  let navigating = $derived(loading || openingNote || saving || createBusy || deletingNote)
+  let activeNote = $derived(notes.find((note) => note.path === activePath) ??
+    (activePath ? { path: activePath, title: 'Черновик', excerpt: '' } : undefined))
+  let navigating = $derived(loading || openingNote || saving || createBusy || deletingNote || !!refreshTask)
+
+  function reportFailure(error: unknown) {
+    errorMessage = error instanceof Error ? error.message : String(error)
+    refreshNeeded = true
+  }
+
+  async function refreshLibrary() {
+    loading = !initialized
+    try {
+      const [library, root] = await Promise.all([listLibrary(), initialized ? '' : getNotesRoot().catch(() => '')])
+      if (root) loadPinnedNotes(root)
+      const first = !initialized
+      initialized = true
+      folders = library.folders
+      notes = library.notes
+      while (selectedFolder && !folders.includes(selectedFolder)) selectedFolder = parentPath(selectedFolder)
+      expandedFolders = new Set([...expandedFolders].filter(path => folders.includes(path)))
+      if (first && notes[0]) {
+        const path = notes[0].path
+        draft.load(await readNote(path))
+        activePath = path
+      } else if (activePath) {
+        const exists = notes.some(note => note.path === activePath)
+        const disk = exists ? await readNote(activePath) : undefined
+        if (draft.reconcile(disk)) {
+          editorRevision++
+          if (!exists) activePath = ''
+        }
+        if (draft.conflict) errorMessage = ''
+      }
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      loading = false
+    }
+  }
+
+  $effect(() => {
+    if (active) refreshNeeded = true
+  })
+
+  // Coalesce focus changes during saves or navigation. A scan must never
+  // replace a newer tree while another file operation is in progress.
+  $effect(() => {
+    if (!active || !refreshNeeded || navigating || updating) return
+    refreshNeeded = false
+    refreshTask = untrack(refreshLibrary).finally(() => { refreshTask = undefined })
+  })
 
   $effect(() => {
     if (!activePath || !draft.needsAutosave || navigating || updating) return
@@ -148,16 +203,18 @@
       if (parent) expandedFolders = new Set([...expandedFolders, parent])
       if (!prefs.saveOrder(order)) errorMessage = 'Папка обновлена, но не удалось сохранить порядок.'
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error)
+      reportFailure(error)
     } finally {
       openingNote = false
     }
   }
 
   export async function updateNotesFolder(path: string) {
+    if (refreshTask) await refreshTask
     if (navigating) throw new Error('Дождитесь окончания работы с заметкой.')
     if (!(await persist())) throw new Error('Сохраните открытую заметку перед сменой папки.')
     await setNotesRoot(path)
+    initialized = true
     loadPinnedNotes(path)
     activePath = ''
     draft.load('')
@@ -187,7 +244,7 @@
       activePath = path
       draft.load(content)
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error)
+      reportFailure(error)
     } finally {
       openingNote = false
       loading = false
@@ -195,8 +252,30 @@
   }
 
   async function persist() {
+    if (refreshTask) await refreshTask
     if (deletingNote) return false
     return draft.persist(activePath)
+  }
+
+  async function saveCopy() {
+    if (navigating || updating || !draft.conflict) return
+    createBusy = true
+    try {
+      draft.captureDraft()
+      const content = draft.content
+      const title = 'Черновик ' + new Date().toISOString().slice(0, 19).replace('T', ' ').replaceAll(':', '-')
+      const copy = await createNote(title, '', content)
+      draft.markSaved(content)
+      activePath = copy.path
+      selectedFolder = ''
+      query = ''
+      notes = [copy, ...notes]
+      errorMessage = ''
+    } catch (error) {
+      errorMessage = error instanceof Error ? error.message : String(error)
+    } finally {
+      createBusy = false
+    }
   }
 
   export async function persistLatest() {
@@ -247,7 +326,7 @@
       errorMessage = ''
       editing = null
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error)
+      reportFailure(error)
     } finally { createBusy = false }
   }
 
@@ -263,12 +342,14 @@
     const target = pendingDelete
     if (!target) return
     const { path, kind } = target
+    if (refreshTask) await refreshTask
     if (loading || openingNote || createBusy || deletingNote || updating) {
       throw new Error('Дождитесь окончания текущей операции с заметками.')
     }
     const matches = (entry: string) => entry === path || kind === 'folder' && entry.startsWith(path + '/')
-    if (kind === 'folder' && matches(activePath) && !(await persistLatest())) {
-      throw new Error('Не удалось сохранить открытую заметку. Папка не удалена.')
+    if (kind === 'folder' ? !folders.includes(path) : !notes.some(note => note.path === path)) return
+    if (matches(activePath) && !(await persistLatest())) {
+      throw new Error('Сначала сохраните изменения в открытой заметке. Удаление отменено.')
     }
     deletingNote = true
     try {
@@ -288,6 +369,9 @@
       savePinnedNotes(new Set([...pinnedNotes].filter(pin => !matches(pin))))
       notes = notes.filter(note => !matches(note.path))
       errorMessage = ''
+    } catch (error) {
+      refreshNeeded = true
+      throw error
     } finally {
       deletingNote = false
     }
@@ -338,7 +422,7 @@
       creating = null
       if (await persist()) showFolder(path)
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error)
+      reportFailure(error)
     } finally {
       createBusy = false
     }
@@ -355,28 +439,13 @@
       query = ''
       await openNote(note.path)
     } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error)
+      reportFailure(error)
     } finally {
       createBusy = false
     }
   }
 
   onMount(() => {
-    let disposed = false
-    void (async () => {
-      try {
-        const [library, root] = await Promise.all([listLibrary(), getNotesRoot().catch(() => '')])
-        if (disposed) return
-        if (root) loadPinnedNotes(root)
-        folders = library.folders
-        notes = library.notes
-        if (notes[0]) await openNote(notes[0].path)
-        else loading = false
-      } catch (error) {
-        loading = false
-        errorMessage = error instanceof Error ? error.message : String(error)
-      }
-    })()
     const shortcut = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
       if (event.key.toLowerCase() === 's' || event.code === 'KeyS') {
@@ -387,14 +456,13 @@
     }
     window.addEventListener('keydown', shortcut, true)
     return () => {
-      disposed = true
       window.removeEventListener('keydown', shortcut, true)
     }
   })
 </script>
 
 <svelte:window onpointermove={drag.move} onpointerup={drag.finish}
-  onpointercancel={drag.clear} onblur={drag.clear} />
+  onpointercancel={drag.clear} onblur={drag.clear} onfocus={() => { if (active) refreshNeeded = true }} />
 
 {#if active}
   <div class="notes-layout" bind:clientWidth={layoutWidth}
@@ -491,7 +559,16 @@
     </section>
     <DeleteDialog bind:this={noteDeleteDialog} heading={pendingDelete?.kind === 'folder' ? 'Удалить папку?' : 'Удалить заметку?'} onDelete={deleteSelectedEntry} />
     <section class="document-panel" aria-label="Документ">
-      {#if errorMessage}<div class="error-banner" role="alert">{errorMessage}</div>{/if}
+      {#if draft.conflict || errorMessage}
+        <div class="error-banner" role="alert">
+          {#if draft.conflict}
+            Заметка изменена или удалена в другом приложении. Ваш текст остался в редакторе.
+            <button type="button" class="button" disabled={navigating}
+              title="Сохранить текущий текст в новой заметке в корне библиотеки" onclick={saveCopy}>Сохранить копию</button>
+          {/if}
+          {errorMessage}
+        </div>
+      {/if}
       {#if loading}
         <div class="loading"><i></i><span>Открываю заметку</span></div>
       {:else if activeNote}

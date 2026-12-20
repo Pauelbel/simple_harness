@@ -8,7 +8,8 @@ use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 pub(super) struct AppState {
-    notes_root: Mutex<PathBuf>,
+    pub(crate) notes_root: Mutex<PathBuf>,
+    pub(crate) memory: crate::memory::Store,
     pending_notes_root: Mutex<Option<PathBuf>>,
 }
 
@@ -40,6 +41,9 @@ pub(super) async fn pick_notes_root(app: tauri::AppHandle) -> Result<Option<Path
         if !path.is_dir() {
             return Err("Нужна существующая папка.".into());
         }
+        if crate::library::in_memory_folder(&path) {
+            return Err("Выберите папку заметок вне каталога памяти.".into());
+        }
         let state = app.state::<AppState>();
         *state
             .pending_notes_root
@@ -63,6 +67,7 @@ pub(super) fn set_notes_root(
         .map_err(|_| "Хранилище недоступно")?;
     if pending.as_ref() != Some(&path)
         || !path.is_dir()
+        || crate::library::in_memory_folder(&path)
         || path.canonicalize().ok().as_ref() != Some(&path)
     {
         return Err("Выберите папку заново.".into());
@@ -125,6 +130,10 @@ pub(super) fn initialize(app: &tauri::AppHandle) -> tauri::Result<AppState> {
     };
     Ok(AppState {
         notes_root: Mutex::new(root),
+        memory: crate::memory::Store::new(
+            app.path().app_data_dir()?.join("memory-root.json"),
+            app.path().app_local_data_dir()?.join("memories"),
+        ),
         pending_notes_root: Mutex::new(None),
     })
 }

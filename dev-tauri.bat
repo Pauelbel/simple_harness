@@ -39,7 +39,7 @@ powershell.exe -NoProfile -NonInteractive -Command ^
   "if (-not (Get-Process -Name my-simple-ai -ErrorAction SilentlyContinue | Where-Object Path -eq $env:DEV_EXE)) { exit 1 };" ^
   "try { $url = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).build.devUrl; $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri $url -ErrorAction Stop; if ($page.Content.Contains('/@vite/client')) { exit 0 } } catch {}; exit 1"
 if errorlevel 1 goto :start_dev
-echo Simple Harness [Notebook DEV] is already running. Opening its window.
+echo Simple Harness [DEV] is already running. Opening its window.
 "%DEV_EXE%"
 exit /b %ERRORLEVEL%
 

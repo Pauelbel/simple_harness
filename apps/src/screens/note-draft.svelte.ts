@@ -7,10 +7,12 @@ export function createNoteDraft(readEditor: () => string | undefined, report: (e
   let saving = $state(false)
   let pendingSave: Promise<boolean> | undefined
   let saveFailed = $state(false)
+  let conflict = $state(false)
 
   function load(content: string) {
     savedMarkdown = content
     saveFailed = false
+    conflict = false
     updateDraft(content)
   }
 
@@ -24,11 +26,30 @@ export function createNoteDraft(readEditor: () => string | undefined, report: (e
     updateDraft(readEditor() ?? markdown)
   }
 
+  // The editor may have received keystrokes while the file was being read.
+  // Only rebuild it when a clean document really changed.
+  function reconcile(disk: string | undefined) {
+    captureDraft()
+    conflict = dirty && disk !== savedMarkdown && disk !== markdown
+    if (conflict || disk === savedMarkdown) return false
+    const changed = disk !== markdown
+    load(disk ?? '')
+    return changed
+  }
+
+  function markSaved(content: string) {
+    savedMarkdown = content
+    saveFailed = false
+    conflict = false
+    captureDraft()
+  }
+
   async function persist(path: string) {
     if (pendingSave) return pendingSave
     if (!path) return true
     captureDraft()
     if (!dirty) return true
+    if (conflict) return false
     const write = writeDraft(path, markdown)
     pendingSave = write
     try {
@@ -42,10 +63,8 @@ export function createNoteDraft(readEditor: () => string | undefined, report: (e
     try {
       saving = true
       report('')
-      await saveNote(path, content)
-      savedMarkdown = content
-      saveFailed = false
-      captureDraft()
+      await saveNote(path, content, savedMarkdown)
+      markSaved(content)
       return !dirty
     } catch (error) {
       saveFailed = markdown === content
@@ -57,11 +76,12 @@ export function createNoteDraft(readEditor: () => string | undefined, report: (e
   }
 
   return {
-    load, persist, updateDraft, captureDraft,
+    load, persist, updateDraft, captureDraft, reconcile, markSaved,
     get content() { return markdown },
     get dirty() { return dirty },
+    get conflict() { return conflict },
     get saving() { return saving },
     get pendingSave() { return pendingSave },
-    get needsAutosave() { return dirty && !saveFailed },
+    get needsAutosave() { return dirty && !saveFailed && !conflict },
   }
 }

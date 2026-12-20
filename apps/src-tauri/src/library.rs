@@ -7,6 +7,26 @@ use std::{
 };
 use walkdir::WalkDir;
 
+pub(crate) const MEMORY_FOLDER: &str = ".memory";
+
+pub(crate) fn in_memory_folder(path: &Path) -> bool {
+    path.iter()
+        .any(|name| name.eq_ignore_ascii_case(MEMORY_FOLDER))
+}
+
+pub(crate) fn checked_library_root(root: &Path) -> Result<std::path::PathBuf, String> {
+    // Setup creates the default library. A refresh must never recreate a moved one.
+    let unavailable = "Папка заметок недоступна. Проверьте путь в настройках заметок.";
+    let canonical = root.canonicalize().map_err(|_| unavailable)?;
+    if !canonical.is_dir() {
+        return Err(unavailable.into());
+    }
+    if in_memory_folder(&canonical) {
+        return Err("Выберите папку заметок вне служебной папки .memory.".into());
+    }
+    Ok(canonical)
+}
+
 #[derive(Serialize)]
 pub(super) struct NoteSummary {
     pub(crate) path: String,
@@ -30,6 +50,7 @@ pub(crate) fn reserved_folder(name: &std::ffi::OsStr) -> bool {
     name.eq_ignore_ascii_case(".git")
         || name.eq_ignore_ascii_case(".assets")
         || name.eq_ignore_ascii_case(".trash")
+        || name.eq_ignore_ascii_case(MEMORY_FOLDER)
 }
 
 pub(crate) fn read_preview(path: &Path) -> io::Result<(Option<String>, String)> {
@@ -64,7 +85,8 @@ pub(crate) fn read_preview(path: &Path) -> io::Result<(Option<String>, String)> 
 }
 
 pub(crate) fn scan_library(root: &Path) -> Result<Library, String> {
-    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let root = checked_library_root(root)?;
+    let root = root.as_path();
     let mut notes = Vec::new();
     let mut folders = Vec::new();
     for entry in WalkDir::new(root)

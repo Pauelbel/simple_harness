@@ -4,12 +4,6 @@ use tauri::Manager;
 #[link(name = "resource")]
 extern "C" {}
 
-#[cfg(all(windows, feature = "extensions"))]
-mod agent;
-#[cfg(all(windows, feature = "extensions"))]
-mod bot_files;
-#[cfg(all(windows, feature = "extensions"))]
-mod context_planner;
 #[cfg(feature = "extensions")]
 mod extensions;
 mod library;
@@ -42,6 +36,7 @@ pub fn run() {
     );
     #[cfg(feature = "extensions")]
     let builder = builder
+        .manage(models::Requests::default())
         .manage(extensions::ReleasePlugins::default())
         .register_uri_scheme_protocol("msa-plugin", |context, request| {
             extensions::assets::release_asset(context.app_handle(), request)
@@ -61,11 +56,6 @@ pub fn run() {
             #[cfg(feature = "models-candidate")]
             app.manage(models_host::ModelsHost::default());
             app.manage(settings::initialize(app.handle())?);
-            #[cfg(all(windows, feature = "extensions"))]
-            {
-                app.manage(agent::Tasks::default());
-                app.manage(bot_files::Service::default());
-            }
             #[cfg(windows)]
             if let Err(error) = platform::install_tray(app.handle()) {
                 eprintln!("Tray unavailable: {error}");
@@ -97,16 +87,6 @@ pub fn run() {
                     extensions::actions::chat_request,
                     extensions::actions::chat_stream,
                     extensions::actions::chat_cancel,
-                    #[cfg(windows)]
-                    bot_files::chat_file_policy,
-                    #[cfg(windows)]
-                    bot_files::chat_choose_file_root,
-                    #[cfg(windows)]
-                    bot_files::chat_save_file_policy,
-                    #[cfg(windows)]
-                    bot_files::chat_decide_file_approval,
-                    #[cfg(windows)]
-                    context_planner::chat_plan_compaction,
                     extensions::actions::chat_image_store,
                     extensions::actions::chat_image_preview,
                     extensions::release_offers,
@@ -126,6 +106,9 @@ pub fn run() {
             }
             let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
                 platform::close_window,
+                memory::get_memory_root,
+                memory::pick_memory_root,
+                memory::set_memory_root,
                 memory::read_memory,
                 memory::write_memory,
                 notes::list_library,
@@ -151,9 +134,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Tauri application failed")
         .run(|_app, _event| {
-            #[cfg(all(windows, feature = "extensions"))]
+            #[cfg(feature = "extensions")]
             if matches!(_event, tauri::RunEvent::Exit) {
-                _app.state::<agent::Tasks>().shutdown();
+                _app.state::<models::Requests>().shutdown();
             }
         });
 }

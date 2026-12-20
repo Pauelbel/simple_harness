@@ -231,9 +231,6 @@ pub async fn chat_stream(
     progress: crate::models::Progress,
     run_id: Option<String>,
     max_tokens: Option<usize>,
-    bot_id: Option<String>,
-    review_goal: Option<bool>,
-    max_input: Option<usize>,
     temperature: Option<f64>,
 ) -> Result<ModelReply, String> {
     if max_tokens.is_some_and(|n| !(64..=4096).contains(&n)) {
@@ -255,9 +252,6 @@ pub async fn chat_stream(
             progress,
             run_id,
             max_tokens,
-            bot_id,
-            review_goal: review_goal.unwrap_or(false),
-            max_input,
             temperature,
         }),
     )
@@ -266,10 +260,7 @@ pub async fn chat_stream(
 
 #[tauri::command]
 pub fn chat_cancel(app: AppHandle, run_id: String) {
-    #[cfg(windows)]
-    app.state::<crate::agent::Tasks>().cancel(&run_id);
-    #[cfg(not(windows))]
-    let _ = (app, run_id);
+    app.state::<crate::models::Requests>().cancel(&run_id);
 }
 
 async fn run_model(
@@ -298,30 +289,23 @@ async fn run_model(
             STANDARD.encode(raw)
         ));
     }
-    #[cfg(windows)]
-    if matches!(action, ModelAction::Reply) {
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::agent::reply(
-                app,
-                server,
-                model,
-                messages.unwrap_or_default(),
-                urls,
-                stream,
-            )
-        })
-        .await
-        .map_err(|_| "Ошибка выполнения задачи агента.")?;
-    }
-    request_with_messages(
+    let reply = matches!(action, ModelAction::Reply);
+    let request = request_with_messages(
         action,
         &server,
         model.as_deref(),
         messages.as_deref(),
         &urls,
         stream.as_ref(),
-    )
-    .await
+    );
+    if reply {
+        let run_id = stream.as_ref().and_then(|s| s.run_id.as_deref());
+        app.state::<crate::models::Requests>()
+            .run(run_id, request)
+            .await
+    } else {
+        request.await
+    }
 }
 
 #[cfg(test)]

@@ -76,8 +76,9 @@ export async function readNote(path: string): Promise<string> {
   return demoNotes[path] ?? ''
 }
 
-export async function saveNote(path: string, content: string): Promise<void> {
-  if (isTauri()) return invoke('save_note', { path, content })
+export async function saveNote(path: string, content: string, expected: string): Promise<void> {
+  if (isTauri()) return invoke('save_note', { path, content, expected })
+  if (demoNotes[path] !== expected) throw new Error('Заметка изменена или удалена.')
   demoNotes[path] = content
 }
 
@@ -88,6 +89,7 @@ export async function deleteNote(path: string): Promise<void> {
 
 export async function createFolder(title: string, folder: string): Promise<string> {
   if (isTauri()) return invoke<string>('create_folder', { title, folder })
+  if (title.trim().toLowerCase() === '.memory') throw new Error('Имя .memory зарезервировано для памяти.')
   if (/[\\/:*?"<>|]/.test(title) || title.endsWith('.')) throw new Error('Введите допустимое имя папки')
   const path = folder ? `${folder}/${title}` : title
   if (demoFolders.includes(path) || Object.hasOwn(demoNotes, path)) {
@@ -119,12 +121,12 @@ export async function moveFolder(path: string, parent: string): Promise<string> 
   return destination
 }
 
-export async function createNote(title: string, folder: string): Promise<NoteSummary> {
-  if (isTauri()) return invoke<NoteSummary>('create_note', { title, folder })
+export async function createNote(title: string, folder: string, content?: string): Promise<NoteSummary> {
+  if (isTauri()) return invoke<NoteSummary>('create_note', { title, folder, content })
   if (/[\\/:*?"<>|]/.test(title) || title.endsWith('.')) throw new Error('Введите допустимое имя заметки')
   const path = folder ? `${folder}/${title}.md` : `${title}.md`
   if (Object.hasOwn(demoNotes, path)) throw new Error('Заметка с таким именем уже существует')
-  demoNotes[path] = `# ${title}\n`
+  demoNotes[path] = content ?? `# ${title}\n`
   return { path, title, excerpt: '' }
 }
 
@@ -146,6 +148,7 @@ export function installUpdate(): Promise<void> {
 
 export async function renameFolder(path: string, title: string): Promise<string> {
   if (isTauri()) return invoke<string>('rename_folder', { path, title })
+  if (title.trim().toLowerCase() === '.memory') throw new Error('Имя .memory зарезервировано для памяти.')
   const destination = path.slice(0, path.lastIndexOf('/') + 1) + title
   if (destination === path) return path
   if (demoFolders.includes(destination)) throw new Error('Папка с таким именем уже существует')

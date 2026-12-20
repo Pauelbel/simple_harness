@@ -1,7 +1,7 @@
 <script lang="ts">
   import { sections, type Memory, type Target } from '../lib/memory.svelte'
   import Icon from '../lib/WorkspaceIcon.svelte'
-  let { memory }: { memory: Memory } = $props()
+  let { memory, session }: { memory: Memory; session?: string } = $props()
   let draft = $state<{ target: Target; previous: string; text: string }>()
   let error = $state('')
   let dialog: HTMLDialogElement
@@ -15,13 +15,21 @@
     try {
       await memory.change(draft.target, draft.previous, remove ? '' : draft.text)
       dialog.close()
-    } catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason)
+      await memory.reload()
+    }
   }
 </script>
 
 <div class="settings-content">
   <div class="settings-stack collection">
-    <p class="hint">Здесь хранятся записи прежней общей памяти. Они не передаются ботам.</p>
+    <div class="memory-intro">
+      <strong>{session ?? 'Для всех проектов и сеансов'}</strong>
+      <p class="hint">{session
+        ? 'Эти записи доступны модели только в этом сеансе. Например, напишите в чате «Запомни, что дедлайн в пятницу».'
+        : 'Эти записи доступны модели в каждом сеансе. Добавьте их здесь или напишите «Запомни для всех, что я предпочитаю короткие ответы».'}</p>
+    </div>
     {#if memory.analyzing}<p class="hint" role="status">Проверяю, есть ли в разговоре новые факты…</p>{/if}
     {#if memory.error}
       <p role="alert">{memory.error}</p>
@@ -62,6 +70,8 @@
 </dialog>
 
 <style>
+  .memory-intro { display: grid; gap: 5px; overflow-wrap: anywhere; }
+  .memory-intro strong { font-size: 14px; font-weight: 600; }
   .counter { font-size: 12px; color: var(--muted); margin-left: auto; }
   .empty-row { padding-top: 8px; border-top: 1px solid var(--border); }
   .collection-row span { white-space: pre-wrap; }

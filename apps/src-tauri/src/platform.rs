@@ -65,8 +65,8 @@ pub fn close_window(app: AppHandle, quit: bool) -> Result<(), String> {
             .hide()
             .map_err(|e| e.to_string());
     }
-    #[cfg(all(windows, feature = "extensions"))]
-    app.state::<crate::agent::Tasks>().shutdown();
+    #[cfg(feature = "extensions")]
+    app.state::<crate::models::Requests>().shutdown();
     app.exit(0);
     Ok(())
 }

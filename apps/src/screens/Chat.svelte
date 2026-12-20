@@ -3,14 +3,11 @@
   import { isTauri } from '@tauri-apps/api/core'
   import Icon from '../lib/WorkspaceIcon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
+  import DeleteDialog from '../lib/DeleteDialog.svelte'
   import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
   import { imageRequest } from '../lib/model'
-  import { modelId, statusLabels, type ModelLibrary } from '../lib/model-library.svelte'
-  import type { BudgetTuning } from '../lib/context-budget'
-  import type { BotFields } from '../lib/bot-history'
-  import BotEditor from './BotEditor.svelte'
-  import DeleteDialog from '../lib/DeleteDialog.svelte'
-  import BotAvatar from './BotAvatar.svelte'
+  import { statusLabels, type ModelLibrary } from '../lib/model-library.svelte'
+  import ChatProjects from './ChatProjects.svelte'
   import type { Skills } from '../lib/skills.svelte'
   import Models from './Models.svelte'
   import ReplyProgress from './ReplyProgress.svelte'
@@ -19,30 +16,22 @@
   import Thumbnail from '../../../plugins/chat/Thumbnail.svelte'
   import { attachImage, maxImages } from '../../../plugins/chat/chat-images'
 
-  let { active, library, skills, chat, systemPrompt, onSkills, onSettings, navigation, tools, windowError }: {
+  let { active, library, skills, chat, systemPrompt, onSkills, onMemory, onSettings, navigation, tools, windowError }: {
     active: boolean; library: ModelLibrary; skills: Skills; chat:ReturnType<typeof createDialogues>; systemPrompt: string
-    onSkills: () => void; onSettings: () => void
+    onSkills: () => void; onMemory: () => void; onSettings: () => void
     navigation: Snippet<[boolean]>; tools: Snippet; windowError: string
   } = $props()
 
-  const bot = $derived(chat.bot)
-  const profile = $derived(bot?.modelId
-    ? library.saved.find(item => modelId(item) === bot.modelId) ?? {...library.selected, model:''}
-    : library.selected)
-  let botEditor: BotEditor
-  let botDelete: DeleteDialog
-  let deletingBot = ''
-  const findBot = (id: string) => chat.bots.find(item => item.id === id)
-  const initialScope = () => chat.bot ? 'bots' as const : 'sessions' as const
+  const profile = $derived(library.selected)
   const tabsKey = 'simple-harness.chat-tabs.v1'
   function initialTabs(): string[] {
     try {
       const saved = JSON.parse(localStorage.getItem(tabsKey) ?? 'null')
-      if (Array.isArray(saved)) return [...new Set<string>(saved.filter(id => chat.chats.some(c => c.id === id)))]
+      const available = new Set(chat.chats.map(c => c.id))
+      if (Array.isArray(saved)) return [...new Set<string>(saved.filter(id => available.has(id)))]
     } catch { /* Use the active chat when preferences cannot be read. */ }
-    return chat.bot ? chat.chats.filter(c => c.botId === chat.bot?.id).map(c => c.id).reverse() : []
+    return []
   }
-  let scope = $state<'sessions'|'bots'>(initialScope())
   const modelState = $derived(library.status(profile))
   const desktop = isTauri()
   const selected = $derived(chat.active)
@@ -61,16 +50,17 @@
       try { localStorage.setItem(tabsKey, JSON.stringify(tabIds)) } catch { /* Keep this window's tabs available. */ }
     }
   })
-  const tabs = $derived(chat.chats
-    .filter(c => c.id === selected.id || tabIds.includes(c.id))
-    .sort((a, b) => tabIds.indexOf(a.id) - tabIds.indexOf(b.id)))
+  const tabs = $derived.by(() => {
+    const sessions = new Map(chat.chats.filter(c => c.projectId === chat.project.id).map(c => [c.id, c]))
+    return [...new Set([...tabIds, selected.id])].map(id => sessions.get(id)).filter(item => item !== undefined)
+  })
   let query = $state('')
   let width = $state(220)
   let picking = $state(false)
   let adding = $state(false)
   let error = $state('')
-  let deleting = $state('')
-  let deleteError = $state('')
+  let deleting = ''
+  let dialog: DeleteDialog
   let tabMenu: HTMLDivElement
   let menuId = $state('')
   let menuAnchor: HTMLButtonElement
@@ -89,31 +79,31 @@
   }
   function askDelete(id: string) {
     if (chat.readOnly || adding || chat.isRunning(id)) return
-    deleteError = ''
+    const item = chat.chats.find(c => c.id === id)
+    if (!item) return
+    const project = chat.projects.find(p => p.id === item.projectId)
+    if (!project) return
     deleting = id
-    dialog.showModal()
+    void dialog.open('Удалить сеанс «' + title(item) + '» из проекта «' + project.name +
+      '» вместе с историей и черновиком? Файлы памяти останутся на диске.')
   }
   function confirmDelete() {
-    if (!chat.remove(deleting)) {
-      deleteError = chat.error || 'Не удалось удалить диалог.'
-      return
-    }
+    if (!chat.remove(deleting)) throw Error(chat.error || 'Не удалось удалить сеанс.')
     tabIds = tabIds.filter(id => id !== deleting)
-    dialog.close()
-    void tick().then(() => input?.focus())
   }
-  let dialog: HTMLDialogElement
   let picker: HTMLDialogElement
   let input = $state<HTMLTextAreaElement>()
+  let workspace: HTMLElement
   let log: HTMLDivElement
-  const visible = $derived(chat.chats.filter(c => {
-    if (c.botId) return false
-    return !query || (title(c) + ' ' + c.messages.map(m => m.content).join(' '))
-      .toLowerCase().includes(query.trim().toLowerCase())
-  }))
   const disabled = $derived(chat.readOnly || adding || !!chat.pending)
   const canSend = $derived(!disabled && chat.hasActive && !!profile.model && (!!selected.draft.trim() || !!selected.images.length))
 
+  $effect(() => {
+    if (!active || !selected.id || query) return
+    for (const item of workspace.querySelectorAll('.chat-tab.current, .history-item.current')) {
+      item.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  })
   $effect(() => {
     if (!active || !log) return
     const chatId = selected.id
@@ -125,54 +115,24 @@
       void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
     }
   }
-  function recordSelection(previous: string, related:string[] = []) {
-    const next = chat.active.id
-    const ids = [...new Set([...tabIds, previous, ...related, next])]
-    tabIds = ids.filter(id => chat.chats.some(c => c.id === id))
+  function openChat(select: () => void) {
+    const previous = selected.id
+    select()
+    error = query = ''
+    tabIds = [...new Set([...tabIds, previous, chat.active.id])]
     void tick().then(() => input?.focus())
   }
-  function selectBot(id: string) {
-    error = query = ''
-    const previous = selected.id
-    chat.selectBot(id)
-    scope = 'bots'
-    recordSelection(previous,chat.chats.filter(c=>c.botId===id).map(c=>c.id).reverse())
-  }
-  function storeBot(fields: BotFields, id?: string, model?: string, contextWindow?:number, providerWindow?:number,tuning?:BudgetTuning) {
-    const previous = selected.id
-    chat.storeBot(fields, id, model, contextWindow, providerWindow,tuning)
-    query = ''
-    if (!id) { scope = 'bots'; recordSelection(previous) }
-  }
-  function choose(id: string) {
-    error = query = ''
-    const previous = selected.id
-    chat.select(id)
-    scope = chat.bot ? 'bots' : 'sessions'
-    recordSelection(previous)
-  }
-  function newChat(botId = '') {
-    error = query = ''
-    const previous = selected.id
-    chat.create(botId)
-    recordSelection(previous)
-  }
-  function newFromHeader() {
-    if (scope==='bots' && !bot) return botEditor.open()
-    newChat(scope==='bots' ? bot?.id : '')
+  function newChat() {
+    openChat(() => chat.create(chat.project.id))
   }
   function closeTab(id: string) {
+    const fallback = tabs.findLast(item => item.id !== id)
     tabIds = tabIds.filter(key => key !== id)
     if (id !== selected.id) return
-    const fallback = tabIds.at(-1)
-    if (fallback) {
-      chat.select(fallback)
-      scope = chat.bot ? 'bots' : 'sessions'
-    } else chat.create(selected.botId,id)
+    if (fallback) chat.select(fallback.id)
     void tick().then(() => input?.focus())
   }
   async function pickModel() {
-    if (bot?.modelId) return botEditor.open(bot,true)
     picking = true
     await tick()
     picker.showModal()
@@ -199,7 +159,10 @@
     event.preventDefault()
     if (!canSend) return
     error = ''
-    void chat.send({...profile}, systemPrompt).then(() => { if (active) input?.focus() })
+    const session = selected
+    void chat.send({...profile}, systemPrompt).then(() => {
+      if (active && selected === session && document.activeElement === document.body) input?.focus()
+    })
   }
 </script>
 
@@ -217,17 +180,17 @@
   {/if}
 {/snippet}
 
-<section class="chat-workspace" hidden={!active} aria-label="Чат с моделью" style:--history-width={width + 'px'}>
+<section class="chat-workspace" bind:this={workspace} hidden={!active} aria-label="Чат с моделью" style:--history-width={width + 'px'}>
   <div class="chat-brand"><Icon name="chat" size={17} />Simple Harness</div>
   <header class="chat-toolbar">
     <nav class="chat-tabs" aria-label="Открытые диалоги">
       {#each tabs as item (item.id)}
-        {@const owner = findBot(item.botId)}
         <div class="chat-tab" class:current={item.id === selected.id}>
-          <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)} title={owner ? owner.title + ' · ' + title(item) : title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
+          <button type="button" class="chat-tab-select" aria-label={'Вкладка: ' + title(item)}
+            title={chat.project.name + ' · ' + title(item)} aria-current={item.id === selected.id ? 'page' : undefined}
             aria-haspopup="menu" oncontextmenu={e => openTabMenu(e, item.id)}
             onkeydown={e => { if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) openTabMenu(e, item.id) }}
-            onclick={() => choose(item.id)}>{#if owner}<BotAvatar avatar={owner.avatar} size={18}/>{/if}<span>{title(item)}</span></button>
+            onclick={() => openChat(() => chat.select(item.id))}>{title(item)}</button>
           {#if item.id !== selected.id || tabs.length > 1}
             <button type="button" class="chat-tab-close" title="Закрыть вкладку" aria-label={'Закрыть вкладку «' + title(item) + '»'}
               onclick={() => closeTab(item.id)}>×</button>
@@ -235,61 +198,22 @@
         </div>
       {/each}
     </nav>
-    <button class="chat-tool" type="button" aria-label={scope==='bots' ? (bot ? 'Новый чат бота' : 'Добавить бота') : 'Открыть новый сеанс'}
-      title={scope==='bots' ? (bot ? 'Новый чат бота' : 'Добавить бота') : 'Открыть новый сеанс'}
-      disabled={chat.readOnly || adding} onclick={newFromHeader}><Icon name="plus" size={17} /></button>
+    <button class="chat-tool" type="button" aria-label="Открыть новый сеанс" title="Открыть новый сеанс"
+      disabled={chat.readOnly || adding} onclick={newChat}><Icon name="plus" size={17} /></button>
     {@render tools()}
+    <button class="chat-tool chat-memory" type="button" title="Память сеанса" aria-label="Память сеанса"
+      disabled={!chat.hasActive} onclick={onMemory}><Icon name="memory" size={17}/></button>
     <button class="chat-tool chat-settings" type="button" title="Настройки" aria-label="Настройки"
       onclick={onSettings}><Icon name="settings" size={18}/></button>
   </header>
   <aside class="history" aria-label="Список чатов">
-    <button class="new-chat" type="button" disabled={chat.readOnly || adding} onclick={() => scope==='bots' ? botEditor.open() : newChat()}>
-      <Icon name="plus" size={18} />{scope==='bots' ? 'Создать бота' : 'Новый сеанс'}
+    <button class="button new-chat" type="button" disabled={chat.readOnly || adding}
+      title={'Новый сеанс в проекте «' + chat.project.name + '»'} onclick={newChat}>
+      <Icon name="plus" size={17} />Новый сеанс
     </button>
     {@render navigation(true)}
-    <div class="chat-scopes" role="group" aria-label="Тип переписки">
-      <button type="button" aria-pressed={scope==='sessions'} onclick={()=>{ scope='sessions'; query='' }}>Сеансы</button>
-      <button type="button" aria-pressed={scope==='bots'} onclick={()=>{ scope='bots'; query='' }}>Боты</button>
-    </div>
-    {#if scope==='sessions'}
-    <label class="history-search"><Icon name="search" size={15}/>
-      <input type="search" placeholder="Поиск по чатам" aria-label="Поиск по чатам" bind:value={query} />
-    </label>
-    <div class="history-list">
-      {#each visible as item (item.id)}
-        {@const label = title(item)}
-        <div class="history-item" class:current={item.id === selected.id}>
-          <button class="open-chat" aria-label={label === 'Новый сеанс' ? 'Пустой сеанс' : label} title={label}
-            aria-current={item.id === selected.id ? 'page' : undefined} onclick={() => choose(item.id)}>
-            <Icon name="chat" size={15} /><span>{label}</span>
-          </button>
-          <button class="list-delete" disabled={adding || chat.isRunning(item.id)} aria-label={'Удалить чат «' + label + '»'}
-            onclick={() => askDelete(item.id)}><Icon name="trash" size={14}/></button>
-        </div>
-      {:else}{#if query}<p class="hint">Диалогов не найдено</p>{/if}{/each}
-    </div>
-    {:else}
-      <div class="history-list" aria-label="Список ботов">
-        {#each chat.bots as item (item.id)}
-          <div class="history-item bot-row" class:current={item.id===bot?.id}>
-            <button type="button" class="open-chat" aria-label={item.title} title={item.title}
-              aria-current={item.id===bot?.id ? 'page' : undefined} onclick={()=>selectBot(item.id)}>
-              <BotAvatar avatar={item.avatar} size={23}/><span>{item.title}</span>
-            </button>
-            <button type="button" class="chat-tool" aria-label={'Настройки бота: '+item.title} title="Настройки бота"
-              disabled={chat.readOnly} onclick={()=>botEditor.open(item)}><Icon name="settings" size={15}/></button>
-            <button type="button" class="chat-tool" aria-label={'Удалить бота: '+item.title} title="Удалить бота"
-              disabled={chat.readOnly} onclick={()=>{
-                deletingBot = item.id
-                void botDelete.open('Убрать «'+item.title+'» из списка ботов? Его чаты и вкладка памяти будут скрыты.')
-              }}><Icon name="trash" size={15}/></button>
-          </div>
-        {:else}
-          <p class="hint">Ботов пока нет.</p>
-        {/each}
-      </div>
-    {/if}
-    <PanelDivider bind:width minWidth={170} maxWidth={320} label="Ширина списка чатов" />
+    <ChatProjects {chat} {adding} {openChat} {askDelete} bind:query/>
+    <PanelDivider bind:width minWidth={170} maxWidth={320} label="Ширина списка чатов" storageKey="simple-harness.history-width" />
   </aside>
 
   <div class="conversation" class:is-empty={empty}>
@@ -306,6 +230,9 @@
             </article>
           {/if}
         {/each}
+        {#if !waiting && chat.memoryNotice}
+          <div class="hint" role="status">{chat.memoryNotice}</div>
+        {/if}
         {#if waiting && chat.pending}
           <div class="question"><span class="question-author">Вы</span>{chat.pending.user.content}{@render photos(chat.pending.user.images)}</div>
           <article class="answer" aria-busy="true">
@@ -318,26 +245,16 @@
       <div class="greeting">
         <Icon name="assistant" size={32} />
         <h2>Чем помочь?</h2>
-        {#if bot}<p class="hint">/цель и текст задачи закрепят её в чате. /вспомни и тема найдут фрагменты прежних диалогов бота.</p>{/if}
       </div>
     {/if}
     <div class="composer-wrap">
-      {#if bot && selected.goal}
-        <details class="partial-reply">
-          <summary>Цель чата</summary>
-          <p>{selected.goal}</p>
-          <button type="button" class="button" disabled={waiting || chat.readOnly} onclick={()=>chat.clearGoal()}>Снять цель</button>
-        </details>
+      {#if error}<p class="error-banner" role="alert">{error}</p>{/if}
+      {#if chat.error || chat.unsaved}
+        <div class="error-banner save-error" role="alert">
+          {chat.error || 'Последние изменения не сохранены.'}
+          {#if chat.unsaved}<button class="button" type="button" onclick={() => chat.save()}>Повторить сохранение</button>{/if}
+        </div>
       {/if}
-      {#if selected.toolLog?.length}
-        <details class="partial-reply">
-          <summary>Действия с файлами</summary>
-          {#each selected.toolLog as item}
-            <p>{item.operation} · {item.status==='completed' ? 'Готово' : 'Не выполнено'}</p>
-          {/each}
-        </details>
-      {/if}
-      {#if error || chat.error}<p class="error-banner" role="alert">{error || chat.error}</p>{/if}
       {#if chat.memoryError}<p class="error-banner" role="status">{chat.memoryError}</p>{/if}
       {#if selected.lastRun && selected.lastRun.status !== 'running'}
         <p class="error-banner" role="status">{selected.lastRun.status === 'interrupted' ? 'Ответ прерван при выходе. Запрос не повторён.'
@@ -385,7 +302,7 @@
           {#if skills.items.length}
             <label class="skill-control">
               <Icon name="book" size={16}/><span aria-hidden="true">{skillLabel}</span><Icon name="down" size={12}/>
-              <select class="skill-picker" aria-label="Навык" title={'Навыки: ' + skillLabel}
+              <select class="skill-picker" aria-label="Навык" title={'Навыки: ' + skillLabel} disabled={chat.readOnly}
                 value={chosenSkill?.id ?? (selected.skill === 'auto' ? 'auto' : '')}
                 onchange={e => { selected.skill = e.currentTarget.value; chat.save() }}>
                 <option value="auto">Авто</option><option value="">Без навыка</option>
@@ -428,8 +345,6 @@
   {/if}
 {/snippet}
 
-<BotEditor bind:this={botEditor} save={storeBot} {library} />
-<DeleteDialog bind:this={botDelete} heading="Удалить бота?" onDelete={() => chat.removeBot(deletingBot)}/>
 <dialog class="model-dialog" bind:this={picker} aria-label="Выбор модели" onclose={() => picking = false}>
   {#if picking}<Models {library} onClose={() => picker.close()}/>{/if}
 </dialog>
@@ -438,11 +353,4 @@
   <button type="button" role="menuitem" class="button quiet danger" disabled={chat.readOnly || adding || chat.isRunning(menuId)}
     onclick={() => { tabMenu.hidePopover(); menuAnchor.focus(); askDelete(menuId) }}>Удалить чат</button>
 </div>
-<dialog bind:this={dialog} aria-label="Удаление диалога">
-  <h2>Удалить диалог?</h2>
-  <p class="hint">История и черновик этого диалога будут удалены.</p>
-  {#if deleteError}<p role="alert">{deleteError}</p>{/if}
-  <footer><button class="button" onclick={() => dialog.close()}>Отмена</button>
-    <button class="button danger" onclick={confirmDelete}>Удалить</button>
-  </footer>
-</dialog>
+<DeleteDialog bind:this={dialog} heading="Удаление диалога" onDelete={confirmDelete}/>

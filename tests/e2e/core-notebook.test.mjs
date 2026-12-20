@@ -57,6 +57,118 @@ test('offline notebook creates, searches and opens a note at 900px', async t => 
 })
 
 
+async function externalNotebook(t, theme = 'dark') {
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(7500)
+  await page.addInitScript(value => localStorage.setItem('my-simple-ai.theme', value), theme)
+  await page.goto(origin)
+  // Only replace notebook IPC after the browser app has started. Files stay in this page.
+  await page.evaluate(() => {
+    window.disk = { folders: ['Проект'], files: { 'Проект/План.md': '# План\n\nИсходный текст' }, writes: [] }
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      const { folders, files, writes } = window.disk
+      if (cmd === 'get_notes_root') return 'fixture'
+      if (cmd === 'list_library') return {
+        folders: [...folders],
+        notes: Object.keys(files).map(path => ({ path, title: path.split('/').pop().slice(0, -3), excerpt: '' })),
+      }
+      if (cmd === 'read_note' && args.path in files) return files[args.path]
+      if (cmd === 'save_note') {
+        writes.push(args)
+        if (files[args.path] !== args.expected) throw 'Заметка изменена'
+        files[args.path] = args.content
+        return
+      }
+      if (cmd === 'create_note') {
+        const path = args.title + '.md'
+        if (args.folder || path in files) throw 'Некорректный путь для копии'
+        files[path] = args.content
+        return { path, title: args.title, excerpt: '' }
+      }
+      if (cmd === 'trash_folder' && !folders.includes(args.path)) throw 'Файл или папка перемещены или удалены.'
+      throw Error('Unexpected command ' + cmd)
+    } }
+  })
+  const nav = page.getByRole('navigation', { name: 'Разделы приложения' })
+  const notes = nav.getByRole('button', { name: 'Заметки' })
+  await notes.click()
+  const editor = page.locator('.editor-shell .ProseMirror')
+  await editor.getByText('Исходный текст').waitFor()
+  return { page, editor, nav, notes }
+}
+
+test('focus and returning to notes refresh the tree and clean editor, including a stale delete', async t => {
+  const { page, editor, nav, notes } = await externalNotebook(t)
+  await page.evaluate(() => {
+    window.disk.files['Проект/План.md'] = '# План\n\nИзменение с диска'
+    window.disk.folders.push('Снаружи')
+    window.dispatchEvent(new Event('focus'))
+  })
+  await editor.getByText('Изменение с диска').waitFor()
+  await page.getByRole('button', { name: 'Снаружи' }).waitFor()
+  await nav.getByRole('button', { name: 'Чат' }).click()
+  await page.evaluate(() => {
+    window.disk.folders = ['Новая папка']
+    window.disk.files = { 'Новая папка/Новая.md': 'Текст' }
+  })
+  await notes.click()
+  await page.locator('.note-card', { hasText: 'Новая' }).waitFor()
+  await editor.waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.folder-select', { hasText: 'Проект' }).count(), 0)
+  const folder = page.locator('.folder-select', { hasText: 'Новая папка' })
+  await folder.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Удалить' }).click()
+  await page.evaluate(() => { window.disk.folders = []; window.disk.files = {} })
+  const dialog = page.getByRole('dialog', { name: 'Удалить папку?' })
+  await dialog.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await dialog.getByText(/перемещены или удалены/).waitFor()
+  await folder.waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.note-card').count(), 0)
+})
+
+for (const theme of ['dark', 'light']) {
+  test('external changes preserve the draft and allow a safe copy in ' + theme, async t => {
+    const { page, editor } = await externalNotebook(t, theme)
+    const input = editor.getByText('Исходный текст')
+    await input.click()
+    await page.keyboard.press('End')
+    await page.keyboard.insertText(' плюс правка')
+    await page.keyboard.press('Control+s')
+    await page.waitForFunction(() => window.disk.files['Проект/План.md']?.includes('плюс правка'))
+    await page.evaluate(() => {
+      window.originalEditor = document.querySelector('.editor-shell .ProseMirror')
+      window.disk.folders.push('Новая')
+      window.dispatchEvent(new Event('focus'))
+    })
+    await page.getByRole('button', { name: 'Новая', exact: true }).waitFor()
+    assert.ok(await editor.evaluate(el => el === window.originalEditor))
+    await page.keyboard.insertText(' черновик')
+    await page.evaluate(mode => {
+      if (mode === 'light') {
+        window.disk.folders = []
+        window.disk.files = {}
+        window.dispatchEvent(new Event('focus'))
+      } else {
+        window.disk.files['Проект/План.md'] = 'Версия извне'
+      }
+    }, theme)
+    if (theme === 'dark') await page.keyboard.press('Control+s')
+    const copy = page.getByRole('button', { name: 'Сохранить копию' })
+    await copy.waitFor()
+    assert.match(await editor.innerText(), /плюс правка черновик/)
+    assert.ok(await page.locator('.document-panel').evaluate(el => el.scrollWidth <= el.clientWidth))
+    await page.keyboard.press('Control+s')
+    await copy.click()
+    await copy.waitFor({ state: 'detached' })
+    const { files, writes } = await page.evaluate(() => window.disk)
+    assert.equal(writes.length, theme === 'dark' ? 2 : 1)
+    assert.equal(files['Проект/План.md'], theme === 'dark' ? 'Версия извне' : undefined)
+    const recovered = Object.keys(files).find(key => key.startsWith('Черновик '))
+    assert.match(files[recovered], /плюс правка черновик/)
+  })
+}
+
 test('long folder titles stay inside the notebook list at minimum width', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())
@@ -313,12 +425,9 @@ test('interface zoom covers all screens, survives a reload and leaves note text 
   const railWidth = async () => (await page.locator('.rail').boundingBox()).width
   const original = await chatWidth()
   const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
-  await button('Боты').click()
-  await button('Создать бота').click()
-  await page.getByLabel('Имя',{exact:true}).fill('Проверка')
-  await page.getByLabel('Заголовок',{exact:true}).fill('Проверка масштаба')
-  await page.getByLabel('Описание',{exact:true}).fill('Измеряет интерфейс')
-  await page.getByRole('dialog',{name:'Новый бот'}).getByRole('button',{name:'Создать бота',exact:true}).click()
+  await button('Новый проект').click()
+  await page.getByLabel('Название проекта', {exact:true}).fill('Проверка масштаба')
+  await button('Создать').click()
   await input.fill('Не терять черновик')
   await input.press('Control+-')
   assert.ok(await chatWidth() < original - 3)

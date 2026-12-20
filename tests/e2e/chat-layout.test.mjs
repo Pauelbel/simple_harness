@@ -92,8 +92,8 @@ test('compact composer keeps every action visible and the skill menu shows full 
   await page.addInitScript(({skill,model})=>{
     localStorage.setItem('simple-harness.skills.v1',JSON.stringify({items:[{id:'long',name:skill,description:'',body:'Check.'}]}))
     localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:11434',model}))
-    localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots:[{id:'a',name:'QA',title:'QA',description:'QA',memoryEnabled:false}],
-      current:'a',chats:[{id:'a',botId:'a',images:[],draft:'Тест',skill:'auto',messages:[]}]}))
+    localStorage.setItem('simple-harness.dialogues.v3',JSON.stringify({projects:[{id:'p',name:'QA'}],
+      current:'a',chats:[{id:'a',projectId:'p',images:[],draft:'Тест',skill:'auto',messages:[]}]}))
   },{skill,model})
   await page.goto('http://127.0.0.1:'+server.httpServer.address().port)
   const picker = page.getByRole('combobox',{name:'Навык',exact:true})

@@ -13,11 +13,6 @@ test('open pickers are themed in both modes and preserve native keyboard selecti
   const browser = await chromium.launch({channel:'msedge'})
   t.after(()=>browser.close())
   const page = await browser.newPage({viewport:{width:900,height:600},reducedMotion:'reduce'})
-  await page.addInitScript(()=>{
-    const bots=[{id:'a',name:'QA',title:'QA-помощник',description:'QA',memoryEnabled:false},{id:'b',name:'Python',title:'Помощник по Python',description:'Python',memoryEnabled:false}]
-    localStorage.setItem('simple-harness.dialogues.v2',JSON.stringify({bots,current:'a',
-      chats:[{id:'a',botId:'a',images:[],draft:'',skill:'auto',messages:[]}]}))
-  })
   await page.goto('http://127.0.0.1:'+server.httpServer.address().port)
   const skill=page.getByRole('combobox',{name:'Навык',exact:true})
   const picker = el => {

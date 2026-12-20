@@ -7,7 +7,7 @@ const require = createRequire(new URL('../../apps/package.json', import.meta.url
 const { chromium } = require('playwright-core')
 const { preview } = await import(pathToFileURL(require.resolve('vite')).href)
 
-async function seedBot(page) {
+async function seedChat(page) {
   await page.addInitScript(() => {
     const key = 'simple-harness.dialogues.v1'
     if (!localStorage.getItem(key) && !localStorage.getItem('simple-harness.dialogues.v2')) {
@@ -57,7 +57,7 @@ test('built-in chat, skills, scoped conversation and separate reasoning at 900×
       return field && !field.readOnly && !field.value
     })
   }
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await input.waitFor()
   assert.equal(await page.getByText('Использовать память').count(), 0)
@@ -105,7 +105,7 @@ test('built-in chat, skills, scoped conversation and separate reasoning at 900×
   assert.deepEqual(errors, [])
 })
 
-test('the saved system prompt applies to all chats alongside skills, but not legacy memory, and can be restored', async t => {
+test('the saved system prompt applies to all chats alongside skills and shared memory, and can be restored', async t => {
   const server = await preview({preview:{host:'127.0.0.1', port:0}})
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge'})
@@ -124,7 +124,7 @@ test('the saved system prompt applies to all chats alongside skills, but not leg
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'test'}))
     localStorage.setItem('simple-harness.memory.user', 'Люблю кофе')
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button', {name, exact:true})
   const editor = page.getByRole('textbox', {name:'Системный промпт', exact:true})
@@ -160,7 +160,7 @@ test('the saved system prompt applies to all chats alongside skills, but not leg
   assert.equal(edited.role, 'system')
   assert.ok(edited.content.startsWith(custom + '\n\n'))
   assert.ok(!edited.content.includes(original))
-  assert.doesNotMatch(edited.content, /Люблю кофе/)
+  assert.match(edited.content, /Люблю кофе/)
   assert.match(edited.content, /Исправь орфографию/)
   await button('Новый сеанс').click()
   assert.ok((await send('Привет')).content.startsWith(custom))
@@ -204,12 +204,12 @@ test('example skills work on first run, respect user edits and fit beside a comp
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(4000)
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button', { name, exact:true })
   const rail = page.getByRole('navigation', { name:'Разделы приложения' })
   const select = page.getByLabel('Навык', {exact:true})
-  await button('Сеансы').waitFor()
+  await button('Новый сеанс').waitFor()
   for (const width of [900, 1220]) {
     await page.setViewportSize({width, height:600})
     const layout = await rail.evaluate(el => {
@@ -253,7 +253,7 @@ test('OpenAI-compatible configuration accepts a manual model, protects the key a
     requests.push(route.request().postDataJSON())
     return route.fulfill({json:{data:'Готово'}})
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await button('Выбрать модель').click()
   await button('OpenAI-совместимый').click()
@@ -303,7 +303,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
     else turns.push(body)
     return route.fulfill({json:{data:{content:extracting ? '{}' : 'Ответ'}}})
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await page.evaluate(() => {
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'long-model-name-'.repeat(7)}))
@@ -342,7 +342,8 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   await button('Новый сеанс').click()
   assert.equal(await level(), 'Отключить')
   await send('Другой диалог')
-  assert.equal(memory.length, 0)
+  assert.equal(memory.length, 1)
+  assert.equal(JSON.parse(memory[0].messages.at(-1).content).message, 'Я люблю прогулки')
   assert.ok(memory.every(body => !Object.hasOwn(body,'temperature')))
   await button('Старый диалог').click()
   await page.reload()
@@ -360,7 +361,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   assert.equal(turns.length,6)
 })
 
-test('legacy memory stays editable without entering bot prompts or running extraction', async t => {
+test('common memory edits survive reload and reach the model without copying unrelated chat text', async t => {
   const server = await preview({preview:{host:'127.0.0.1',port:0}})
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge'})
@@ -375,23 +376,27 @@ test('legacy memory stays editable without entering bot prompts or running extra
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
     if (localStorage.getItem('simple-harness.memory.user') === null) localStorage.setItem('simple-harness.memory.user','Живу в Казани')
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button',{name,exact:true})
   await button('Память').click()
+  await button('Общая память').click()
   await button('Живу в Казани').click()
   await page.getByLabel('Запись',{exact:true}).fill('Живу в Туле')
   await button('Сохранить').click()
   await page.reload()
   await button('Память').click()
+  await button('Общая память').click()
   await button('Живу в Туле').waitFor()
   await button('Чат').click()
   await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('Теперь живу в Омске')
   await button('Отправить').click()
   await page.getByText('Ответ',{exact:true}).waitFor()
   assert.equal(turns.length,1)
-  assert.doesNotMatch(turns[0][0].content,/Казани|Туле|Омске|Extract /)
+  assert.match(turns[0][0].content,/Живу в Туле/)
+  assert.doesNotMatch(turns[0][0].content,/Казани|Омске|Extract /)
   await button('Память').click()
+  await button('Общая память').click()
   await button('Живу в Туле').waitFor()
   assert.equal(await page.locator('.collection-row').count(),1)
 })
@@ -422,7 +427,7 @@ test('saved models switch in chat and report only confirmed responses per server
     const key = 'simple-harness.model.v1'
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({server:'http://localhost:11434',model:'same'}))
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await button('Настройки').click()
   await button('Модели').click()
@@ -499,7 +504,7 @@ test('reply progress starts closed, opens before the first token and resets on t
     if (messages[0].content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{}'}}})
     held.push(route)
   })
-  await seedBot(page)
+  await seedChat(page)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
   const live = page.locator('.answer[aria-busy=true]')

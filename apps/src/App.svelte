@@ -6,10 +6,8 @@
   import Models from './screens/Models.svelte'
   import Skills from './screens/Skills.svelte'
   import Memory from './screens/Memory.svelte'
-  import BotMemory from './screens/BotMemory.svelte'
-  import BotToolEvents from './screens/BotToolEvents.svelte'
-  import { createBotMemory } from './lib/bot-memory.svelte'
-  import { createDialogues } from './lib/dialogues.svelte'
+  import MemoryFolder from './screens/MemoryFolder.svelte'
+  import { createDialogues, title } from './lib/dialogues.svelte'
   import { createMemory } from './lib/memory.svelte'
   import { createZoom } from './lib/interface-zoom.svelte'
   import { createSkills } from './lib/skills.svelte'
@@ -34,14 +32,12 @@
   const skills = createSkills()
   const systemPrompt = packageLab ? undefined : new SystemPrompt()
   const library = createModelLibrary()
-  const botMemory = createBotMemory()
-  const chat = createDialogues(skills,library,botMemory)
-  let memoryTab = $state('')
-  const memoryOwner = $derived(chat.bots.find(bot => bot.id === memoryTab))
-  function openMemorySource(id:string) {
-    if (!memoryOwner || !chat.chats.some(c=>c.id===id && c.botId===memoryOwner.id)) return
-    chat.select(id)
-    changeSection('chat')
+  const chat = createDialogues(skills, library, memory)
+  let memoryTab = $state<'session'|'shared'|'folder'>('session')
+  function refreshMemory() {
+    if (section !== 'memory' || settingsBusy || memoryTab === 'folder') return
+    const current = memoryTab === 'shared' ? memory : chat.memory
+    if (!current.analyzing) void current.reload()
   }
   let settingsBusy = $state(false)
 
@@ -90,7 +86,10 @@
     if (settingsBusy || note?.openingNote) return
     if (section === 'notes' && next !== 'notes') notebook?.leave()
     createSkill = next === 'skills' && startSkill
-    if (next === 'memory' && section !== next) memoryTab = chat.bot?.id ?? ''
+    if (next === 'memory' && section !== next) {
+      memoryTab = 'session'
+      if (!chat.memory.analyzing) void chat.memory.reload()
+    }
     section = next
   }
 
@@ -100,6 +99,16 @@
     if (settingsBusy || busy) {
       if (quit) await getCurrentWindow().show()
       windowError = 'Дождитесь окончания операции и повторите выход.'
+      return
+    }
+    if (chat.unsaved && !chat.save()) {
+      changeSection('chat')
+      await getCurrentWindow().show()
+      return
+    }
+    if (memory.saving || chat.memory.saving) {
+      windowError = 'Дождитесь сохранения памяти.'
+      if (quit) await getCurrentWindow().show()
       return
     }
     closing = true
@@ -154,6 +163,10 @@
 
   async function applyUpdate() {
     if (updating || busy || note?.saving || !updateReady) return
+    if (chat.unsaved && !chat.save()) {
+      updateMessage = 'Сохраните историю чата перед обновлением'
+      return
+    }
     updating = true
     updateMessage = 'Сохраняю заметку и устанавливаю обновление…'
     try {
@@ -182,6 +195,7 @@
       const font = localStorage.getItem('my-simple-ai.interface-font')
       if (findInterfaceFont(font) && font) interfaceFont = font
     } catch { /* use the default system font */ }
+    window.addEventListener('focus', refreshMemory)
     void extensions.refresh()
     const catalogTimer = packageLab ? setInterval(() => { void extensions.refresh() }, 4 * 60 * 60 * 1000) : undefined
     let disposed = false
@@ -202,6 +216,7 @@
       updateTimer = setInterval(() => { void lookForUpdate() }, 4 * 60 * 60 * 1000)
     }).catch(() => {})
     return () => {
+      window.removeEventListener('focus', refreshMemory)
       disposed = true
       clearInterval(updateTimer)
       clearInterval(catalogTimer)
@@ -278,7 +293,6 @@
       </div>
 {/snippet}
 
-<BotToolEvents title={id=>chat.bots.find(b=>b.id===id)?.title ?? 'Бот'} record={chat.recordTool}/>
 <div class:light={!dark} class:chat-mode={section === 'chat'} class="app-frame" data-interface-font={interfaceFont} style:font-family={(findInterfaceFont(interfaceFont) ?? interfaceFonts[0]).family}>
   {#if section !== 'chat'}<aside class="rail" aria-label="Основное меню" inert={updating}>
     {@render navigation(false)}
@@ -297,7 +311,7 @@
 
     {#if systemPrompt}
       <Chat active={section === 'chat'} {library} {skills} {chat} systemPrompt={systemPrompt.saved}
-        onSkills={() => changeSection('skills', true)}
+        onSkills={() => changeSection('skills', true)} onMemory={() => changeSection('memory')}
         onSettings={() => changeSection('settings')} navigation={navigation} tools={topTools} {windowError} />
     {/if}
     {#if section === 'skills'}
@@ -305,17 +319,20 @@
     {:else if section === 'memory'}
       <div class="settings-panel">
         <nav class="settings-nav memory-tabs" aria-label="Разделы памяти">
-          <button class="button" class:primary={!memoryOwner} aria-pressed={!memoryOwner}
-            onclick={() => memoryTab = ''}>Общая память</button>
-          {#each chat.bots as bot (bot.id)}
-            <button class="button" class:primary={bot.id === memoryOwner?.id} aria-pressed={bot.id === memoryOwner?.id}
-              title={bot.title} onclick={() => memoryTab = bot.id}>{bot.title}</button>
+          {#each ['session', 'shared', 'folder'] as tab}
+            <button class="button" class:primary={memoryTab === tab} aria-pressed={memoryTab === tab} disabled={settingsBusy}
+              onclick={() => { memoryTab = tab as typeof memoryTab; refreshMemory() }}>
+              {tab === 'session' ? 'Память сеанса' : tab === 'shared' ? 'Общая память' : 'Папка памяти'}
+            </button>
           {/each}
         </nav>
-        {#if memoryOwner}
-          {#key memoryOwner.id}<BotMemory bot={memoryOwner} memory={botMemory} toggle={chat.setMemory} openSource={openMemorySource}/>{/key}
+        {#if memoryTab === 'folder'}
+          <MemoryFolder disabled={updating || chat.memoryBusy} bind:busy={settingsBusy} onChange={chat.reloadMemory}/>
         {:else}
-          <Memory {memory}/>
+          {#key memoryTab}
+            <Memory memory={memoryTab === 'shared' ? memory : chat.memory}
+              session={memoryTab === 'shared' ? undefined : chat.project.name + ' / ' + title(chat.active)} />
+          {/key}
         {/if}
       </div>
     {:else if section === 'settings' || section.startsWith('plugin:')}
@@ -341,7 +358,7 @@
             <p class="error-banner" role="alert">Не удалось загрузить предпросмотр.</p>
           {/await}
         {:else if settingsTab === 'notes'}
-          <NotesSettings onChange={path => notebook!.updateNotesFolder(path)} disabled={updating} bind:busy={settingsBusy} />
+          <NotesSettings onChange={async path => { await notebook!.updateNotesFolder(path); await chat.reloadMemory() }} disabled={updating || chat.memoryBusy} bind:busy={settingsBusy} />
         {:else if settingsTab === 'models' && !packageLab}
           <div class="settings-content"><Models {library}/></div>
         {:else if packageLab && settingsTab === 'plugins'}

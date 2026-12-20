@@ -12,16 +12,8 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
     throw Error(message)
   }
 
-  await page.evaluate(async () => {
-    const api = window.__TAURI_INTERNALS__
-    window.turns = []
-    await api.invoke('plugin:event|listen', {
-      event: 'agent-progress', target: { kind: 'Any' },
-      handler: api.transformCallback(event => window.turns.push(event.payload)),
-    })
-  })
   const chat = await open('chat')
-  await button(chat, 'Новый чат бота').click()
+  await button(chat, 'Новый сеанс').click()
   const visible = () => invoke('plugin:window|is_visible', { label: 'main' })
   const show = () => invoke('plugin:window|show', { label: 'main' })
   await show()
@@ -31,15 +23,9 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
     await chat.getByRole('textbox', { name: 'Сообщение' }).fill(prompt)
     await button(chat, 'Отправить').click()
     await until(() => held.has(prompt), 'Model did not receive the requested turn')
-    const session = await page.evaluate(() => window.turns.at(-1))
-    assert.equal(session.kind, 'started')
-    const pid = Number(session.session)
-    assert.ok(Number.isSafeInteger(pid) && pid > 0)
-    process.kill(pid, 0)
-    return pid
   }
 
-  const first = await send('lifecycle-background')
+  await send('lifecycle-background')
   const live = chat.locator('.answer[aria-busy=true]')
   const progress = live.locator('summary').filter({hasText:'Готовлю ответ'})
   await progress.waitFor()
@@ -59,16 +45,15 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
   await until(async () => !(await visible()), 'Closing should hide the main window')
   assert.equal(app.exitCode, null)
   stream.end('data: {"choices":[{"delta":{"content":"ответ"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
-  await until(() => page.evaluate(() => localStorage.getItem('simple-harness.dialogues.v2')?.includes('Фоновый ответ')),
+  await until(() => page.evaluate(() => localStorage.getItem('simple-harness.dialogues.v3')?.includes('Фоновый ответ')),
     'The hidden window lost the result')
-  assert.throws(() => process.kill(first, 0), { code: 'ESRCH' })
   const secondInstance = spawn(executable, [], { cwd: process.cwd(), windowsHide: true, stdio: 'ignore' })
   await until(visible, 'Relaunch should restore the first instance')
   await until(() => secondInstance.exitCode !== null, 'A second instance stayed open')
   await chat.getByText('Фоновый ответ', { exact: true }).waitFor()
 
   assert.equal(await chat.locator('.answer details').last().evaluate(el => el.open),false)
-  const pending = await send('lifecycle-interrupted')
+  await send('lifecycle-interrupted')
   await progress.waitFor()
   assert.equal(await live.locator('details').evaluate(el => el.open),false)
   await progress.click()
@@ -95,9 +80,8 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
   void invoke('plugin:event|emit_to', {
     target: { kind: 'AnyLabel', label: 'main' }, event: 'exit-requested', payload: null,
   }).catch(() => {})
-  await until(() => app.exitCode !== null, 'Full exit stalled on a running agent')
+  await until(() => app.exitCode !== null, 'Full exit stalled on a running reply')
   assert.equal((await exited)[0], 0)
-  assert.throws(() => process.kill(pending, 0), { code: 'ESRCH' })
   await until(() => held.get('lifecycle-interrupted').destroyed, 'The local model connection stayed open')
   await stop()
   const before = requests.length
@@ -108,5 +92,5 @@ export async function checkLifecycle({ app, page, executable, held, requests, op
   await restored.getByText('Уточняю детали', { exact: true }).waitFor()
   await sleep(800)
   assert.equal(requests.length, before, 'A previous task ran automatically')
-  console.log('Windows lifecycle passed: background reply, restore, full exit, child cleanup and no replay.')
+  console.log('Windows lifecycle passed: background reply, restore, full exit, connection cleanup and no replay.')
 }

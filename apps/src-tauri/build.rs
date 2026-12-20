@@ -1,21 +1,4 @@
-use std::{env, fs, path::Path, process::Command};
-
-fn prepare_core() {
-    println!("cargo:rerun-if-changed=../../core");
-    println!("cargo:rerun-if-changed=../../scripts/package-core.py");
-    println!("cargo:rerun-if-env-changed=HARNESS_BUILD_PYTHON");
-    let python = env::var_os("HARNESS_BUILD_PYTHON").unwrap_or_else(|| "python".into());
-    let status = Command::new(python)
-        .args([
-            "-I",
-            "-S",
-            "../../scripts/package-core.py",
-            "target/agent-runtime",
-        ])
-        .status()
-        .expect("Install Windows x64 CPython 3.11+ to build the agent runtime");
-    assert!(status.success(), "Cannot package the Windows agent runtime");
-}
+use std::{env, fs, path::Path};
 
 // Package discovery happens at build time. The installer still verifies the signed
 // catalog and the hash of the exact bytes before any UI may load.
@@ -43,17 +26,9 @@ fn index_packages() {
 
 fn main() {
     index_packages();
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        prepare_core();
-    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
-        if std::env::var("PROFILE").as_deref() == Ok("debug") {
-            // The desktop executable links the rlib. Keep GNU's debug cdylib from auto-exporting
-            // dependency symbols and exceeding the Windows DLL export table limit.
-            println!("cargo:rustc-link-arg-cdylib=-Wl,--exclude-all-symbols");
-        }
         // Tauri links its generated Windows resource only into binary targets.
         // The lib test harness also imports the v6 Common Controls entry points.
         println!(

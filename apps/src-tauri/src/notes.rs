@@ -1,5 +1,8 @@
 use crate::{
-    library::{is_markdown, read_preview, reserved_folder, scan_library, Library, NoteSummary},
+    library::{
+        checked_library_root, is_markdown, read_preview, reserved_folder, scan_library, Library,
+        NoteSummary, MEMORY_FOLDER,
+    },
     settings::{notes_root, AppState},
 };
 use std::{
@@ -8,6 +11,14 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 use tauri::State;
+
+fn entry_error(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        "Файл или папка перемещены или удалены. Проверьте список заметок.".into()
+    } else {
+        error.to_string()
+    }
+}
 
 fn library_relative(path: &Path) -> bool {
     path.components().all(|part| {
@@ -29,10 +40,10 @@ fn safe_note_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
 }
 
 fn checked_existing_note(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let root = checked_library_root(root)?;
     let path = safe_note_path(&root, relative)?
         .canonicalize()
-        .map_err(|error| error.to_string())?;
+        .map_err(entry_error)?;
     if !inside_library(&root, &path) || !is_markdown(&path) || !path.is_file() {
         return Err("Путь заметки выходит за пределы библиотеки".into());
     }
@@ -78,11 +89,8 @@ fn checked_folder(root: &Path, folder: &str) -> Result<PathBuf, String> {
     {
         return Err("Недопустимый путь папки".into());
     }
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let directory = root
-        .join(folder)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let root = checked_library_root(root)?;
+    let directory = root.join(folder).canonicalize().map_err(entry_error)?;
     if !inside_library(&root, &directory) || !directory.is_dir() {
         return Err("Папка недоступна в библиотеке заметок".into());
     }
@@ -113,6 +121,9 @@ pub(super) fn create_folder(
     if title.eq_ignore_ascii_case(".git") {
         return Err("Имя .git зарезервировано для служебной папки Git".into());
     }
+    if title.eq_ignore_ascii_case(MEMORY_FOLDER) {
+        return Err("Имя .memory зарезервировано для памяти.".into());
+    }
     let directory = checked_folder(&notes_root(&state)?, &folder)?;
     fs::create_dir(directory.join(title)).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -130,14 +141,13 @@ pub(super) fn move_folder(
     parent: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let root = notes_root(&state)?;
-    if path.is_empty() {
-        return Err("Корневую папку переместить нельзя".into());
-    }
-    let source = checked_folder(&root, &path)?;
-    let destination_parent = checked_folder(&root, &parent)?;
-    let canonical_root = checked_folder(&root, "")?;
-    if source != canonical_root.join(&path) || destination_parent != canonical_root.join(&parent) {
+    move_folder_at(&notes_root(&state)?, &path, &parent)
+}
+
+fn move_folder_at(root: &Path, path: &str, parent: &str) -> Result<String, String> {
+    let source = local_folder(root, path)?;
+    let destination_parent = checked_folder(root, parent)?;
+    if destination_parent != checked_folder(root, "")?.join(parent) {
         return Err("Нельзя перемещать папки через символические ссылки".into());
     }
     if destination_parent.starts_with(&source) {
@@ -151,9 +161,9 @@ pub(super) fn move_folder(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
-        fs::rename(&source, &destination).map_err(|error| error.to_string())?;
+        fs::rename(&source, &destination).map_err(entry_error)?;
     }
-    Ok(library_path(&parent, name))
+    Ok(library_path(parent, name))
 }
 
 fn absent(path: &Path) -> Result<(), String> {
@@ -172,6 +182,21 @@ fn local_folder(root: &Path, path: &str) -> Result<PathBuf, String> {
     if source != checked_folder(root, "")?.join(path) {
         return Err("Нельзя изменять папки через ссылки".into());
     }
+    // A memory location can be chosen or moved into a subtree after the UI
+    // scanned it. Check again before renaming, moving or trashing the parent.
+    for entry in walkdir::WalkDir::new(&source)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| {
+            !reserved_folder(e.file_name()) || e.file_name().eq_ignore_ascii_case(MEMORY_FOLDER)
+        })
+    {
+        let entry =
+            entry.map_err(|_| "Не удалось проверить содержимое папки. Проверьте доступ.")?;
+        if entry.file_name().eq_ignore_ascii_case(MEMORY_FOLDER) && entry.file_type().is_dir() {
+            return Err("В этой папке хранится память. Сначала перенесите папку .memory.".into());
+        }
+    }
     Ok(source)
 }
 
@@ -184,7 +209,7 @@ fn rename_folder_at(root: &Path, path: &str, title: &str) -> Result<String, Stri
     let destination = source.with_file_name(title);
     if destination != source {
         absent(&destination)?;
-        fs::rename(&source, &destination).map_err(|error| error.to_string())?;
+        fs::rename(&source, &destination).map_err(entry_error)?;
     }
     Ok(library_path(
         path.rsplit_once('/').map_or("", |(parent, _)| parent),
@@ -215,7 +240,7 @@ fn trash_folder_at(root: &Path, path: &str) -> Result<(), String> {
     let destination = entry
         .path()
         .join(source.file_name().ok_or("Недопустимый путь папки")?);
-    fs::rename(source, destination).map_err(|error| error.to_string())?;
+    fs::rename(source, destination).map_err(entry_error)?;
     let _ = entry.keep();
     Ok(())
 }
@@ -303,12 +328,25 @@ pub(super) fn trash_folder(path: String, state: State<'_, AppState>) -> Result<(
 pub(super) fn create_note(
     title: String,
     folder: String,
+    content: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<NoteSummary, String> {
-    let title = valid_entry_name(&title)?;
-    let directory = checked_folder(&notes_root(&state)?, &folder)?;
+    create_note_at(&notes_root(&state)?, &title, &folder, content)
+}
+
+fn create_note_at(
+    root: &Path,
+    title: &str,
+    folder: &str,
+    content: Option<String>,
+) -> Result<NoteSummary, String> {
+    let title = valid_entry_name(title)?;
+    let directory = checked_folder(root, folder)?;
     let filename = format!("{title}.md");
-    let content = format!("# {title}\n");
+    let content = content.unwrap_or_else(|| format!("# {title}\n"));
+    if content.len() > 16 * 1024 * 1024 {
+        return Err("Заметка превышает ограничение 16 МБ".into());
+    }
     let mut temporary =
         tempfile::NamedTempFile::new_in(&directory).map_err(|error| error.to_string())?;
     temporary
@@ -324,7 +362,7 @@ pub(super) fn create_note(
             }
         })?;
     Ok(NoteSummary {
-        path: library_path(&folder, &filename),
+        path: library_path(folder, &filename),
         title: title.into(),
         excerpt: String::new(),
     })
@@ -341,7 +379,7 @@ pub(super) async fn list_library(state: State<'_, AppState>) -> Result<Library, 
 #[tauri::command]
 pub(super) fn read_note(path: String, state: State<'_, AppState>) -> Result<String, String> {
     let root = notes_root(&state)?;
-    fs::read_to_string(checked_existing_note(&root, &path)?).map_err(|error| error.to_string())
+    fs::read_to_string(checked_existing_note(&root, &path)?).map_err(entry_error)
 }
 
 #[tauri::command]
@@ -358,39 +396,30 @@ fn delete_note_file(root: &Path, relative: &str) -> Result<(), String> {
     {
         return Err("Путь не указывает на файл заметки".into());
     }
-    fs::remove_file(path).map_err(|error| error.to_string())
+    fs::remove_file(path).map_err(entry_error)
 }
 
 #[tauri::command]
 pub(super) fn save_note(
     path: String,
     content: String,
+    expected: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    save_note_at(&notes_root(&state)?, &path, &content, &expected)
+}
+
+fn save_note_at(root: &Path, path: &str, content: &str, expected: &str) -> Result<(), String> {
     if content.len() > 16 * 1024 * 1024 {
         return Err("Заметка превышает ограничение 16 МБ".into());
     }
-    let root = notes_root(&state)?;
-    let destination = safe_note_path(&root, &path)?;
-    if let Some(parent) = destination.parent() {
-        let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
-        let mut existing = parent;
-        while !existing.exists() {
-            existing = existing.parent().ok_or("Недопустимый путь заметки")?;
-        }
-        let canonical_existing = existing.canonicalize().map_err(|error| error.to_string())?;
-        if !inside_library(&canonical_root, &canonical_existing) {
-            return Err("Путь заметки выходит за пределы библиотеки".into());
-        }
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let canonical_parent = parent.canonicalize().map_err(|error| error.to_string())?;
-        if !inside_library(&canonical_root, &canonical_parent) {
-            return Err("Путь заметки выходит за пределы библиотеки".into());
-        }
+    let root = checked_folder(root, "")?;
+    let destination = checked_existing_note(&root, path)?;
+    if destination != safe_note_path(&root, path)? {
+        return Err("Нельзя изменять заметки через ссылки".into());
     }
     let parent = destination.parent().ok_or("Недопустимый путь заметки")?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(entry_error)?;
     temporary
         .write_all(content.as_bytes())
         .map_err(|error| error.to_string())?;
@@ -398,9 +427,16 @@ pub(super) fn save_note(
         .as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
+    // Compare the exact bytes immediately before replacing the file, even for
+    // same-size edits made within the file system's timestamp resolution.
+    if fs::metadata(&destination).map_err(entry_error)?.len() != expected.len() as u64
+        || fs::read(&destination).map_err(entry_error)? != expected.as_bytes()
+    {
+        return Err("Заметка изменена в другом приложении. Черновик остался в редакторе.".into());
+    }
     temporary
         .persist(destination)
-        .map_err(|error| error.error.to_string())?;
+        .map_err(|error| entry_error(error.error))?;
     Ok(())
 }
 

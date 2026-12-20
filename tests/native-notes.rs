@@ -3,6 +3,96 @@ use crate::settings::{default_library, stored_notes_root, write_notes_root};
 use std::path::Path;
 
 #[test]
+fn moving_a_folder_externally_leaves_no_stale_folder_to_trash_or_recreate() {
+    use super::{save_note_at, trash_folder_at};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("Old/Child")).unwrap();
+    fs::write(root.join("Old/Child/Note.md"), "Before").unwrap();
+    let original = scan_library(root).unwrap();
+    fs::rename(root.join("Old"), root.join("New")).unwrap();
+    let error = trash_folder_at(root, "Old/Child").unwrap_err();
+    assert!(error.contains("перемещены или удалены"));
+    assert!(save_note_at(root, &original.notes[0].path, "Draft", "Before").is_err());
+    assert!(!root.join("Old").exists());
+    assert!(!root.join(".trash").exists());
+    let updated = scan_library(root).unwrap();
+    assert_eq!(updated.notes[0].path, "New/Child/Note.md");
+    assert_eq!(updated.notes[0].excerpt, "Before");
+    assert!(scan_library(&root.join("Old")).is_err());
+    assert!(!root.join("Old").exists());
+}
+
+#[test]
+fn saves_require_the_last_read_version_and_recovery_copies_never_overwrite() {
+    use super::{create_note_at, save_note_at};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let initial = create_note_at(root, "Note", "", None).unwrap();
+    let file = root.join(&initial.path);
+    save_note_at(root, &initial.path, "AAAA", "# Note\n").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "AAAA");
+    fs::write(&file, "BBBB").unwrap();
+    assert!(save_note_at(root, &initial.path, "Draft", "AAAA").is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "BBBB");
+    let copy = create_note_at(root, "Copy", "", Some("Draft".into())).unwrap();
+    assert!(create_note_at(root, "Copy", "", Some("Other".into())).is_err());
+    assert_eq!(fs::read_to_string(root.join(copy.path)).unwrap(), "Draft");
+    fs::remove_file(&file).unwrap();
+    assert!(save_note_at(root, &initial.path, "Draft", "BBBB").is_err());
+    assert!(!file.exists());
+}
+
+#[test]
+fn memory_files_are_not_notes_and_external_memory_folders_protect_their_parents() {
+    use super::{
+        checked_existing_note, create_note_at, move_folder_at, rename_folder_at, rename_note_at,
+        save_note_at, trash_folder_at,
+    };
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("Project/Nested")).unwrap();
+    fs::create_dir_all(root.join("Other")).unwrap();
+    fs::write(root.join("Project/Visible.md"), "Note").unwrap();
+    assert_eq!(scan_library(root).unwrap().notes.len(), 1);
+    for folder in [".memory", "Project/Nested/.MeMoRy"] {
+        let relative = format!("{folder}/sessions/one.md");
+        let absolute = root.join(&relative);
+        fs::create_dir_all(absolute.parent().unwrap()).unwrap();
+        fs::write(&absolute, "Private").unwrap();
+        assert!(scan_library(absolute.parent().unwrap()).is_err());
+        assert!(checked_folder(root, folder).is_err());
+        assert!(checked_existing_note(root, &relative).is_err());
+        assert!(create_note_at(root, "Test", folder, None).is_err());
+        assert!(save_note_at(root, &relative, "Draft", "Private").is_err());
+        assert!(delete_note_file(root, &relative).is_err());
+        assert!(rename_note_at(root, &relative, "Test").is_err());
+        assert_eq!(fs::read_to_string(absolute).unwrap(), "Private");
+    }
+    let tree = scan_library(root).unwrap();
+    assert_eq!(tree.notes.len(), 1);
+    assert_eq!(tree.notes[0].path, "Project/Visible.md");
+    assert_eq!(tree.folders.len(), 3);
+    assert!(rename_folder_at(root, "Other", ".MEMORY").is_err());
+    assert!(move_folder_at(root, "Project", "Other").is_err());
+    assert!(rename_folder_at(root, "Project/Nested", "Moved").is_err());
+    assert!(trash_folder_at(root, "Project")
+        .unwrap_err()
+        .contains(".memory"));
+    assert!(!root.join(".trash").exists());
+    assert!(root
+        .join("Project/Nested/.MeMoRy/sessions/one.md")
+        .is_file());
+    assert!(rename_folder_at(root, "Other", "Moved").is_ok());
+}
+
+#[test]
 fn default_library_prefers_an_existing_my_simple_ai_folder_without_moving_notes() {
     let documents = tempfile::tempdir().unwrap();
     let new = documents.path().join("Simple Harness/notes");

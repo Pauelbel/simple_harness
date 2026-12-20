@@ -18,10 +18,10 @@ test('compaction updates the meter and checkpoint, never removes original turns 
   const gate = new Promise(resolve=>{ release=resolve })
   await page.addInitScript(() => {
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
-    const key='simple-harness.dialogues.v2'
+    const key='simple-harness.dialogues.v3'
     if (localStorage.getItem(key)) return
-    localStorage.setItem(key,JSON.stringify({current:'a',bots:[{id:'a',name:'A',title:'A',description:'Цель',memoryEnabled:false,contextWindow:4096}],
-      chats:[{id:'a',botId:'a',draft:'',images:[],skill:'auto',messages:Array.from({length:42},(_,i)=>({
+    localStorage.setItem(key,JSON.stringify({current:'a',projects:[{id:'p',name:'Проверка'}],
+      chats:[{id:'a',projectId:'p',draft:'',images:[],skill:'auto',messages:Array.from({length:42},(_,i)=>({
         role:i%2?'assistant':'user',content:'marker-'+i+'-'+ 'x'.repeat(85)
       }))}]}))
   })
@@ -39,11 +39,11 @@ test('compaction updates the meter and checkpoint, never removes original turns 
   await page.getByText('Рабочий ответ',{exact:true}).waitFor()
   await page.getByText('Сжато · Контекст',{exact:false}).waitFor()
   const bottom=sent.at(-1)
-  assert.equal(bottom.maxTokens,512)
+  assert.equal(bottom.maxTokens,4096)
   assert.match(bottom.messages[0].content,/Резюме: устойчивая цель/)
   assert.doesNotMatch(JSON.stringify(bottom.messages), /marker-0-/)
   assert.match(JSON.stringify(bottom.messages), /marker-41-/)
-  const snapshot = () => page.evaluate(() => JSON.parse(localStorage.getItem('simple-harness.dialogues.v2')).chats[0])
+  const snapshot = () => page.evaluate(() => JSON.parse(localStorage.getItem('simple-harness.dialogues.v3')).chats[0])
   const first=await snapshot()
   assert.equal(first.messages.length,44)
   assert.ok(first.summary.covered>0)
