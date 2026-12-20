@@ -20,7 +20,7 @@
 </script>
 
 <div class="settings-content">
-  <div class="collection">
+  <div class="settings-stack collection">
     <p class="hint">Здесь хранятся записи прежней общей памяти. Они не передаются ботам.</p>
     {#if memory.analyzing}<p class="hint" role="status">Проверяю, есть ли в разговоре новые факты…</p>{/if}
     {#if memory.error}
@@ -28,7 +28,7 @@
       <button class="button" onclick={memory.reload}>Обновить</button>
     {/if}
     {#each sections as section}
-      <section>
+      <section class="settings-card">
         <header>
           <div><h2>{section.name}</h2><small>{section.hint}</small></div>
           <span class="counter">{memory.size(section.id)} / {section.limit}</span>
@@ -41,7 +41,7 @@
             <span>{entry}</span><Icon name="edit" size={15} />
           </button>
         {:else}
-          <p class="empty-row">Записей пока нет</p>
+          <p class="hint empty-row">Записей пока нет</p>
         {/each}
       </section>
     {/each}
@@ -62,8 +62,7 @@
 </dialog>
 
 <style>
-  section { margin-top: 26px; }
   .counter { font-size: 12px; color: var(--muted); margin-left: auto; }
-  .empty-row { color: var(--muted); padding: 22px; text-align: center; border: 1px dashed var(--border); border-radius: 12px; font-size: 14px; }
+  .empty-row { padding-top: 8px; border-top: 1px solid var(--border); }
   .collection-row span { white-space: pre-wrap; }
 </style>

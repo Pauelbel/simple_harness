@@ -29,7 +29,6 @@
 </section>
 
 <style>
-  h2 { font-size: 17px; margin: 0 0 4px; }
   p { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
   .folder-label { display: grid; gap: 3px; }
   .folder-path { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }

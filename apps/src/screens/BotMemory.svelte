@@ -32,32 +32,41 @@
 </script>
 
 <section class="settings-content" aria-label="Долговременная память бота">
-  {#if bot}
-    <h2>Память: {bot.title}</h2>
-    <label class="memory-toggle"><input type="checkbox" role="switch" checked={bot.memoryEnabled}
-      onchange={e=>update(e.currentTarget.checked)} /> Запоминать между чатами</label>
-    {#if error}<p role="alert">{error}</p>{/if}
-    {#if bot.memoryEnabled}
-      <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
-      {#if memory.error(bot)}<p role="alert">{memory.error(bot)}</p>{/if}
-      {#each entries as entry (entry.id)}
-        <div class="memory-entry">
-          <button type="button" class="collection-row" onclick={()=>edit(entry)}>{entry.text}</button>
-          <small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>
-          {#if entry.source}
-            {@const source=entry.source}
-            <button type="button" class="button" onclick={()=>openSource(source.chat)}>Открыть источник</button>
-          {/if}
-        </div>
-      {:else}
-        <p class="hint">Записей пока нет.</p>
-      {/each}
+  <div class="settings-stack settings-form">
+    {#if bot}
+      <section class="settings-card">
+        <h2>Память: {bot.title}</h2>
+        <label class="settings-check"><input type="checkbox" role="switch" checked={bot.memoryEnabled}
+          onchange={e=>update(e.currentTarget.checked)} /> Запоминать между чатами</label>
+        {#if error}<p role="alert">{error}</p>{/if}
+        {#if bot.memoryEnabled}
+          <p class="hint">Бот сохраняет предпочтения, правила и образцы из ваших сообщений. Записи доступны в его других чатах.</p>
+        {:else}
+          <p class="hint">Память выключена. Записи не добавляются в запрос и не обновляются.</p>
+        {/if}
+      </section>
+      {#if bot.memoryEnabled}
+        <section class="settings-card">
+          <h2>Записи</h2>
+          {#if memory.error(bot)}<p role="alert">{memory.error(bot)}</p>{/if}
+          {#each entries as entry (entry.id)}
+            <div class="memory-entry">
+              <button type="button" class="collection-row" onclick={()=>edit(entry)}>{entry.text}</button>
+              <small>{new Date(entry.changedAt).toLocaleString('ru-RU')}</small>
+              {#if entry.source}
+                {@const source=entry.source}
+                <button type="button" class="button" onclick={()=>openSource(source.chat)}>Открыть источник</button>
+              {/if}
+            </div>
+          {:else}
+            <p class="hint">Записей пока нет.</p>
+          {/each}
+        </section>
+      {/if}
     {:else}
-      <p class="hint">Память выключена. Записи не добавляются в запрос и не обновляются.</p>
+      <p class="hint">Сначала создайте бота в чате.</p>
     {/if}
-  {:else}
-    <p class="hint">Сначала создайте бота в чате.</p>
-  {/if}
+  </div>
 </section>
 <dialog class="memory-editor" bind:this={dialog} aria-label="Изменить факт бота">
   <form class="editor" onsubmit={e=>{e.preventDefault();save()}}>
@@ -66,12 +75,10 @@
     {#if error}<p role="alert">{error}</p>{/if}
     <footer><button type="button" class="button danger" onclick={()=>save(true)}>Удалить факт</button>
       <button type="button" class="button" onclick={()=>dialog.close()}>Отмена</button>
-      <button type="submit" class="button">Сохранить факт</button></footer>
+      <button type="submit" class="button primary">Сохранить факт</button></footer>
   </form>
 </dialog>
 <style>
-  .memory-entry { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-block:7px; }
-  .memory-entry .collection-row { flex:1; min-width:140px; overflow-wrap:anywhere; }
-  .memory-toggle { display:flex; gap:6px; align-items:center; }
-  .memory-entry .collection-row { white-space:pre-wrap; text-align:start; }
+  .memory-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .memory-entry .collection-row { display: block; flex: 1 1 180px; min-width: 0; white-space: pre-wrap; }
 </style>

@@ -123,10 +123,10 @@
   }
 </script>
 
-<form class="editor models" onsubmit={event => { event.preventDefault(); void check('save') }}>
+<form class="editor models" class:settings-card={!onClose} onsubmit={event => { event.preventDefault(); void check('save') }}>
   <h2>Модель</h2>
   {#if onClose}<SavedModels {library} {choose} disabled={!!busy}/>{/if}
-  <div class="presets">
+  <div class="settings-actions presets" role="group" aria-label="Поставщик модели">
     {#each providers as [id, name]}
       <button class="button" type="button" aria-pressed={provider === id} disabled={!!busy}
         onclick={() => {
@@ -137,7 +137,7 @@
     {/each}
   </div>
   <div class="field">
-    <label>Адрес сервера<input type="url" required disabled={!!busy} value={draft.server}
+    <label>Адрес сервера<input class="control-field" type="url" required disabled={!!busy} value={draft.server}
       placeholder={custom ? 'https://example.com/v1' : modelPresets.ollama}
       oninput={e => address(e.currentTarget.value)} onblur={lookup}/></label>
     <button type="button" class="button" disabled={!!busy || !draft.server.trim()} onclick={() => check('list')}>
@@ -145,8 +145,8 @@
     </button>
   </div>
   {#if custom}
-    <div class:field={stored}>
-      <label>Ключ API<input type="password" autocomplete="off" spellcheck="false" maxlength="2560"
+    <div class="field">
+      <label>Ключ API<input class="control-field" type="password" autocomplete="off" spellcheck="false" maxlength="2560"
         placeholder={stored && !forget ? 'Ключ сохранён в Windows' : 'Если требуется'} disabled={!!busy}
         bind:value={token} oninput={() => { forget = false; testedAt = 0; error = status = '' }}/></label>
       {#if stored}
@@ -156,7 +156,7 @@
       {/if}
     </div>
     <div class="field">
-      <label>Имя модели<input required list="available-models" maxlength="200" placeholder="Введите или выберите"
+      <label>Имя модели<input class="control-field" required list="available-models" maxlength="200" placeholder="Введите или выберите"
         disabled={!!busy} bind:value={draft.model} oninput={() => { testedAt = 0; error = status = '' }}/></label>
       <datalist id="available-models">{#each models as name}<option value={name}></option>{/each}</datalist>
       {@render testButton()}
@@ -164,7 +164,7 @@
     <p class="hint">Сервер получит сообщения, вложения и данные памяти. Ключ хранится в диспетчере учётных данных Windows.</p>
   {:else if models.length}
     <div class="field">
-      <label>Модель<select bind:value={draft.model} disabled={!!busy} onchange={() => status = error = ''}>
+      <label>Модель<select class="control-field" bind:value={draft.model} disabled={!!busy} onchange={() => status = error = ''}>
         {#each models as name}<option value={name}>{name}</option>{/each}
       </select></label>
       {@render testButton()}
@@ -175,8 +175,8 @@
     {#if onClose}<button type="button" class="button quiet" onclick={onClose}>Отмена</button>{/if}
     <button type="submit" class="button primary" disabled={!draft.model.trim() || !!busy}>{onClose ? 'Готово' : 'Сохранить'}</button>
   </footer>
-  {#if !onClose}<SavedModels {library} {choose} {remove} disabled={!!busy}/>{/if}
 </form>
+{#if !onClose}<SavedModels {library} {choose} {remove} disabled={!!busy}/>{/if}
 
 {#snippet testButton()}
   <button type="button" class="button" disabled={!!busy || !draft.model.trim()} onclick={() => check('probe')}>
@@ -185,14 +185,11 @@
 {/snippet}
 
 <style>
-  form.models { grid-template-columns: minmax(0, 1fr); max-width: 600px; margin-inline: auto; gap: 9px; }
-  form.models label { gap: 4px; }
-  form.models :is(input, select), form.models .field button { min-height: 32px; padding-block: 5px; }
   form.models footer { margin: 0; }
-  form.models .hint { font-size: 12px; line-height: 1.4; }
-  .presets { display: flex; flex-wrap: wrap; gap: 5px; }
+  .presets { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
   .presets button[aria-pressed="true"] { background: var(--selected); color: var(--accent); font-weight: 600; }
-  .field { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) 138px; gap: 10px; }
+  .field { display: grid; align-items: end; grid-template-columns: minmax(0, 1fr) 148px; gap: 8px; }
   .field button { justify-content: center; }
+  @media (max-width: 520px) { .field { grid-template-columns: minmax(0, 1fr); } }
   p { font-size: 13px; margin: 0; overflow-wrap: anywhere; }
 </style>

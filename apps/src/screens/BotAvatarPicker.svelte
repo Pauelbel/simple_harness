@@ -27,13 +27,18 @@
 </div>
 
 <style>
-  .avatar-picker { display:grid; min-width:0; gap:6px; border:1px solid var(--border); border-radius:8px; padding:5px; }
-  .avatar-preview { display:flex; gap:8px; align-items:center; font-weight:600; }
+  .avatar-picker { display:grid; min-width:0; grid-template-columns:auto minmax(0,1fr); gap:4px 8px;
+    border:1px solid var(--border); border-radius:var(--control-radius); padding:6px; }
+  .avatar-preview { grid-row:span 2; display:grid; place-items:center; align-content:center; gap:3px;
+    padding-inline:8px 14px; border-inline-end:1px solid var(--border); font-weight:600; }
   .choices { display:grid; grid-template-columns:repeat(10,minmax(0,1fr)); gap:3px; }
   button { display:grid; place-items:center; min-width:0; min-height:26px; padding:1px; border:1px solid transparent;
-    border-radius:5px; background:transparent; color:inherit; cursor:pointer; }
+    border-radius:var(--control-radius); background:transparent; color:inherit; cursor:pointer; }
   button:hover { background:var(--hover); }
   button[aria-pressed=true] { border-color:var(--accent); background:var(--selected); }
   button:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
-  i { width:15px; height:15px; border-radius:50%; border:1px solid #15223880; }
+  i { width:15px; height:15px; border-radius:50%; border:1px solid var(--field-border); }
+  @media (max-width:420px) {
+    .choices { grid-template-columns:repeat(5,minmax(0,1fr)); }
+  }
 </style>

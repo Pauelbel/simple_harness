@@ -25,14 +25,19 @@ test('two bots, four chats, scoped history, editable settings and restart', asyn
   async function create(letter) {
     await button('Создать бота').click()
     const modal = page.getByRole('dialog',{name:'Новый бот',exact:true})
-    const gaps = await modal.evaluate(el => {
+    const layout = await modal.evaluate(el => {
       const bounds = el.getBoundingClientRect()
       const style = getComputedStyle(el)
       const edge = bounds.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth)
-      return [...el.querySelectorAll('input, textarea, button[type=submit]')]
-        .map(control => Math.abs(edge - control.getBoundingClientRect().right))
+      const [name, title, description, submit] = [...el.querySelectorAll('input, textarea, button[type=submit]')]
+        .map(control => control.getBoundingClientRect())
+      return {
+        rightGaps: [title, description, submit].map(control => Math.abs(edge - control.right)),
+        leftGap: Math.abs(name.left - description.left),
+        sameRow: name.top === title.top && name.right < title.left && name.bottom < description.top,
+      }
     })
-    assert.ok(gaps.length === 4 && gaps.every(gap=>gap<=2), JSON.stringify(gaps))
+    assert.ok(layout.sameRow && layout.leftGap <= 2 && layout.rightGaps.every(gap => gap <= 2), JSON.stringify(layout))
     if (letter === 'A' && process.env.HARNESS_FORM_SCREENSHOT) await modal.screenshot({path:process.env.HARNESS_FORM_SCREENSHOT})
     await page.getByLabel('Имя',{exact:true}).fill(letter)
     await page.getByLabel('Заголовок',{exact:true}).fill('Бот ' + letter)

@@ -25,7 +25,7 @@
 </script>
 
 <div class="settings-content">
-  <div class="collection">
+  <div class="settings-card collection">
     <header>
       <h2>Мои навыки</h2>
       <button class="button primary" onclick={() => edit()} disabled={!!draft || !!skills.error}>
@@ -35,8 +35,10 @@
     {#if skills.error}<p role="alert">{skills.error}</p>{/if}
     {#if draft}
       <form class="editor" onsubmit={event => { event.preventDefault(); save() }}>
-        <label>Название<input maxlength="60" required bind:value={draft.name} placeholder="Редактор" /></label>
-        <label>Когда применять<input maxlength="240" bind:value={draft.description} placeholder="Например, при проверке деловых писем" /></label>
+        <div class="settings-grid">
+          <label>Название<input maxlength="60" required bind:value={draft.name} placeholder="Редактор" /></label>
+          <label>Когда применять<input maxlength="240" bind:value={draft.description} placeholder="Например, при проверке деловых писем" /></label>
+        </div>
         <label>Инструкция<textarea bind:value={draft.body} required maxlength="8000" rows="8"
           placeholder="Исправляй опечатки и сохраняй авторский стиль."></textarea></label>
         {#if error}<p role="alert">{error}</p>{/if}

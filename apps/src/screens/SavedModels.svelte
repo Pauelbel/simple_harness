@@ -17,8 +17,8 @@
 </script>
 
 {#if library.saved.length}
-  <section aria-label="Сохранённые модели">
-    <h3>Сохранённые модели</h3>
+  <section class:settings-card={!!remove} aria-label="Сохранённые модели">
+    {#if remove}<h2>Сохранённые модели</h2>{:else}<h3>Сохранённые модели</h3>{/if}
     <div class="saved-list">
       {#each library.saved as item, index (modelId(item))}
         {@const selected = modelId(item) === modelId(library.selected)}
@@ -48,12 +48,16 @@
 <style>
   section { min-width: 0; }
   h3 { margin: 0 0 6px; color: var(--muted); font-size: 12px; font-weight: 500; }
-  .saved-list { max-height: 126px; overflow-y: auto; scrollbar-width: thin; }
-  .saved-row { display: flex; align-items: center; border-radius: 7px; min-height: 42px; padding-right: 4px; }
+  .settings-card { margin-top: 10px; }
+  .saved-list { max-height: 128px; overflow-y: auto; scrollbar-width: thin; border: 1px solid var(--border);
+    background: var(--surface-2); border-radius: var(--control-radius); }
+  .settings-card .saved-list { max-height: none; }
+  .saved-row { display: flex; align-items: center; min-height: 42px; padding-right: 4px; }
+  .saved-row + .saved-row { border-top: 1px solid var(--border); }
   .saved-row:hover { background: var(--hover); }
   .saved-row.selected { background: var(--selected); }
   .choose { flex: 1; display: flex; min-width: 0; align-items: center; text-align: left; gap: 10px;
-    border: 0; background: none; font-size: 13px; padding: 3px 10px; cursor: pointer; border-radius: 7px; }
+    border: 0; background: none; font-size: 13px; padding: 3px 10px; cursor: pointer; }
   .identity { flex: 1; display: grid; min-width: 0; gap: 1px; }
   .identity > * { overflow-wrap: anywhere; }
   .selected .identity span { font-weight: 600; }
