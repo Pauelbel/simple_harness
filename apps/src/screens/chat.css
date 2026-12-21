@@ -31,6 +31,8 @@
 .project-row { color: var(--text); padding-right: 3px; position: sticky; top: 0; background: var(--surface); z-index: 1; }
 .project-row.current { font-weight: 600; }
 .project-row.current .open-project svg { color: var(--accent); }
+.project-row .list-delete { margin-inline-end: 0; }
+.project-destination { margin-bottom: 12px; }
 .history-item { margin-left: 15px; }
 .history-item.current { background: var(--selected); color: var(--accent); font-weight: 600; }
 .open-project, .open-chat { flex: 1; padding: 7px; background: transparent; border: 0; font-size: 13px; text-align: left; }
@@ -38,7 +40,7 @@
 .open-project span, .open-chat span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 @media (hover: hover) {
   .history-item:not(:hover, :focus-within) .list-delete,
-  .project-row:not(.current, :hover, :focus-within) .accent-button { opacity: 0; }
+  .project-row:not(.current, :hover, :focus-within) :is(.accent-button, .list-delete) { opacity: 0; }
 }
 .app-frame dialog.project-editor { width: min(390px, 90vw); padding: 16px; border-radius: var(--control-radius); }
 .project-editor form.editor { gap: 12px; }

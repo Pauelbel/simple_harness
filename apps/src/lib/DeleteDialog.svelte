@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, type Snippet } from 'svelte'
 
-  let { heading, onDelete }: {
+  let { heading, onDelete, children }: {
     heading: string
     onDelete: () => void | Promise<void>
+    children?: Snippet
   } = $props()
 
   const id = $props.id()
@@ -42,6 +43,7 @@
   oncancel={(event) => { if (busy) event.preventDefault() }}>
   <h2 id={id}>{heading}</h2>
   <p id={`${id}-description`}>{description}</p>
+  {@render children?.()}
   {#if errorMessage}<p class="error" role="alert" tabindex="-1">{errorMessage}</p>{/if}
   <form onsubmit={confirm}>
     <button type="button" class="button" disabled={busy} bind:this={cancelButton} onclick={() => dialog.close()}>Отмена</button>

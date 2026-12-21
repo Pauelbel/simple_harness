@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import DeleteDialog from '../../apps/src/lib/DeleteDialog.svelte'
+  // Keep the signed package independent of changes to the desktop confirmation form.
+  import DeleteDialog from './DeleteDialog.svelte'
   import { memoryCategories, type MemoryCategory, type MemoryFact } from './memory.ts'
   import type { MemoryPlugin } from './index.ts'
 

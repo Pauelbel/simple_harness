@@ -1,11 +1,12 @@
 use serde::Serialize;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::{
     fs,
     io::{self, BufRead, BufReader},
     path::Path,
     time::UNIX_EPOCH,
 };
-use walkdir::WalkDir;
 
 pub(crate) const MEMORY_FOLDER: &str = ".memory";
 
@@ -17,6 +18,9 @@ pub(crate) fn in_memory_folder(path: &Path) -> bool {
 pub(crate) fn checked_library_root(root: &Path) -> Result<std::path::PathBuf, String> {
     // Setup creates the default library. A refresh must never recreate a moved one.
     let unavailable = "Папка заметок недоступна. Проверьте путь в настройках заметок.";
+    if is_link(&fs::symlink_metadata(root).map_err(|_| unavailable)?) {
+        return Err(unavailable.into());
+    }
     let canonical = root.canonicalize().map_err(|_| unavailable)?;
     if !canonical.is_dir() {
         return Err(unavailable.into());
@@ -57,9 +61,11 @@ impl NoteSummary {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Library {
     pub(crate) folders: Vec<String>,
     pub(crate) notes: Vec<NoteSummary>,
+    pub(crate) hidden_folders: Vec<String>,
 }
 
 pub(crate) fn is_markdown(path: &Path) -> bool {
@@ -73,6 +79,46 @@ pub(crate) fn reserved_folder(name: &std::ffi::OsStr) -> bool {
         || name.eq_ignore_ascii_case(".assets")
         || name.eq_ignore_ascii_case(".trash")
         || name.eq_ignore_ascii_case(MEMORY_FOLDER)
+}
+
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    if meta.file_attributes() & 0x400 != 0 {
+        return true; // FILE_ATTRIBUTE_REPARSE_POINT, including junctions
+    }
+    meta.is_symlink()
+}
+
+pub(crate) fn hidden_folder(name: &str, meta: &fs::Metadata) -> bool {
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(windows)]
+    if meta.file_attributes() & 0x2 != 0 {
+        return true; // FILE_ATTRIBUTE_HIDDEN
+    }
+    name.starts_with('.')
+}
+
+pub(crate) fn library_path(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.into()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+// DirEntry::metadata does not follow symlinks. Never descend into a link or
+// offer a special file (pipe, device, socket) as a document.
+pub(crate) fn children(
+    directory: &Path,
+) -> io::Result<impl Iterator<Item = (String, fs::Metadata)>> {
+    Ok(fs::read_dir(directory)?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        let meta = entry.metadata().ok()?;
+        (!is_link(&meta) && (meta.is_file() || meta.is_dir())).then_some((name, meta))
+    }))
 }
 
 pub(crate) fn read_preview(path: &Path) -> io::Result<(Option<String>, String)> {
@@ -110,51 +156,44 @@ fn preview(reader: impl BufRead) -> io::Result<(Option<String>, String)> {
     Ok((title, excerpt))
 }
 
-pub(crate) fn scan_library(root: &Path) -> Result<Library, String> {
+pub(crate) fn scan_library(root: &Path, show_hidden: bool) -> Result<Library, String> {
     let root = checked_library_root(root)?;
-    let root = root.as_path();
     let mut notes = Vec::new();
     let mut folders = Vec::new();
-    for entry in WalkDir::new(root)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .filter_entry(|entry| !entry.file_type().is_dir() || !reserved_folder(entry.file_name()))
-        .filter_map(Result::ok)
-    {
-        let path = entry.path();
-        if !entry.file_type().is_dir() && (!entry.file_type().is_file() || !is_markdown(path)) {
-            continue;
-        }
-        let Some(relative) = path
-            .strip_prefix(root)
-            .map_err(|error| error.to_string())?
-            .to_str()
-        else {
+    let mut hidden_folders = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = children(&root.join(&folder)) else {
             continue;
         };
-        let relative = if cfg!(windows) {
-            relative.replace('\\', "/")
-        } else {
-            relative.to_owned()
-        };
-        if entry.file_type().is_dir() {
-            folders.push(relative);
-            continue;
+        for (name, meta) in entries {
+            let relative = library_path(&folder, &name);
+            if hidden_folder(&name, &meta) {
+                // Expanding a hidden folder is the only way to enumerate its contents.
+                if show_hidden {
+                    hidden_folders.push(relative);
+                }
+            } else if meta.is_dir() {
+                pending.push(relative.clone());
+                folders.push(relative);
+            } else if is_markdown(Path::new(&name)) {
+                // Keep unreadable notes discoverable. Opening one reports the I/O error.
+                let preview = read_preview(&root.join(&relative)).unwrap_or_default();
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+                    .map(|value| value.as_secs())
+                    .unwrap_or(0);
+                notes.push((modified, NoteSummary::from_preview(relative, preview)));
+            }
         }
-        // Keep an unreadable note discoverable. Opening it reports the underlying I/O error.
-        let summary = NoteSummary::from_preview(relative, read_preview(path).unwrap_or_default());
-        let modified = fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-            .map(|value| value.as_secs())
-            .unwrap_or(0);
-        notes.push((modified, summary));
     }
+    hidden_folders.sort();
     notes.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     Ok(Library {
         folders,
         notes: notes.into_iter().map(|(_, note)| note).collect(),
+        hidden_folders,
     })
 }

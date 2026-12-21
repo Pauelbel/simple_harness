@@ -42,6 +42,31 @@
   let settingsBusy = $state(false)
 
   let notebook: Notebook | undefined = $state()
+  const hiddenFoldersKey = 'my-simple-ai.show-hidden-folders'
+  let showHidden = $state(false)
+  let hiddenFoldersError = $state('')
+
+  function reportHiddenFoldersError(message: string) {
+    hiddenFoldersError = message
+    console.error(message)
+  }
+
+  try {
+    showHidden = localStorage.getItem(hiddenFoldersKey) === 'true'
+  } catch {
+    reportHiddenFoldersError('Не удалось прочитать настройку. Скрытые папки не показаны.')
+  }
+
+  function setShowHidden(value: boolean) {
+    showHidden = value
+    try {
+      localStorage.setItem(hiddenFoldersKey, String(value))
+      hiddenFoldersError = ''
+    } catch {
+      reportHiddenFoldersError('Не удалось сохранить настройку. Изменение действует до перезапуска приложения.')
+    }
+  }
+
   const extensions = createExtensions()
   let interfaceFont = $state('system')
   let settingsTab = $state('general')
@@ -366,7 +391,9 @@
             <p class="error-banner" role="alert">Не удалось загрузить предпросмотр.</p>
           {/await}
         {:else if settingsTab === 'notes'}
-          <NotesSettings onChange={async path => { await notebook!.updateNotesFolder(path); await chat.reloadMemory() }} disabled={updating || chat.memoryBusy} bind:busy={settingsBusy} />
+          <NotesSettings {showHidden} {hiddenFoldersError} onShowHidden={setShowHidden}
+            onChange={async path => { await notebook!.updateNotesFolder(path); await chat.reloadMemory() }}
+            disabled={updating || chat.memoryBusy} bind:busy={settingsBusy} />
         {:else if settingsTab === 'models' && !packageLab}
           <div class="settings-content"><Models {library}/></div>
         {:else if packageLab && settingsTab === 'plugins'}
@@ -380,7 +407,7 @@
         {/if}
       </div>
     {/if}
-    <Notebook bind:this={notebook} active={section === 'notes'} {updating} />
+    <Notebook bind:this={notebook} active={section === 'notes'} {updating} {showHidden} />
   </main>
 </div>
 

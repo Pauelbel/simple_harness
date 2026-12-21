@@ -261,6 +261,10 @@ select.control-field {
 .document-title h2, .document-title p { margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .document-title h2 { flex: 0 0 auto; max-width: 55%; font-size: 12px; }
 .document-title p { color: var(--muted); font-size: var(--caption-size); }
+.file-preview {
+  margin: 0; padding: 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 13px/1.55 Consolas, monospace; user-select: text; tab-size: 4;
+}
 
 .empty, .loading { min-height: 0; display: grid; place-content: center; justify-items: center; color: var(--muted); gap: 6px; text-align: center; }
 .empty h2 { margin: 0; color: var(--text); font-size: 14px; }

@@ -161,6 +161,22 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     item.name = projectName(value, projects, id)
     if (!save()) { item.name = previous; throw Error(error) }
   }
+  function removeProject(id: string, destination: string) {
+    if (readOnly || !projects.some(p => p.id === id)) throw Error('Проект недоступен.')
+    if (id === destination || !projects.some(p => p.id === destination)) {
+      throw Error('Выберите другой проект для переноса сеансов.')
+    }
+    const previous = projects
+    const moving = chats.filter(chat => chat.projectId === id)
+    // In-flight replies keep references to these sessions. Only change their owner.
+    for (const chat of moving) chat.projectId = destination
+    projects = projects.filter(p => p.id !== id)
+    if (!save()) {
+      projects = previous
+      for (const chat of moving) chat.projectId = id
+      throw Error(error)
+    }
+  }
   function remove(id: string) {
     if (running.has(id) || readOnly) return false
     const removed = chats.find(chat => chat.id === id)
@@ -305,6 +321,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     get readOnly() { return readOnly },
     get unsaved() { return unsaved },
     get memoryBusy() { return shared.saving || shared.analyzing || [...memories.values()].some(m => m.saving || m.analyzing) },
-    reloadMemory, updateDraft, flush, save, select, selectProject, createProject, renameProject, create, remove, send, stop,
+    reloadMemory, updateDraft, flush, save, select, selectProject, createProject, renameProject, removeProject,
+    create, remove, send, stop,
   }
 }

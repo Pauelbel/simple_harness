@@ -14,8 +14,10 @@
   import { createNoteDraft } from './note-draft.svelte'
   import { createLibraryPreferences, type Entry } from './library-preferences.svelte'
   import { folderDrag } from './folder-drag.svelte'
+  import { createHiddenFolders } from './hidden-folders.svelte'
 
-  let { active, updating }: { active: boolean; updating: boolean } = $props()
+  let { active, updating, showHidden }: { active: boolean; updating: boolean; showHidden: boolean } = $props()
+  const hidden = createHiddenFolders()
   const prefs = createLibraryPreferences()
   const drag = folderDrag(() => navigating || updating, moveInTree)
   const { load: loadPinnedNotes, savePinnedNotes, savePinnedFolders, isEntryPinned, toggleEntryPin } = prefs
@@ -64,7 +66,11 @@
   let pendingDelete = $state<Entry>()
   let editing = $state<(Entry & { title: string }) | null>(null)
   let menu = $state<EntryMenu>()
-  let folderNotes = $derived(selectedFolder ? notes.filter((note) => parentPath(note.path) === selectedFolder) : notes)
+  const browsingFiles = $derived(showHidden && hidden.tree.has(selectedFolder))
+  const searchLabel = $derived(browsingFiles ? 'Поиск файлов' : 'Поиск заметок')
+  let folderNotes = $derived(browsingFiles
+    ? (hidden.tree.get(selectedFolder)?.files ?? []).map(path => ({ path, title: fileName(path), excerpt: '' }))
+    : selectedFolder ? notes.filter((note) => parentPath(note.path) === selectedFolder) : notes)
   let searchTerm = $derived(query.trim().toLocaleLowerCase('ru'))
   let filteredNotes = $derived(folderNotes.filter((note) =>
     `${note.title} ${note.excerpt}`.toLocaleLowerCase('ru').includes(searchTerm),
@@ -81,14 +87,17 @@
   async function refreshLibrary() {
     loading = !initialized
     try {
-      const [library, root] = await Promise.all([listLibrary(), initialized ? '' : getNotesRoot().catch(() => '')])
+      const [library, root] = await Promise.all([listLibrary(showHidden), initialized ? '' : getNotesRoot().catch(() => '')])
       if (root) loadPinnedNotes(root)
       const first = !initialized
       initialized = true
       folders = library.folders
       notes = library.notes
-      while (selectedFolder && !folders.includes(selectedFolder)) selectedFolder = parentPath(selectedFolder)
-      expandedFolders = new Set([...expandedFolders].filter(path => folders.includes(path)))
+      const failure = await hidden.refresh(showHidden ? library.hiddenFolders ?? [] : [], expandedFolders, selectedFolder)
+      if (failure) errorMessage = String(failure)
+      const available = new Set([...folders, ...hidden.tree.keys()])
+      while (selectedFolder && !available.has(selectedFolder)) selectedFolder = parentPath(selectedFolder)
+      expandedFolders = new Set([...expandedFolders].filter(path => available.has(path)))
       if (first && notes[0]) {
         const path = notes[0].path
         draft.load(await readNote(path))
@@ -115,6 +124,20 @@
     if (editorWasFocused) untrack(() => editor?.focus())
   })
 
+  $effect(() => {
+    if (showHidden || refreshTask) return
+    untrack(() => {
+      if (hidden.tree.has(selectedFolder)) {
+        showFolder('')
+        errorMessage = ''
+      }
+      if (hidden.tree.size) {
+        expandedFolders = new Set([...expandedFolders].filter(path => !hidden.tree.has(path)))
+        hidden.clear()
+      }
+    })
+  })
+
   // Coalesce focus changes during saves or navigation. A scan must never
   // replace a newer tree while another file operation is in progress.
   $effect(() => {
@@ -137,7 +160,8 @@
 
   let visibleFolders = $derived.by(() => {
     const children = new Map<string, string[]>()
-    for (const path of orderedFolders) {
+    const paths = showHidden ? [...orderedFolders, ...hidden.tree.keys()] : orderedFolders
+    for (const path of paths) {
       const parent = parentPath(path)
       const siblings = children.get(parent)
       if (siblings) siblings.push(path)
@@ -147,7 +171,8 @@
     function append(parent: string, depth: number) {
       const siblings = children.get(parent) ?? []
       for (const path of [...siblings].sort((a, b) => Number(pinnedFolders.has(b)) - Number(pinnedFolders.has(a)))) {
-        rows.push({ path, depth, hasChildren: children.has(path) })
+        const unloaded = hidden.tree.has(path) && !hidden.tree.get(path)
+        rows.push({ path, depth, hasChildren: children.has(path) || unloaded })
         if (expandedFolders.has(path)) append(path, depth + 1)
       }
     }
@@ -157,6 +182,10 @@
 
   function parentPath(path: string) {
     return path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  }
+
+  function fileName(path: string) {
+    return path.slice(path.lastIndexOf('/') + 1)
   }
 
   async function toggleSearch() {
@@ -198,6 +227,7 @@
       order.splice(insertAt, 0, destination)
       errorMessage = ''
       if (destination !== source) {
+        if (showHidden) refreshNeeded = true
         folders = folders.map(relocate)
         notes = notes.map((note) => ({ ...note, path: relocate(note.path) }))
         activePath = relocate(activePath)
@@ -225,13 +255,15 @@
     activePath = ''
     draft.load('')
     folders = []
+    hidden.clear()
     notes = []
     selectedFolder = ''
     expandedFolders = new Set()
     creating = null
     query = ''
     try {
-      const library = await listLibrary()
+      const library = await listLibrary(showHidden)
+      await hidden.refresh(library.hiddenFolders ?? [], expandedFolders, selectedFolder)
       folders = library.folders
       notes = library.notes
       errorMessage = ''
@@ -245,6 +277,10 @@
     openingNote = true
     try {
       errorMessage = ''
+      if (browsingFiles) {
+        await hidden.openFile(path)
+        return
+      }
       const content = await readNote(path)
       if (!(await persist())) return
       activePath = path
@@ -305,6 +341,7 @@
       if (!(await persistLatest())) return
       if (entry.kind === 'folder') {
         const to = await renameFolder(entry.path, title)
+        if (showHidden) refreshNeeded = true
         const relocate = (path: string) => relocatePath(path, entry.path, to)
         folders = folders.map(relocate)
         notes = notes.map(note => ({ ...note, path: relocate(note.path) }))
@@ -362,6 +399,7 @@
       if (draft.pendingSave) await draft.pendingSave
       if (kind === 'folder') {
         await trashFolder(path)
+        if (showHidden) refreshNeeded = true
         folders = folders.filter(folder => !matches(folder))
         expandedFolders = new Set([...expandedFolders].filter(folder => !matches(folder)))
         prefs.saveOrder(folderOrder.filter(folder => !matches(folder)))
@@ -388,9 +426,25 @@
     expandedFolders = next
   }
 
+  async function expandOrCollapse(path: string) {
+    if (navigating || updating) return
+    if (!expandedFolders.has(path) && hidden.tree.has(path)) {
+      openingNote = true
+      try {
+        await hidden.expand(path)
+        errorMessage = ''
+      } catch (error) {
+        errorMessage = String(error)
+        return
+      } finally { openingNote = false }
+    }
+    toggleFolder(path)
+  }
+
   function showFolder(path: string) {
     if (path && !expandedFolders.has(path)) toggleFolder(path)
     if (path === selectedFolder) return
+    hidden.closeFile()
     editing = null
     selectedFolder = path
     query = ''
@@ -401,16 +455,19 @@
 
   async function selectFolder(path: string) {
     if (navigating || updating) return
-    if (path === selectedFolder) {
+    if (path === selectedFolder && !browsingFiles) {
       showFolder(path)
       return
     }
     openingNote = true
     try {
       if (await persist()) {
+        if (hidden.tree.has(path)) await hidden.expand(path)
         errorMessage = ''
         showFolder(path)
       }
+    } catch (error) {
+      errorMessage = String(error)
     } finally {
       openingNote = false
     }
@@ -477,7 +534,7 @@
     <section class="folder-panel" aria-label="Папки">
       <div class="panel-heading">
         <strong>Папки</strong>
-        <button class="accent-button" title="Новая папка" aria-label="Новая папка" disabled={navigating} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
+        <button class="accent-button" title={browsingFiles ? 'Только чтение' : 'Новая папка'} aria-label="Новая папка" disabled={navigating || browsingFiles} aria-expanded={creating === 'folder'} onclick={() => creating = creating === 'folder' ? null : 'folder'}><Icon name="folder-plus" size={18} /></button>
       </div>
       <div class="folder-list">
         <button class="folder-root" class:active={!selectedFolder} class:drop-inside={drag.drop?.target === ''}
@@ -489,21 +546,27 @@
         {#if creating === 'folder'}
           <NotebookNameInput label="Имя папки" disabled={navigating} onCommit={addFolder} onCancel={() => creating = null} />            {/if}
         {#each visibleFolders as { path, depth, hasChildren } (path)}
-          {@const title = path.split('/').at(-1)}
+          {@const title = fileName(path)}
+          {@const readOnly = hidden.tree.has(path)}
           <div class="folder-row" class:active={selectedFolder === path} class:dragging-folder={path === drag.source}
             class:drop-before={drag.drop?.target === path && drag.drop.position === 'before'}
             class:drop-inside={drag.drop?.target === path && drag.drop.position === 'inside'}
             class:drop-after={drag.drop?.target === path && drag.drop.position === 'after'}
-            style:--depth={depth} data-folder-drop={path}>
+            style:--depth={depth} data-folder-drop={readOnly ? undefined : path}>
             {#if hasChildren}
               {@const toggleLabel = expandedFolders.has(path) ? `Свернуть ${title}` : `Развернуть ${title}`}
-              <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={toggleLabel} aria-label={toggleLabel} onclick={() => toggleFolder(path)}>
+              <button class="folder-toggle" aria-expanded={expandedFolders.has(path)} title={toggleLabel} aria-label={toggleLabel} onclick={() => expandOrCollapse(path)}>
                 <Icon name="chevron" size={13} />
               </button>
             {:else}
               <span class="folder-toggle-spacer"></span>
             {/if}
-            {#if editing?.kind === 'folder' && editing.path === path}
+            {#if readOnly}
+              <button class="folder-select" title={path + ' · Только чтение'} aria-current={selectedFolder === path ? 'true' : undefined}
+                disabled={navigating} onclick={() => selectFolder(path)}>
+                <Icon name="folder" size={15} /><span class="entry-label">{title}</span>
+              </button>
+            {:else if editing?.kind === 'folder' && editing.path === path}
               <NotebookNameInput label="Новое имя папки" initial={editing.title} disabled={navigating} onCommit={commitRename} onCancel={() => editing = null} />
             {:else}
               <button class="folder-select" title={path} aria-current={selectedFolder === path ? 'true' : undefined}
@@ -523,17 +586,17 @@
     </section>
     <section class="library-panel" aria-label="Заметки">
       <div class="panel-heading">
-        <div><strong>Заметки</strong><span>{folderNotes.length}</span></div>
+        <div><strong>{browsingFiles ? 'Файлы' : 'Заметки'}</strong><span>{folderNotes.length}</span></div>
         <div>
-          <button class="accent-button" title={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'}
-            aria-label={searchOpen ? 'Закрыть поиск заметок' : 'Поиск заметок'} aria-expanded={searchOpen}
+          <button class="accent-button" title={searchOpen ? 'Закрыть ' + searchLabel.toLowerCase() : searchLabel}
+            aria-label={searchOpen ? 'Закрыть ' + searchLabel.toLowerCase() : searchLabel} aria-expanded={searchOpen}
             bind:this={searchButton} onclick={toggleSearch}><Icon name="search" size={15} /></button>
-          <button class="accent-button" title="Новая заметка" aria-label="Новая заметка" disabled={navigating} aria-expanded={creating === 'note'} onclick={() => creating = creating === 'note' ? null : 'note'}><Icon name="plus" size={16} /></button>
+          <button class="accent-button" title={browsingFiles ? 'Только чтение' : 'Новая заметка'} aria-label="Новая заметка" disabled={navigating || browsingFiles} aria-expanded={creating === 'note'} onclick={() => creating = creating === 'note' ? null : 'note'}><Icon name="plus" size={16} /></button>
         </div>
       </div>
       {#if searchOpen}
         <div class="search">
-          <input class="notebook-input" bind:this={searchInput} bind:value={query} aria-label="Поиск заметок" title="Поиск заметок" placeholder="Поиск заметок" onkeydown={(event) => { if (event.key === 'Escape') void toggleSearch() }} />
+          <input class="notebook-input" bind:this={searchInput} bind:value={query} aria-label={searchLabel} title={searchLabel} placeholder={searchLabel} onkeydown={(event) => { if (event.key === 'Escape') void toggleSearch() }} />
         </div>
       {/if}
       <div class="note-list">
@@ -541,8 +604,14 @@
           <NotebookNameInput label="Имя заметки" disabled={navigating} onCommit={addNote} onCancel={() => creating = null} />            {/if}
         {#each filteredNotes as note (note.path)}
           {@const pinned = pinnedNotes.has(note.path)}
-          <div class="note-row" class:active={note.path === activePath}>
-            {#if editing?.kind === 'note' && editing.path === note.path}
+          {@const current = note.path === (browsingFiles ? hidden.preview?.path : activePath)}
+          <div class="note-row" class:active={current}>
+            {#if browsingFiles}
+              <button type="button" class="note-card" title={note.path} aria-current={current ? 'true' : undefined}
+                disabled={navigating} onclick={() => openNote(note.path)}>
+                <span class="entry-label">{note.title}</span>
+              </button>
+            {:else if editing?.kind === 'note' && editing.path === note.path}
               <NotebookNameInput label="Новое имя заметки" initial={editing.title} disabled={navigating} onCommit={commitRename} onCancel={() => editing = null} />
             {:else}
               <button type="button" class="note-card" title={note.title} aria-current={note.path === activePath ? 'true' : undefined}
@@ -557,7 +626,7 @@
           </div>
         {:else}
           {#if !loading && creating !== 'note'}
-            <p class="list-empty">{searchTerm ? 'Ничего не найдено' : selectedFolder ? 'В папке пока нет заметок' : 'Пока нет заметок'}</p>
+            <p class="list-empty">{searchTerm ? 'Ничего не найдено' : browsingFiles ? 'В папке нет файлов' : selectedFolder ? 'В папке пока нет заметок' : 'Пока нет заметок'}</p>
           {/if}
         {/each}
       </div>
@@ -578,6 +647,18 @@
       {/if}
       {#if loading}
         <div class="loading"><i></i><span>Открываю заметку</span></div>
+      {:else if browsingFiles}
+        {@const file = hidden.preview}
+        <div class="document-title"><h2>Только чтение</h2><p title={file?.path ?? selectedFolder}>{file?.path ?? selectedFolder}</p></div>
+        {#if file?.error}
+          <p role="alert" class="list-empty">{file.error}</p>
+        {:else if file?.text}
+          {#key file.path}
+            <pre class="file-preview" aria-label={file.path} role="region">{file.text}</pre>
+          {/key}
+        {:else}
+          <div class="empty"><Icon name="note" size={23} /><h2>{file ? 'Файл пуст' : 'Выберите файл'}</h2></div>
+        {/if}
       {:else if activeNote}
         <div class="document-title"><h2>{activeNote.title}</h2><p title={activeNote.path}>{activeNote.path}</p></div>
         {#key activePath + "#" + editorRevision}

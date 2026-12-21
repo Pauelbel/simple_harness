@@ -240,6 +240,107 @@ for (const theme of ['dark', 'light']) {
   })
 }
 
+for (const theme of ['dark', 'light']) test('hidden folders are opt-in, lazy and read-only in ' + theme, async t => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  t.after(() => page.close())
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(value => localStorage.setItem('my-simple-ai.theme', value), theme)
+  await page.goto(origin)
+  // Install notebook IPC after startup so the application itself stays in browser mode.
+  const attachDisk = () => page.evaluate(() => {
+    window.reads = []
+    window.unexpected = []
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, { path, showHidden } = {}) => {
+      if (cmd === 'get_notes_root') return 'fixture'
+      if (cmd === 'list_library') return {
+        folders: ['Проект'], notes: [{ path: 'Проект/План.md', title: 'План', excerpt: '' }],
+        hiddenFolders: showHidden ? ['.git', '.memory', 'Проект/.скрытая'] : [],
+      }
+      if (cmd === 'read_note' && path === 'Проект/План.md') return '# План'
+      if (cmd === 'list_hidden_folder') {
+        window.reads.push(path)
+        if (path === '.git') return { folders: ['.git/refs'], files: ['.git/HEAD', '.git/index'] }
+        if (path === '.memory') return { folders: [], files: ['.memory/USER.md'] }
+      }
+      if (cmd === 'read_hidden_file') {
+        window.reads.push(path)
+        if (path === '.git/HEAD') return 'ref: refs/heads/master'
+        if (path === '.git/index') throw 'Двоичный файл нельзя показать.'
+        if (path === '.memory/USER.md') return '# Предпочтения пользователя'
+      }
+      window.unexpected.push([cmd, path])
+      throw Error('Unexpected command ' + cmd + ' ' + path)
+    } }
+  })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const notes = page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button', { name: 'Заметки' })
+  const toggle = page.getByRole('checkbox', { name: 'Показывать скрытые папки' })
+  async function settings() {
+    await button('Настройки').click()
+    await page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('button', { name: 'Заметки' }).click()
+  }
+  const cards = page.locator('.note-card')
+  const file = name => cards.filter({ hasText: name })
+  const preview = page.locator('.document-panel pre')
+  await attachDisk()
+  await notes.click()
+  await file('План').waitFor()
+  assert.equal(await button('.git').count(), 0)
+  await settings()
+  assert.equal(await toggle.isChecked(), false)
+  await toggle.check()
+  assert.deepEqual(await page.evaluate(() => window.unexpected), [])
+  await page.reload()
+  await attachDisk()
+  await settings()
+  assert.ok(await toggle.isChecked())
+  await notes.click()
+  await button('Развернуть Проект').click()
+  await button('.скрытая').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.reads), [])
+  await button('Развернуть .git').click()
+  await button('refs').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.reads), ['.git'])
+  await button('.git').click()
+  await file('HEAD').waitFor()
+  assert.deepEqual((await cards.allInnerTexts()).sort(), ['HEAD', 'index'])
+  assert.ok(await page.evaluate(() => window.reads.every(path => path === '.git')))
+  assert.ok(await button('Новая папка').isDisabled())
+  assert.ok(await button('Новая заметка').isDisabled())
+  await file('HEAD').click()
+  await page.getByText('Только чтение').waitFor()
+  assert.equal(await preview.textContent(), 'ref: refs/heads/master')
+  assert.ok(await preview.evaluate(el => !el.isContentEditable))
+  await file('index').click()
+  await page.getByText('Двоичный файл нельзя показать.').waitFor()
+  assert.equal(await preview.filter({ hasText: 'refs/heads' }).count(), 0)
+  await button('Все заметки').click()
+  await file('План').waitFor()
+  assert.equal(await cards.count(), 1)
+  assert.ok(await button('Новая заметка').isEnabled())
+
+  await button('.memory').click()
+  const user = file('USER.md')
+  await user.click()
+  await preview.filter({ hasText: '# Предпочтения пользователя' }).waitFor()
+  for (const entry of [button('.memory'), user]) {
+    await entry.press('F2')
+    assert.equal(await page.getByRole('textbox', { name: /Новое имя/ }).count(), 0)
+    await entry.press('Shift+F10')
+    assert.equal(await page.getByRole('menuitem', { name: 'Удалить' }).count(), 0)
+  }
+  await page.keyboard.press('Control+s')
+  assert.ok(await page.locator('.document-panel').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await settings()
+  await toggle.uncheck()
+  await notes.click()
+  await file('План').waitFor()
+  assert.deepEqual(await page.locator('.folder-select').allInnerTexts(), ['Проект'])
+  assert.equal(await user.count(), 0)
+  assert.equal(await preview.count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.unexpected), [])
+})
+
 test('long folder titles stay inside the notebook list at minimum width', async t => {
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
   t.after(() => page.close())

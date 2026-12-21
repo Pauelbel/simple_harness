@@ -1,7 +1,9 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import DeleteDialog from '../lib/DeleteDialog.svelte'
   import Icon from '../lib/Icon.svelte'
   import { title, type createDialogues, type Dialogue } from '../lib/dialogues.svelte'
+  import type { Project } from '../lib/session-history'
 
   let { chat, adding, query = $bindable(), openChat, askDelete }: {
     chat: ReturnType<typeof createDialogues>
@@ -35,7 +37,37 @@
   let name = $state('')
   let error = $state('')
 
-  async function edit(project?: { id: string; name: string }) {
+  let deleteDialog: DeleteDialog
+  let deleting = $state('')
+  let destination = $state('')
+  const destinations = $derived(chat.projects.filter(p => p.id !== deleting))
+  const lastProject = $derived(chat.projects.length === 1)
+
+  function askDeleteProject(project: Project) {
+    if (chat.readOnly || adding || lastProject) return
+    deleting = project.id
+    const target = destinations.find(p => p.id === 'personal') ?? destinations[0]
+    destination = target.id
+    const count = chat.chats.filter(c => c.projectId === deleting).length
+    const targetName = destinations.length === 1 ? 'проект «' + target.name + '»' : 'выбранный проект'
+    const form = new Intl.PluralRules('ru').select(count)
+    const noun = form === 'one' ? 'сеанс' : form === 'few' ? 'сеанса' : 'сеансов'
+    const verb = form === 'one' ? 'перейдёт' : 'перейдут'
+    void deleteDialog.open(count
+      ? `${count} ${noun} из «${project.name}» ${verb} в ${targetName}. Переписка, черновики и память сохранятся.`
+      : `В проекте «${project.name}» нет сеансов.`)
+  }
+  function confirmDeleteProject() {
+    openChat(() => chat.removeProject(deleting, destination))
+    deleting = ''
+  }
+  function projectKey(event: KeyboardEvent, project: Project) {
+    if (event.key === 'F2') void edit(project)
+    else if (event.key === 'Delete') askDeleteProject(project)
+    else return
+    event.preventDefault()
+  }
+  async function edit(project?: Project) {
     if (chat.readOnly || adding) return
     editing = project?.id ?? ''
     name = project?.name ?? ''
@@ -74,12 +106,16 @@
       <div class="project-row" class:current>
         <button type="button" class="open-project" aria-label={'Проект «' + project.name + '»'}
           aria-pressed={current} title={project.name} onclick={() => openChat(() => chat.selectProject(project.id))}
-          onkeydown={e => { if (e.key === 'F2') { e.preventDefault(); void edit(project) } }}>
+          onkeydown={e => projectKey(e, project)}>
           <Icon name="folder" size={16}/><span>{project.name}</span>
         </button>
         <button class="accent-button" type="button" disabled={chat.readOnly || adding}
           aria-label={'Переименовать проект «' + project.name + '»'} title="Переименовать проект (F2)"
           onclick={() => edit(project)}><Icon name="edit" size={14}/></button>
+        <button class="list-delete" type="button" disabled={chat.readOnly || adding || lastProject}
+          aria-label={'Удалить проект «' + project.name + '»'}
+          title={lastProject ? 'Сначала создайте другой проект для переноса сеансов' : 'Удалить проект (Delete)'}
+          onclick={() => askDeleteProject(project)}><Icon name="trash" size={14}/></button>
       </div>
       {#if current || search}
         {#each items as item (item.id)}
@@ -117,3 +153,14 @@
     </footer>
   </form>
 </dialog>
+<DeleteDialog bind:this={deleteDialog} heading="Удалить проект?" onDelete={confirmDeleteProject}>
+  {#if deleting && destinations.length > 1 && chat.chats.some(c => c.projectId === deleting)}
+    <label class="workspace-field project-destination">Перенести сеансы в проект
+      <select class="control-field" bind:value={destination}>
+        {#each destinations as project (project.id)}
+          <option value={project.id}>{project.name}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+</DeleteDialog>

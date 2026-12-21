@@ -1,13 +1,13 @@
 use crate::{
     library::{
-        checked_library_root, is_markdown, reserved_folder, scan_library, Library, NoteSummary,
-        MEMORY_FOLDER,
+        checked_library_root, children, hidden_folder, is_link, is_markdown, library_path,
+        reserved_folder, scan_library, Library, NoteSummary, MEMORY_FOLDER,
     },
     settings::{notes_root, AppState},
 };
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
 use tauri::State;
@@ -27,44 +27,77 @@ fn library_relative(path: &Path) -> bool {
     })
 }
 
-fn inside_library(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(library_relative)
+enum Area {
+    Notes,
+    Hidden,
+}
+
+// Validate each component at access time, even if it was safe when first listed.
+fn checked_entry(root: &Path, relative: &str, area: Area) -> Result<PathBuf, String> {
+    let root = checked_library_root(root)?;
+    let mut path = root.clone();
+    let mut hidden = false;
+    for name in relative.split('/') {
+        if !valid_component(name) {
+            return Err("Недопустимый путь в библиотеке заметок.".into());
+        }
+        path.push(name);
+        let meta = fs::symlink_metadata(&path).map_err(entry_error)?;
+        if is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+            return Err("Ссылки и специальные файлы недоступны в библиотеке заметок.".into());
+        }
+        hidden |= hidden_folder(name, &meta);
+    }
+    if path.canonicalize().map_err(entry_error)? != path || !path.starts_with(&root) {
+        return Err("Путь выходит за пределы библиотеки заметок.".into());
+    }
+    match (area, hidden) {
+        (Area::Notes, true) => Err("Скрытые папки доступны только для чтения.".into()),
+        (Area::Hidden, false) => Err("Выберите скрытую папку или файл внутри неё.".into()),
+        _ => Ok(path),
+    }
 }
 
 fn safe_note_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let relative_path = Path::new(relative);
-    if !library_relative(relative_path) || !is_markdown(relative_path) {
+    if !library_relative(relative_path)
+        || !is_markdown(relative_path)
+        || relative_path.parent().is_some_and(|parent| {
+            parent
+                .iter()
+                .any(|name| name.as_encoded_bytes().starts_with(b"."))
+        })
+    {
         return Err("Недопустимый путь заметки".into());
     }
     Ok(root.join(relative_path))
 }
 
 fn checked_existing_note(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let root = checked_library_root(root)?;
-    let path = safe_note_path(&root, relative)?
-        .canonicalize()
-        .map_err(entry_error)?;
-    if !inside_library(&root, &path) || !is_markdown(&path) || !path.is_file() {
+    safe_note_path(root, relative)?;
+    let path = checked_entry(root, relative, Area::Notes)?;
+    if !path.is_file() {
         return Err("Путь заметки выходит за пределы библиотеки".into());
     }
     Ok(path)
 }
 
-fn valid_entry_name(title: &str) -> Result<&str, String> {
-    let title = title.trim();
+fn valid_component(title: &str) -> bool {
     let reserved = title
         .split('.')
         .next()
         .unwrap_or_default()
         .trim_end()
         .to_ascii_uppercase();
-    if title.is_empty()
-        || title.chars().count() > 80
-        || title.ends_with('.')
+    !(title.is_empty()
+        || title.ends_with(['.', ' '])
         || title
             .chars()
             .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
-        || matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            reserved.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
         || ["COM", "LPT"].iter().any(|prefix| {
             reserved.strip_prefix(prefix).is_some_and(|suffix| {
                 matches!(
@@ -72,37 +105,37 @@ fn valid_entry_name(title: &str) -> Result<&str, String> {
                     "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
-        })
-    {
+        }))
+}
+
+fn valid_entry_name(title: &str) -> Result<&str, String> {
+    let title = title.trim();
+    if title.chars().count() > 80 || !valid_component(title) {
         return Err("Введите допустимое имя до 80 символов".into());
     }
     Ok(title)
 }
 
 fn checked_folder(root: &Path, folder: &str) -> Result<PathBuf, String> {
-    if !folder.is_empty()
-        && (!library_relative(Path::new(folder))
-            || cfg!(windows) && folder.contains('\\')
-            || folder
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == ".."))
-    {
-        return Err("Недопустимый путь папки".into());
+    if folder.is_empty() {
+        return checked_library_root(root);
     }
-    let root = checked_library_root(root)?;
-    let directory = root.join(folder).canonicalize().map_err(entry_error)?;
-    if !inside_library(&root, &directory) || !directory.is_dir() {
+    let directory = checked_entry(root, folder, Area::Notes)?;
+    if !directory.is_dir() {
         return Err("Папка недоступна в библиотеке заметок".into());
     }
     Ok(directory)
 }
 
-fn library_path(folder: &str, name: &str) -> String {
-    if folder.is_empty() {
-        name.into()
-    } else {
-        format!("{folder}/{name}")
+fn valid_folder_name(title: &str) -> Result<&str, String> {
+    let title = valid_entry_name(title)?;
+    if title.starts_with('.') {
+        return Err(
+            "Имя папки не должно начинаться с точки. Скрытые папки доступны только для чтения."
+                .into(),
+        );
     }
+    Ok(title)
 }
 
 #[tauri::command]
@@ -111,19 +144,7 @@ pub(super) fn create_folder(
     folder: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let title = valid_entry_name(&title)?;
-    if title.eq_ignore_ascii_case(".trash") {
-        return Err("Имя .trash зарезервировано для корзины".into());
-    }
-    if title.eq_ignore_ascii_case(".assets") {
-        return Err("Папка .assets предназначена для вложений".into());
-    }
-    if title.eq_ignore_ascii_case(".git") {
-        return Err("Имя .git зарезервировано для служебной папки Git".into());
-    }
-    if title.eq_ignore_ascii_case(MEMORY_FOLDER) {
-        return Err("Имя .memory зарезервировано для памяти.".into());
-    }
+    let title = valid_folder_name(&title)?;
     let directory = checked_folder(&notes_root(&state)?, &folder)?;
     fs::create_dir(directory.join(title)).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -202,10 +223,7 @@ fn local_folder(root: &Path, path: &str) -> Result<PathBuf, String> {
 
 fn rename_folder_at(root: &Path, path: &str, title: &str) -> Result<String, String> {
     let source = local_folder(root, path)?;
-    let title = valid_entry_name(title)?;
-    if reserved_folder(title.as_ref()) {
-        return Err("Это имя зарезервировано".into());
-    }
+    let title = valid_folder_name(title)?;
     let destination = source.with_file_name(title);
     if destination != source {
         absent(&destination)?;
@@ -363,9 +381,87 @@ fn create_note_at(
 }
 
 #[tauri::command]
-pub(super) async fn list_library(state: State<'_, AppState>) -> Result<Library, String> {
+pub(super) async fn list_library(
+    state: State<'_, AppState>,
+    show_hidden: Option<bool>,
+) -> Result<Library, String> {
     let root = notes_root(&state)?;
-    tauri::async_runtime::spawn_blocking(move || scan_library(&root))
+    tauri::async_runtime::spawn_blocking(move || scan_library(&root, show_hidden.unwrap_or(false)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[derive(serde::Serialize, Default)]
+pub(super) struct HiddenFolder {
+    folders: Vec<String>,
+    files: Vec<String>,
+}
+
+fn list_hidden_folder_at(root: &Path, path: &str) -> Result<HiddenFolder, String> {
+    let directory = checked_entry(root, path, Area::Hidden)?;
+    let mut listing = HiddenFolder::default();
+    for (name, meta) in children(&directory).map_err(entry_error)? {
+        if !valid_component(&name) {
+            continue;
+        }
+        let relative = library_path(path, &name);
+        if meta.is_dir() {
+            listing.folders.push(relative);
+        } else {
+            listing.files.push(relative);
+        }
+    }
+    listing.folders.sort();
+    listing.files.sort();
+    Ok(listing)
+}
+
+#[tauri::command]
+pub(super) async fn list_hidden_folder(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<HiddenFolder, String> {
+    let root = notes_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || list_hidden_folder_at(&root, &path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn read_hidden_file_at(root: &Path, path: &str) -> Result<String, String> {
+    const LIMIT: u64 = 1024 * 1024;
+    const TOO_LARGE: &str = "Файл больше 1 МБ. Откройте его во внешнем редакторе.";
+    const BINARY: &str = "Файл двоичный или в другой кодировке. Доступен просмотр текста в UTF-8.";
+    let path = checked_entry(root, path, Area::Hidden)?;
+    if !path.is_file() {
+        return Err("Выберите файл внутри скрытой папки.".into());
+    }
+    let file = fs::File::open(&path).map_err(entry_error)?;
+    if file.metadata().map_err(entry_error)?.len() > LIMIT {
+        return Err(TOO_LARGE.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(entry_error)?;
+    if bytes.len() > LIMIT as usize {
+        return Err(TOO_LARGE.into());
+    }
+    if bytes
+        .iter()
+        .any(|b| b.is_ascii_control() && !b.is_ascii_whitespace())
+    {
+        return Err(BINARY.into());
+    }
+    String::from_utf8(bytes).map_err(|_| BINARY.into())
+}
+
+#[tauri::command]
+pub(super) async fn read_hidden_file(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let root = notes_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || read_hidden_file_at(&root, &path))
         .await
         .map_err(|error| error.to_string())?
 }

@@ -1,4 +1,7 @@
-use super::{checked_folder, delete_note_file, safe_note_path, scan_library};
+use super::{
+    checked_folder, delete_note_file, list_hidden_folder_at, read_hidden_file_at, safe_note_path,
+    scan_library,
+};
 use crate::settings::{default_library, stored_notes_root, write_notes_root};
 use std::path::Path;
 
@@ -11,17 +14,17 @@ fn moving_a_folder_externally_leaves_no_stale_folder_to_trash_or_recreate() {
     let root = dir.path();
     fs::create_dir_all(root.join("Old/Child")).unwrap();
     fs::write(root.join("Old/Child/Note.md"), "Before").unwrap();
-    let original = scan_library(root).unwrap();
+    let original = scan_library(root, false).unwrap();
     fs::rename(root.join("Old"), root.join("New")).unwrap();
     let error = trash_folder_at(root, "Old/Child").unwrap_err();
     assert!(error.contains("перемещены или удалены"));
     assert!(save_note_at(root, &original.notes[0].path, "Draft", "Before").is_err());
     assert!(!root.join("Old").exists());
     assert!(!root.join(".trash").exists());
-    let updated = scan_library(root).unwrap();
+    let updated = scan_library(root, false).unwrap();
     assert_eq!(updated.notes[0].path, "New/Child/Note.md");
     assert_eq!(updated.notes[0].excerpt, "Before");
-    assert!(scan_library(&root.join("Old")).is_err());
+    assert!(scan_library(&root.join("Old"), false).is_err());
     assert!(!root.join("Old").exists());
 }
 
@@ -64,7 +67,7 @@ fn saved_note_summaries_match_the_next_library_scan() {
         String::from("Без заголовка"),
     ] {
         let saved = save_note_at(root, &note.path, &text, &previous).unwrap();
-        let listed = scan_library(root).unwrap().notes.pop().unwrap();
+        let listed = scan_library(root, false).unwrap().notes.pop().unwrap();
         assert_eq!(saved.path, listed.path);
         assert_eq!(saved.title, listed.title);
         assert_eq!(saved.excerpt, listed.excerpt);
@@ -85,13 +88,13 @@ fn memory_files_are_not_notes_and_external_memory_folders_protect_their_parents(
     fs::create_dir_all(root.join("Project/Nested")).unwrap();
     fs::create_dir_all(root.join("Other")).unwrap();
     fs::write(root.join("Project/Visible.md"), "Note").unwrap();
-    assert_eq!(scan_library(root).unwrap().notes.len(), 1);
+    assert_eq!(scan_library(root, false).unwrap().notes.len(), 1);
     for folder in [".memory", "Project/Nested/.MeMoRy"] {
         let relative = format!("{folder}/sessions/one.md");
         let absolute = root.join(&relative);
         fs::create_dir_all(absolute.parent().unwrap()).unwrap();
         fs::write(&absolute, "Private").unwrap();
-        assert!(scan_library(absolute.parent().unwrap()).is_err());
+        assert!(scan_library(absolute.parent().unwrap(), true).is_err());
         assert!(checked_folder(root, folder).is_err());
         assert!(checked_existing_note(root, &relative).is_err());
         assert!(create_note_at(root, "Test", folder, None).is_err());
@@ -100,7 +103,7 @@ fn memory_files_are_not_notes_and_external_memory_folders_protect_their_parents(
         assert!(rename_note_at(root, &relative, "Test").is_err());
         assert_eq!(fs::read_to_string(absolute).unwrap(), "Private");
     }
-    let tree = scan_library(root).unwrap();
+    let tree = scan_library(root, false).unwrap();
     assert_eq!(tree.notes.len(), 1);
     assert_eq!(tree.notes[0].path, "Project/Visible.md");
     assert_eq!(tree.folders.len(), 3);
@@ -157,25 +160,201 @@ fn deletes_only_the_selected_markdown_file_in_the_library() {
 }
 
 #[test]
-fn library_omits_git_metadata_and_keeps_other_hidden_note_folders() {
+fn library_lists_hidden_roots_only_on_request_and_reads_one_level_at_a_time() {
     let library = tempfile::tempdir().unwrap();
     let root = library.path();
     for path in [
-        ".git/internal.md",
+        ".git/HEAD",
+        ".git/objects/pack/binary.pack",
+        ".git/.nested/inner.md",
+        ".memory/sessions/one.md",
         "Project/.git/internal.md",
         ".drafts/note.md",
+        "Project/.visible.md",
     ] {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "# Note").unwrap();
     }
 
-    let library = scan_library(root).unwrap();
-    assert!(library.folders.contains(&".drafts".into()));
-    assert!(library.folders.contains(&"Project".into()));
-    assert_eq!(library.folders.len(), 2);
-    assert_eq!(library.notes.len(), 1);
-    assert_eq!(library.notes[0].path, ".drafts/note.md");
+    for enabled in [false, true] {
+        let library = scan_library(root, enabled).unwrap();
+        assert_eq!(library.folders, ["Project"]);
+        assert_eq!(library.notes.len(), 1);
+        assert_eq!(library.notes[0].path, "Project/.visible.md");
+        if enabled {
+            assert_eq!(
+                library.hidden_folders,
+                [".drafts", ".git", ".memory", "Project/.git"]
+            );
+            assert_eq!(
+                serde_json::to_value(&library).unwrap()["hiddenFolders"][1],
+                ".git"
+            );
+        } else {
+            assert!(library.hidden_folders.is_empty());
+        }
+    }
+    let git = list_hidden_folder_at(root, ".git").unwrap();
+    assert_eq!(git.folders, [".git/.nested", ".git/objects"]);
+    assert_eq!(git.files, [".git/HEAD"]);
+    let nested = list_hidden_folder_at(root, ".git/objects").unwrap();
+    assert_eq!(nested.folders, [".git/objects/pack"]);
+    assert!(nested.files.is_empty());
+    for path in [
+        ".git/HEAD",
+        ".memory/sessions/one.md",
+        "Project/.git/internal.md",
+        ".drafts/note.md",
+    ] {
+        assert_eq!(read_hidden_file_at(root, path).unwrap(), "# Note");
+    }
+}
+
+#[test]
+fn hidden_preview_accepts_bounded_utf8_and_rejects_binary_files() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    let path = ".git/config";
+    let file = root.join(path);
+    std::fs::write(&file, "Текст\n").unwrap();
+    assert_eq!(read_hidden_file_at(root, path).unwrap(), "Текст\n");
+    for binary in [[0xff, 0x80], [0, 1], [1, 2]] {
+        std::fs::write(&file, binary).unwrap();
+        assert!(read_hidden_file_at(root, path)
+            .unwrap_err()
+            .contains("UTF-8"));
+    }
+    std::fs::write(&file, vec![b'a'; 1024 * 1024]).unwrap();
+    assert_eq!(read_hidden_file_at(root, path).unwrap().len(), 1024 * 1024);
+    std::fs::write(&file, vec![b'a'; 1024 * 1024 + 1]).unwrap();
+    assert!(read_hidden_file_at(root, path)
+        .unwrap_err()
+        .contains("1 МБ"));
+}
+
+#[test]
+fn hidden_browsing_rejects_normal_files_unsafe_paths_and_mutations() {
+    use super::{
+        create_note_at, move_folder_at, rename_folder_at, rename_note_at, save_note_at,
+        trash_folder_at, valid_folder_name,
+    };
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Work")).unwrap();
+    fs::write(root.join("Work/.secret"), "Private").unwrap();
+    fs::write(root.join("Work/Note.md"), "Visible").unwrap();
+    for folder in [".git", ".memory", ".drafts", ".assets", ".trash"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        let path = format!("{folder}/Text.md");
+        fs::write(root.join(&path), "Content").unwrap();
+        assert!(valid_folder_name(folder).is_err());
+        assert!(rename_folder_at(root, folder, "Moved").is_err());
+        assert!(move_folder_at(root, "Work", folder).is_err());
+        assert!(trash_folder_at(root, folder).is_err());
+        assert!(create_note_at(root, "New", folder, None).is_err());
+        assert!(save_note_at(root, &path, "New", "Content").is_err());
+        assert!(rename_note_at(root, &path, "New").is_err());
+        assert!(delete_note_file(root, &path).is_err());
+        assert_eq!(read_hidden_file_at(root, &path).unwrap(), "Content");
+    }
+    assert!(rename_folder_at(root, "Work", ".custom").is_err());
+    assert!(root.join("Work/Note.md").is_file());
+    for path in [
+        "",
+        ".",
+        "..",
+        "Work",
+        "Work/.secret",
+        "Work/Note.md",
+        ".git/../Work",
+        ".git/../Work/.secret",
+        ".git/./Text.md",
+        ".git//Text.md",
+        ".git/Text.md:stream",
+        ".git/CON",
+        "/.git",
+        "C:/file",
+        ".git\\Text.md",
+    ] {
+        assert!(list_hidden_folder_at(root, path).is_err(), "{path}");
+        assert!(read_hidden_file_at(root, path).is_err(), "{path}");
+    }
+    assert!(list_hidden_folder_at(root, ".git/Text.md").is_err());
+    assert!(read_hidden_file_at(root, ".git").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn hidden_windows_attribute_is_respected_even_without_a_dot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("Private")).unwrap();
+    std::fs::write(root.join("Private/a.md"), "Текст").unwrap();
+    assert!(std::process::Command::new("attrib.exe")
+        .arg("+h")
+        .arg(root.join("Private"))
+        .status()
+        .unwrap()
+        .success());
+    let library = scan_library(root, true).unwrap();
+    assert_eq!(library.hidden_folders, ["Private"]);
+    assert!(library.notes.is_empty() && library.folders.is_empty());
+    assert!(checked_folder(root, "Private").is_err());
+    assert!(delete_note_file(root, "Private/a.md").is_err());
+    assert_eq!(read_hidden_file_at(root, "Private/a.md").unwrap(), "Текст");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn hidden_folder_links_are_neither_listed_nor_followed() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("notes");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let outside = dir.path().join("other");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("file"), "Outside").unwrap();
+    #[cfg(windows)]
+    {
+        // A junction can be created even without the privilege for symbolic links.
+        let output = std::process::Command::new("cmd.exe")
+            .current_dir(&root)
+            .args(["/d", "/c", "mklink", "/J", ".git\\junction", "..\\other"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(root.join(".git/junction/file").is_file());
+        assert!(scan_library(&root.join(".git/junction"), true).is_err());
+        assert!(list_hidden_folder_at(&root, ".git")
+            .unwrap()
+            .folders
+            .is_empty());
+        assert!(list_hidden_folder_at(&root, ".git/junction").is_err());
+        assert!(read_hidden_file_at(&root, ".git/junction/file").is_err());
+    }
+    #[cfg(unix)]
+    use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+    #[cfg(windows)]
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let link = symlink_dir(&outside, root.join(".alias"));
+    #[cfg(windows)]
+    if link.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+        return; // Windows may require Developer Mode to create symbolic links.
+    }
+    link.unwrap();
+    symlink_dir(&outside, root.join(".git/dir")).unwrap();
+    symlink_file(outside.join("file"), root.join(".git/file")).unwrap();
+    assert_eq!(scan_library(&root, true).unwrap().hidden_folders, [".git"]);
+    let git = list_hidden_folder_at(&root, ".git").unwrap();
+    assert!(git.files.is_empty() && git.folders.is_empty());
+    assert!(list_hidden_folder_at(&root, ".alias").is_err());
+    assert!(list_hidden_folder_at(&root, ".git/dir").is_err());
+    assert!(read_hidden_file_at(&root, ".git/dir/file").is_err());
+    assert!(read_hidden_file_at(&root, ".git/file").is_err());
 }
 
 #[test]
@@ -187,7 +366,7 @@ fn invalid_utf8_in_one_note_does_not_hide_the_library() {
         "# Heading\n Hello   world",
     )
     .unwrap();
-    let library = scan_library(directory.path()).unwrap();
+    let library = scan_library(directory.path(), false).unwrap();
     let good = library
         .notes
         .iter()
@@ -223,12 +402,11 @@ fn preview_finds_a_late_heading_and_limits_unicode_by_character() {
 fn reserved_library_directories_are_excluded_from_direct_access() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    for folder in ["nested/.git", ".assets"] {
+    for folder in ["nested/.git", ".assets", ".drafts"] {
         std::fs::create_dir_all(root.join(folder)).unwrap();
         assert!(checked_folder(root, folder).is_err());
         assert!(safe_note_path(root, &format!("{folder}/note.md")).is_err());
     }
-    assert!(safe_note_path(root, ".drafts/note.md").is_ok());
 }
 
 #[test]
@@ -297,7 +475,7 @@ fn notebook_names_preserve_contents_without_overwriting() {
     assert!(trash_folder_at(root, "").is_err());
     assert_eq!(rename_folder_at(root, "Old", "New").unwrap(), "New");
     trash_folder_at(root, "New").unwrap();
-    assert!(scan_library(root).unwrap().notes.is_empty());
+    assert!(scan_library(root, false).unwrap().notes.is_empty());
     let entry = fs::read_dir(root.join(".trash"))
         .unwrap()
         .next()

@@ -3,8 +3,11 @@
   import StorageSettingsCard from '../lib/StorageSettingsCard.svelte'
   import { getNotesRoot, pickNotesRoot } from '../lib/bridge'
 
-  let { onChange, disabled, busy = $bindable(false) }: {
+  let { onChange, showHidden, onShowHidden, hiddenFoldersError, disabled, busy = $bindable(false) }: {
     onChange: (path: string) => Promise<void>
+    showHidden: boolean
+    onShowHidden: (value: boolean) => void
+    hiddenFoldersError: string
     disabled: boolean
     busy: boolean
   } = $props()
@@ -38,5 +41,16 @@
 </script>
 
 <div class="settings-content">
-  <StorageSettingsCard title="Папка заметок" path={notesRoot} disabled={busy || disabled} {status} onChoose={chooseFolder} />
+  <div class="settings-stack">
+    <StorageSettingsCard title="Папка заметок" path={notesRoot} disabled={busy || disabled} {status} onChoose={chooseFolder} />
+    <section class="settings-card" aria-label="Дерево папок">
+      <label class="settings-check">
+        <input type="checkbox" checked={showHidden} disabled={busy || disabled} aria-describedby="hidden-folders-help"
+          onchange={event => onShowHidden(event.currentTarget.checked)} />
+        Показывать скрытые папки
+      </label>
+      <p class="hint" id="hidden-folders-help">В дереве появятся .memory, .git и другие скрытые папки. Файлы в них доступны только для чтения.</p>
+      {#if hiddenFoldersError}<p role="alert">{hiddenFoldersError}</p>{/if}
+    </section>
+  </div>
 </div>

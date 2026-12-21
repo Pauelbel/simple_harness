@@ -112,6 +112,8 @@ pub fn run() {
                 memory::read_memory,
                 memory::write_memory,
                 notes::list_library,
+                notes::list_hidden_folder,
+                notes::read_hidden_file,
                 notes::create_folder,
                 notes::move_folder,
                 notes::rename_folder,

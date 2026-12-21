@@ -9,7 +9,10 @@ export interface NoteSummary {
 interface Library {
   folders: string[]
   notes: NoteSummary[]
+  hiddenFolders?: string[]
 }
+
+export type HiddenFolder = { folders: string[]; files: string[] }
 
 const demoFolders = ['Идеи', 'Идеи/Проекты', 'Архив']
 
@@ -55,10 +58,18 @@ function demoSummary(path: string, content: string): NoteSummary {
   return { path, title, excerpt: body.match(/^.{0,120}/u)?.[0] ?? '' }
 }
 
-export async function listLibrary(): Promise<Library> {
-  if (isTauri()) return invoke<Library>('list_library')
+export async function listLibrary(showHidden = false): Promise<Library> {
+  if (isTauri()) return invoke<Library>('list_library', { showHidden })
   const notes = Object.entries(demoNotes).map(([path, content]) => demoSummary(path, content))
   return { folders: [...demoFolders], notes }
+}
+
+export function listHiddenFolder(path: string) {
+  return invoke<HiddenFolder>('list_hidden_folder', { path })
+}
+
+export function readHiddenFile(path: string) {
+  return invoke<string>('read_hidden_file', { path })
 }
 
 export function getNotesRoot(): Promise<string> {
@@ -93,7 +104,7 @@ export async function deleteNote(path: string): Promise<void> {
 
 export async function createFolder(title: string, folder: string): Promise<string> {
   if (isTauri()) return invoke<string>('create_folder', { title, folder })
-  if (title.trim().toLowerCase() === '.memory') throw new Error('Имя .memory зарезервировано для памяти.')
+  if (title.trim().startsWith('.')) throw new Error('Для обычной папки выберите имя без точки в начале.')
   if (/[\\/:*?"<>|]/.test(title) || title.endsWith('.')) throw new Error('Введите допустимое имя папки')
   const path = folder ? `${folder}/${title}` : title
   if (demoFolders.includes(path) || Object.hasOwn(demoNotes, path)) {
@@ -152,7 +163,7 @@ export function installUpdate(): Promise<void> {
 
 export async function renameFolder(path: string, title: string): Promise<string> {
   if (isTauri()) return invoke<string>('rename_folder', { path, title })
-  if (title.trim().toLowerCase() === '.memory') throw new Error('Имя .memory зарезервировано для памяти.')
+  if (title.trim().startsWith('.')) throw new Error('Для обычной папки выберите имя без точки в начале.')
   const destination = path.slice(0, path.lastIndexOf('/') + 1) + title
   if (destination === path) return path
   if (demoFolders.includes(destination)) throw new Error('Папка с таким именем уже существует')

@@ -7,7 +7,7 @@ const require = createRequire(new URL('../../apps/package.json', import.meta.url
 const { chromium } = require('playwright-core')
 const { preview } = await import(pathToFileURL(require.resolve('vite')).href)
 
-test('projects group sessions, preserve drafts and keep tabs in the selected project', async t => {
+async function openProjects(t, history, theme = 'dark') {
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
   t.after(() => server.close())
   const browser = await chromium.launch(process.env.HARNESS_CHROMIUM
@@ -20,11 +20,35 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   const button = name => page.getByRole('button', { name, exact: true })
   const project = name => button('Проект «' + name + '»')
   const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
-  const field = page.getByRole('textbox', { name: 'Название проекта' })
   const search = page.getByRole('searchbox', { name: 'Поиск по чатам' })
-
+  if (history) await page.addInitScript(({ history, theme }) => {
+    const key = 'simple-harness.dialogues.v3'
+    if (localStorage.getItem(key)) return
+    localStorage.setItem('my-simple-ai.theme', theme)
+    localStorage.setItem(key, JSON.stringify(history))
+    localStorage.setItem('simple-harness.chat-tabs.v1', JSON.stringify(history.chats.map(chat => chat.id)))
+  }, { history, theme })
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   await project('Личное').waitFor()
+  return { page, button, project, input, search, errors }
+}
+
+function failNextWrite(page) {
+  return page.evaluate(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'simple-harness.dialogues.v3') {
+        Storage.prototype.setItem = original
+        throw new DOMException('Synthetic failure', 'QuotaExceededError')
+      }
+      return original.call(this, key, value)
+    }
+  })
+}
+
+test('projects group sessions, preserve drafts and keep tabs in the selected project', async t => {
+  const { page, button, project, input, search, errors } = await openProjects(t)
+  const field = page.getByRole('textbox', { name: 'Название проекта' })
   await input.fill('Список покупок')
   await button('Новый проект').click()
   assert.equal(await button('Создать').isDisabled(), true)
@@ -73,16 +97,7 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   assert.equal(await input.inputValue(), 'Материалы')
 
   // Fail one write on the disposable browser profile. Retrying must preserve the draft.
-  await page.evaluate(() => {
-    const original = Storage.prototype.setItem
-    Storage.prototype.setItem = function (key, value) {
-      if (key === 'simple-harness.dialogues.v3') {
-        Storage.prototype.setItem = original
-        throw new DOMException('Synthetic failure', 'QuotaExceededError')
-      }
-      return original.call(this, key, value)
-    }
-  })
+  await failNextWrite(page)
   await input.fill('Новый расчёт')
   await button('Повторить сохранение').click()
   await page.reload()
@@ -94,5 +109,63 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   await input.fill('Последний черновик')
   await button('Пустой сеанс').click()
   assert.equal(await input.inputValue(), '')
+  assert.deepEqual(errors, [])
+})
+
+for (const theme of ['dark', 'light']) test('deleting a project moves all its sessions safely in ' + theme, async t => {
+  const projects = [{ id: 'a', name: 'Архив' }, { id: 'r', name: 'Ремонт' }, { id: 'personal', name: 'Личное' }]
+  const session = (id, projectId, draft) => ({ id, projectId, draft, images: [], skill: 'auto', messages: [] })
+  const history = { projects, current: 'plan', chats: [
+    session('old', 'a', 'Договор'), session('cost', 'r', 'Смета'), session('home', 'personal', 'Покупки'),
+    { ...session('plan', 'r', 'Уточнить размер'), temperature: 0.7,
+      messages: [{ role: 'user', content: 'План' }, { role: 'assistant', content: 'Заменить кран' }] },
+  ] }
+  const { page, button, project, input, search, errors } = await openProjects(t, history, theme)
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('simple-harness.dialogues.v3')))
+  const dialog = page.getByRole('dialog', { name: 'Удалить проект?', exact: true })
+  const confirm = dialog.getByRole('button', { name: 'Удалить', exact: true })
+
+  await project('Архив').hover()
+  await button('Удалить проект «Архив»').click()
+  const target = dialog.getByRole('combobox', { name: 'Перенести сеансы в проект' })
+  assert.equal(await target.inputValue(), 'personal')
+  await target.selectOption({ label: 'Ремонт' })
+  await confirm.click()
+  await button('Вкладка: Договор').waitFor()
+  const moved = { ...history, projects: projects.slice(1),
+    chats: history.chats.map(c => c.projectId === 'a' ? { ...c, projectId: 'r' } : c) }
+  assert.deepEqual(await saved(), moved)
+  assert.equal(await input.inputValue(), 'Уточнить размер')
+
+  // Only one session matches. Confirming must move the entire project.
+  await search.fill('кран')
+  await project('Ремонт').press('Delete')
+  assert.match(await dialog.innerText(), /«Ремонт»/)
+  assert.match(await dialog.innerText(), /«Личное»/)
+  assert.ok(await button('Отмена').evaluate(el => el === document.activeElement))
+  await button('Отмена').click()
+  assert.deepEqual(await saved(), moved)
+  assert.equal(await search.inputValue(), 'кран')
+  await project('Ремонт').hover()
+  await button('Удалить проект «Ремонт»').click()
+  await failNextWrite(page)
+  await confirm.click()
+  await dialog.getByRole('alert').waitFor()
+  assert.deepEqual(await saved(), moved)
+  assert.equal(await page.locator('.project-row.current .open-project').innerText(), 'Ремонт')
+  await confirm.click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await search.inputValue(), '')
+  assert.deepEqual(await saved(), { current: 'plan', projects: [projects[2]],
+    chats: history.chats.map(c => ({ ...c, projectId: 'personal' })) })
+
+  await page.reload()
+  assert.equal(await input.inputValue(), 'Уточнить размер')
+  assert.equal(await button('Вкладка: План').getAttribute('aria-current'), 'page')
+  await page.getByText('Заменить кран', { exact: true }).waitFor()
+  for (const name of ['Смета', 'Договор', 'Покупки']) await button('Вкладка: ' + name).waitFor()
+  assert.ok(await button('Удалить проект «Личное»').isDisabled())
+  await project('Личное').press('Delete')
+  assert.equal(await dialog.count(), 0)
   assert.deepEqual(errors, [])
 })
