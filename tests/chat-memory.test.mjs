@@ -1,8 +1,26 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  directName, recentContext, parseFacts, canLearn, requestedNote, localFacts, indexMemory, selectMemory, shouldAnalyze,
+  directName, recentContext, parseFacts, canLearn, requestedNote, memoryPlan, indexMemory, selectMemory, shouldAnalyze,
 } from '../apps/src/lib/memory-facts.ts'
+
+const localFacts = (...args) => memoryPlan(...args).facts
+
+test('only unhandled parts of mixed messages remain eligible for model extraction', () => {
+  const records = {user:['Называй меня братишкой'], memory:[]}
+  const work = 'В нашей команде задачи ведут в YouTrack.'
+  const prompt = work + ' Называй меня братишкой. Как оформить задачу?'
+  const {facts, remaining} = memoryPlan(prompt, records)
+  assert.deepEqual(facts, [{target:'user',text:records.user[0],previous:records.user[0]}])
+  assert.equal(remaining, work + '\nКак оформить задачу?')
+  assert.ok(shouldAnalyze(remaining, []))
+  assert.equal(memoryPlan('Зови меня другом, а мы перешли на Zed.', records).remaining, 'а мы перешли на Zed.')
+  assert.equal(memoryPlan('Называй меня братишкой. Отвечай кратко.', records).remaining, '')
+  assert.equal(memoryPlan('Забудь обращение', records).remaining, '')
+  for (const prefix of ['Не запоминай.', 'Только здесь', 'Мой пароль test.', 'Переведи:']) {
+    assert.deepEqual(memoryPlan(prefix + ' ' + prompt, records), {facts:[],remaining:''})
+  }
+})
 
 test('one profile tracks independent name, address, tone, style and agreements', () => {
   const records = {user:['Меня зовут Павел','Называй меня другом','Краткие ответы'], memory:['Редактор — Zed']}

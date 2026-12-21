@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { fingerprintText } from '../../../plugins/memory/memory'
 import { reply, type Message, type Profile } from './model'
 import {
-  factKey, indexMemory, instruction, isExplicit, localFacts, parseFacts, recentContext, selectMemory, shouldAnalyze, unsafe,
+  factKey, indexMemory, instruction, isExplicit, memoryPlan, parseFacts, recentContext, selectMemory, shouldAnalyze, unsafe,
   type Fact,
 } from './memory-facts'
 
@@ -11,6 +11,7 @@ export const sections = [
   { id: 'memory', name: 'Договорённости', limit: 16000, hint: 'Рабочая среда и постоянные договорённости' },
 ] as const
 export type Target = typeof sections[number]['id']
+export type MemoryAnalysis = { prompt: string; version: number }
 export type MemoryRoot = { path: string; custom: boolean }
 export async function getMemoryRoot(): Promise<MemoryRoot> {
   return isTauri() ? invoke('get_memory_root') : {path: 'Документы/Simple Harness/notes/.memory', custom:false}
@@ -125,24 +126,25 @@ export function createMemory() {
     return enqueue(async () => {
       await load()
       let notice = ''
-      let handled = !loaded
-      if (loaded) {
-        const facts = localFacts(prompt, records, recentContext(history.slice(-2)).at(-1)?.content)
-        if (facts.length) {
-          handled = true
-          try {
-            notice = await apply(facts) ? 'Память обновлена' : 'Уже в памяти'
-          } catch (reason) { reportFailure(reason) }
-        } else if (isExplicit(prompt) && !shouldAnalyze(prompt, [])) {
-          handled = true
-          error = 'Не удалось выделить безопасную запись. Уточните просьбу или откройте «Память».'
+      if (!loaded) return {notice}
+      const {facts, remaining} = memoryPlan(prompt, records, recentContext(history.slice(-2)).at(-1)?.content)
+      if (facts.length) {
+        try {
+          notice = await apply(facts) ? 'Память обновлена' : 'Уже в памяти'
+        } catch (reason) {
+          reportFailure(reason)
+          return {notice}
         }
+      } else if (isExplicit(prompt) && !shouldAnalyze(prompt, [])) {
+        error = 'Не удалось выделить безопасную запись. Уточните просьбу или откройте «Память».'
+        return {notice}
       }
-      return {handled, notice, version:revision}
+      const analysis = remaining ? {prompt:remaining, version:revision} : undefined
+      return {notice, analysis}
     })
   }
 
-  async function observe(profile: Profile, prompt: string, history: readonly Message[], version: number) {
+  async function observe(profile: Profile, history: readonly Message[], {prompt, version}: MemoryAnalysis) {
     const context = recentContext(history)
     if (!loaded || version !== revision || !shouldAnalyze(prompt, context)) return false
     const {selected} = selectMemory(index, prompt, 6000)

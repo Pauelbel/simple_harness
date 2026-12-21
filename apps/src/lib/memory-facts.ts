@@ -66,27 +66,34 @@ function forgetKey(text: string) {
 
 export type Records = Record<Target, string[]>
 
-// Resolve explicit changes without having to trust the server to return JSON.
-export function localFacts(message: string, records: Records, question = ''): Fact[] {
-  if (message.length > 6000 || unsafe(message) || ephemeral.test(message) || quoted.test(message)) return []
+// Resolve explicit changes locally and keep other sentences for extraction after the reply.
+export function memoryPlan(message: string, records: Records, question = ''): { facts: Fact[]; remaining: string } {
+  const untouched = {facts:[], remaining:message}
+  if (message.length > 6000 || unsafe(message) || ephemeral.test(message) || quoted.test(message)) {
+    return {facts:[], remaining:''}
+  }
   if (forgetRequest.test(message)) {
     const request = message.replace(forgetRequest, '').replace(/^[\s,:]*(?:(?:про|о|что)\s+)?/iu,'').replace(/[.!]+$/u,'').trim()
     const key = forgetKey(request)
-    if (!request) return []
+    if (!request) return untouched
     for (const target of ['user','memory'] as const) {
       const previous = records[target].find(item => key ? factKey(item) === key : normalize(item).replace(/[.!]+$/u,'') === normalize(request))
-      if (previous) return [{target, previous, text:''}]
+      if (previous) return {facts:[{target, previous, text:''}], remaining:''}
     }
-    return []
+    return untouched
   }
   const result = new Map<string, Fact>()
+  const rest: string[] = []
   const parts = sentences(message).flatMap(s => {
-    const split = s.split(/,\s+(?=(?:а |но )?(?:называй меня|зови меня|обращайся|отвечай) )/iu)
+    const split = s.split(/,\s+(?=(?:а |но )?(?:называй меня|зови меня|обращайся|отвечай|мы|я|у нас|в нашей команде|в нашем проекте) )/iu)
     return directName(split[0]) || preference(split[0]) ? split : [s]
   })
   if (parts.length === 1 && canLearn(message) && /как (?:мне )?(?:вас|тебя) (?:называть|звать)\?$|как (?:мне )?к (?:вам|тебе) обращаться\?$/iu.test(question.trim())) {
     const reply = preference('Называй меня ' + message)
-    if (reply) return [{target:'user', text:reply.text, previous:records.user.find(s => factKey(s) === 'address') ?? ''}]
+    if (reply) {
+      const previous = records.user.find(s => factKey(s) === 'address') ?? ''
+      return {facts:[{target:'user', text:reply.text, previous}], remaining:''}
+    }
   }
   for (const part of parts) {
     const note = requestedNote(part)
@@ -95,13 +102,16 @@ export function localFacts(message: string, records: Records, question = ''): Fa
     const name = directName(source)
     const personal = (home.test(source) || interest.test(source)) && canLearn(source) ? source : undefined
     const text = style?.text ?? name ?? personal ?? note
-    if (!text || unsafe(text)) continue
+    if (!text || unsafe(text)) {
+      rest.push(part)
+      continue
+    }
     const key = style?.key ?? factKey(text)
     const target = key || personal ? 'user' : 'memory'
     const previous = key ? records[target].find(item => factKey(item) === key) : undefined
     result.set(key ?? normalize(text), { target, previous:previous ?? '', text })
   }
-  return [...result.values()]
+  return result.size ? {facts:[...result.values()], remaining:rest.join('\n')} : untouched
 }
 
 export function isExplicit(message: string) {
@@ -110,7 +120,7 @@ export function isExplicit(message: string) {
 
 export function shouldAnalyze(message: string, context: Message[]) {
   if (!canLearn(message) || quoted.test(message) || ephemeral.test(message)) return false
-  const signal = /(?:^|[\s,.:])(?:я|мне (?:нравится|удобно|важно|нужно всегда)|у меня|меня зовут|мо[йяеёи]|у нас|в (?:команде|проекте)|мы|люблю|предпочитаю|работаю|пользуюсь|использую|нравится|живу|всегда|обычно|основно[йея]|удобнее|договорились|отвечай|запомни|забудь|удали из памяти|i|my|we|remember|forget)(?:\s|[,.:!]|$)/iu
+  const signal = /(?:^|[\s,.:])(?:я|мне (?:нравится|удобно|важно|нужно всегда)|у меня|меня зовут|мо[йяеёи]|у нас|в (?:нашей |нашем )?(?:команде|проекте)|мы|люблю|предпочитаю|работаю|пользуюсь|использую|нравится|живу|всегда|обычно|основно[йея]|удобнее|договорились|отвечай|запомни|забудь|удали из памяти|i|my|we|remember|forget)(?:\s|[,.:!]|$)/iu
   const question = context.at(-1)?.content.trimEnd()
   return signal.test(message) || !!question?.endsWith('?') && message.length <= 240
 }

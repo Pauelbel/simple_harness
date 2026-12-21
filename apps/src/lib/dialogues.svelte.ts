@@ -5,7 +5,7 @@ import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
 import { historyKey, projectName, readHistory, type Project } from './session-history'
 import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary } from './context-budget'
-import type { Memory } from './memory.svelte'
+import type { Memory, MemoryAnalysis } from './memory.svelte'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string }
 export type Dialogue = {
@@ -198,14 +198,14 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory: M
     running.set(chat.id, {id:chat.id,user,controller})
     inputs.delete(chat.id)
     let completed = false
-    let analysisVersion: number | undefined
+    let analysis: MemoryAnalysis | undefined
     const history = chat.messages.slice()
     try {
       const before = chat.summary
       const system = instructions(systemPrompt,skill?.body)
       const mandatory = inputUnits([{role:'system',content:system},{role:'user',content:prompt || 'Опиши изображение.'}],images.length)
-      const {notice, handled, version} = await memory.prepare(prompt, history)
-      if (!handled) analysisVersion = version
+      const {notice, analysis:pending} = await memory.prepare(prompt, history)
+      analysis = pending
       if (notice && folder === generation) inputs.set(chat.id,{units:mandatory, compacted:false, notice})
       controller.signal.throwIfAborted()
       const facts = memory.context(prompt, Math.min(budget.memoryLimit,budget.maximum-mandatory-estimate(memoryPreamble)-2))
@@ -251,9 +251,9 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory: M
       }
     } finally {
       running.delete(chat.id)
-      if (save() && completed && folder === generation && analysisVersion !== undefined) {
+      if (save() && completed && folder === generation && analysis) {
         const last = inputs.get(chat.id)
-        void memory.observe(profile, prompt, history, analysisVersion).then(updated => {
+        void memory.observe(profile, history, analysis).then(updated => {
           if (updated && last && inputs.get(chat.id) === last) {
             inputs.set(chat.id, {...last, notice:'Память обновлена'})
           }

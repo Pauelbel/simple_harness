@@ -66,6 +66,59 @@ test('a nickname is saved before the reply, survives a failed request and can be
   assert.equal(turns.length, 5)
 })
 
+test('a mixed request saves the nickname locally and analyzes only the remaining work details', async t => {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => {
+    localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
+  })
+  const address = 'Называй меня братишкой'
+  const work = 'Мой основной редактор для работы — Neovim.'
+  const fact = {target:'memory', text:'Основной редактор — Neovim', evidence:'Neovim'}
+  const turns = []
+  const analyses = []
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(release)
+  await page.route('**/__msa-dev/models', async route => {
+    const {messages} = route.request().postDataJSON()
+    if (messages[0].content.startsWith('Extract ')) {
+      analyses.push(JSON.parse(messages.at(-1).content).message)
+      const content = JSON.stringify({facts:[fact, fact]})
+      return route.fulfill({json:{data:{content}}})
+    }
+    turns.push(messages)
+    if (turns.length === 1) await held
+    return route.fulfill({json:{data:{content:'Ответ ' + turns.length}}})
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+  const stored = section => page.evaluate(id => localStorage.getItem('simple-harness.memory.' + id), section)
+  const prompt = address + '. ' + work
+  await input.fill(prompt)
+  await input.press('Enter')
+  await page.getByText('Память обновлена', {exact:true}).waitFor()
+  assert.equal(await stored('user'), address)
+  assert.equal(await stored('memory'), null)
+  release()
+  await page.waitForFunction(() => localStorage.getItem('simple-harness.memory.memory')?.includes('Neovim'))
+  assert.equal(turns[0].at(-1).content, prompt)
+  assert.deepEqual(analyses, [work])
+  assert.equal(await stored('memory'), fact.text)
+  await page.getByRole('button',{name:'Новый сеанс',exact:true}).click()
+  const question = 'В каком редакторе я работаю?'
+  await input.fill(question)
+  await input.press('Enter')
+  await page.getByText('Ответ 2',{exact:true}).waitFor()
+  assert.deepEqual(turns[1].slice(1), [{role:'user', content:question}])
+  assert.equal(turns[1][0].role, 'system')
+  for (const text of [address, fact.text]) assert.equal(turns[1][0].content.split(text).length, 2, text)
+})
+
 test('late model extraction respects a manual correction, even across a chat switch', async t => {
   const server = await preview({preview:{host:'127.0.0.1',port:0}})
   t.after(() => server.close())
