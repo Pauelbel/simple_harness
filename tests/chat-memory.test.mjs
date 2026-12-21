@@ -1,6 +1,48 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { directName, recentContext, parseFacts, canLearn, requestedNote } from '../apps/src/lib/memory-facts.ts'
+import {
+  directName, recentContext, parseFacts, canLearn, requestedNote, localFacts, indexMemory, selectMemory, shouldAnalyze,
+} from '../apps/src/lib/memory-facts.ts'
+
+test('one profile tracks independent name, address, tone, style and agreements', () => {
+  const records = {user:['Меня зовут Павел','Называй меня другом','Краткие ответы'], memory:['Редактор — Zed']}
+  assert.deepEqual(localFacts('Меня зовут Пётр, называй меня братишкой. Отвечай подробно.', records), [
+    {target:'user',text:'Меня зовут Пётр',previous:'Меня зовут Павел'},
+    {target:'user',text:'Называй меня братишкой',previous:'Называй меня другом'},
+    {target:'user',text:'Подробные ответы',previous:'Краткие ответы'},
+  ])
+  for (const prompt of ['Называй меня братишкой', 'Запомни для всех, что называй меня братишкой',
+    'Можешь меня называть братишкой?', 'Не зови меня другом, зови братишкой']) {
+    assert.deepEqual(localFacts(prompt, records), [
+      {target:'user', text:'Называй меня братишкой', previous:'Называй меня другом'},
+    ], prompt)
+  }
+  assert.equal(localFacts('Братишкой',records,'Как мне к вам обращаться?')[0].text,'Называй меня Братишкой')
+  assert.deepEqual(localFacts('Я люблю прогулки',records), [{target:'user',text:'Я люблю прогулки',previous:''}])
+  assert.deepEqual(localFacts('Забудь, как меня называть', records),
+    [{target:'user',text:'',previous:'Называй меня другом'}])
+  assert.deepEqual(localFacts('Запомни: встречи по пятницам',records),
+    [{target:'memory',text:'встречи по пятницам',previous:''}])
+  for (const prompt of ['Может, называй меня Стасом', 'Не запоминай. Меня зовут Юрий.',
+    'Только в этом чате называй меня боссом', 'Переведи: «Называй меня Ваней»', 'Запомни мой пароль abc']) {
+    assert.deepEqual(localFacts(prompt,records), [], prompt)
+  }
+  assert.ok(shouldAnalyze('В нашей команде мы перешли на Zed', []))
+  assert.ok(!shouldAnalyze('Сделай мне таблицу', []))
+})
+
+test('context prioritizes address and matching facts while respecting the byte limit', () => {
+  const index = indexMemory({
+    user:['Называй меня братишкой','Очень длинное предложение '.repeat(400), 'Мой пароль тест'],
+    memory:['Календарь команды — Яндекс','Любимый цвет зелёный','Лишняя запись'],
+  })
+  const expected = '• Называй меня братишкой\n• Календарь команды — Яндекс'
+  const budget = Buffer.byteLength(expected)
+  const {context} = selectMemory(index,'Какой календарь используем?',budget)
+  assert.equal(context, expected)
+  assert.equal(selectMemory(index,'Какой календарь?',1).context,'')
+  assert.doesNotMatch(selectMemory(index,'пароль',65536).context,/пароль/)
+})
 
 test('explicit notes strip the request and keep only eligible user text', () => {
   assert.equal(requestedNote('Пожалуйста, запомни, что у нас сборки по пятницам.'),'у нас сборки по пятницам.')

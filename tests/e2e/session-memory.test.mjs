@@ -7,7 +7,108 @@ const require = createRequire(new URL('../../apps/package.json', import.meta.url
 const { chromium } = require('playwright-core')
 const { preview } = await import(pathToFileURL(require.resolve('vite')).href)
 
-test('only shared facts cross sessions, reopening and changing projects; failed answer saves can be retried', async t => {
+test('a nickname is saved before the reply, survives a failed request and can be changed or forgotten', async t => {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(5000)
+  const turns = []
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(release)
+  const key = 'simple-harness.memory.user'
+  await page.addInitScript(key => {
+    localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434', model:'test'}))
+    if (!localStorage.getItem(key)) localStorage.setItem(key, 'Меня зовут Павел')
+    localStorage.setItem('simple-harness.memory.session.fixture.user', 'Старая личная запись')
+  }, key)
+  await page.route('**/__msa-dev/models', async route => {
+    turns.push(route.request().postDataJSON().messages)
+    if (turns.length === 1) {
+      await held
+      return route.fulfill({ json:{error:'Сервер недоступен'} })
+    }
+    return route.fulfill({ json:{data:{content:'Ответ ' + turns.length}} })
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const button = name => page.getByRole('button', {name,exact:true})
+  const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+  const stored = () => page.evaluate(key => localStorage.getItem(key),key)
+  async function submit(prompt) {
+    const n = turns.length + 1
+    await input.fill(prompt)
+    await input.press('Enter')
+    if (n > 1) await page.getByText('Ответ ' + n, {exact:true}).waitFor()
+  }
+  await submit('называй меня братишкой')
+  await page.getByText('Память обновлена', {exact:true}).waitFor()
+  assert.equal(await stored(), 'Меня зовут Павел\n\nНазывай меня братишкой')
+  await button('Общая память').click()
+  await button('Называй меня братишкой').waitFor()
+  release()
+  await button('Чат').click()
+  await page.locator('.answer[aria-busy=true]').waitFor({state:'detached'})
+  await page.reload()
+  await button('Новый сеанс').click()
+  await submit('Как ты будешь ко мне обращаться?')
+  assert.match(turns.at(-1)[0].content, /Называй меня братишкой/)
+  assert.doesNotMatch(JSON.stringify(turns.at(-1)), /Старая личная запись/)
+  await submit('Зови меня братишкой')
+  await page.getByText('Уже в памяти', {exact:true}).waitFor()
+  await submit('Теперь называй меня капитаном')
+  assert.equal(await stored(), 'Меня зовут Павел\n\nНазывай меня капитаном')
+  assert.doesNotMatch(turns.at(-1)[0].content, /братишкой/)
+  await submit('Забудь, как меня называть')
+  assert.equal(await stored(), 'Меня зовут Павел')
+  assert.doesNotMatch(turns.at(-1)[0].content, /капитаном/)
+  assert.equal(turns.length, 5)
+})
+
+test('late model extraction respects a manual correction, even across a chat switch', async t => {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(5000)
+  await page.addInitScript(() => {
+    localStorage.setItem('simple-harness.model.v1',JSON.stringify({server:'http://127.0.0.1:11434', model:'test'}))
+    localStorage.setItem('simple-harness.memory.memory','Редактор — Vim')
+  })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(release)
+  await page.route('**/__msa-dev/models', async route => {
+    const {messages} = route.request().postDataJSON()
+    if (messages[0].content.startsWith('Extract ')) {
+      await held
+      const fact = {target:'memory', previous:'Редактор — Vim', text:'Редактор — Zed', evidence:'Zed'}
+      return route.fulfill({json:{data:{content:JSON.stringify(fact)}}})
+    }
+    return route.fulfill({json:{data:{content:'Готово'}}})
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const button = name => page.getByRole('button', {name,exact:true})
+  const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+  await input.fill('В команде мы перешли на Zed')
+  await input.press('Enter')
+  await page.getByText('Готово',{exact:true}).waitFor()
+  await button('Новый сеанс').click()
+  await button('Память').click()
+  const analyzing = page.locator('.collection [role=status]')
+  await analyzing.waitFor()
+  await button('Редактор — Vim').click()
+  await page.getByRole('dialog').getByRole('textbox').fill('Редактор — Emacs')
+  await button('Сохранить').click()
+  await button('Редактор — Emacs').waitFor()
+  release()
+  await analyzing.waitFor({state:'detached'})
+  assert.equal(await page.evaluate(() => localStorage.getItem('simple-harness.memory.memory')), 'Редактор — Emacs')
+})
+
+test('one memory crosses chats and projects while transcripts stay separate and failed saves can be retried', async t => {
   const server = await preview({preview:{host:'127.0.0.1',port:0}})
   t.after(() => server.close())
   const browser = await chromium.launch({channel:'msedge'})
@@ -36,28 +137,30 @@ test('only shared facts cross sessions, reopening and changing projects; failed 
     return turns.at(-1)[0].content
   }
   await send('Меня зовут Егор')
-  await page.getByText('Память сеанса обновлена', {exact:true}).waitFor()
+  await page.getByText('Память обновлена', {exact:true}).waitFor()
   assert.match(await send('Запомни, что комната синяя'), /Меня зовут Егор/)
   assert.match(await send('Запомни для всех: дни встреч по средам'), /комната синяя/)
-  await page.getByText('Общая память обновлена', {exact:true}).waitFor()
+  await page.getByText('Память обновлена', {exact:true}).waitFor()
   await button('Новый сеанс').click()
   const second = await send('Что известно?')
   assert.match(second,/дни встреч по средам/)
-  assert.doesNotMatch(JSON.stringify(turns.at(-1)), /Егор|синяя/)
+  assert.match(second, /Меня зовут Егор/)
+  assert.match(second, /комната синяя/)
+  assert.doesNotMatch(JSON.stringify(turns.at(-1).slice(1)), /Егор|синяя/)
   await button('Новый проект').click()
   await page.getByLabel('Название проекта', {exact:true}).fill('Второй проект')
   await button('Создать').click()
   await page.reload()
   assert.match(await send('Дни встреч?'), /дни встреч по средам/)
-  assert.doesNotMatch(JSON.stringify(turns.at(-1)),/Егор|синяя|Что известно/)
+  assert.match(turns.at(-1)[0].content, /Меня зовут Егор/)
+  assert.doesNotMatch(JSON.stringify(turns.at(-1).slice(1)),/Егор|синяя|Что известно/)
   await button('Проект «Личное»').click()
   await button('Меня зовут Егор').click()
-  await button('Память сеанса').click()
-  await button('комната синяя').waitFor()
-  assert.equal(await button('дни встреч по средам').count(),0)
   await button('Общая память').click()
+  await button('комната синяя').waitFor()
   await button('дни встреч по средам').waitFor()
-  assert.equal(await button('комната синяя').count(),0)
+  assert.equal(await button('Память сеанса').count(),0)
+  assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.includes('memory.session.'))),false)
   await button('Чат').click()
   await page.evaluate(() => {
     const write=Storage.prototype.setItem

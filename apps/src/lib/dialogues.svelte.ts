@@ -5,7 +5,7 @@ import type { Skills } from './skills.svelte'
 import type { ChatImage } from '../../../plugins/chat/chat-images'
 import { historyKey, projectName, readHistory, type Project } from './session-history'
 import { budgetFor, displayedUnits, estimate, inputUnits, memoryPreamble, prepareContext, type Summary } from './context-budget'
-import { createMemory, type Memory } from './memory.svelte'
+import type { Memory } from './memory.svelte'
 
 type Entry = Message & { images?: ChatImage[]; reasoning?: string; model?: string; skill?: string }
 export type Dialogue = {
@@ -36,25 +36,7 @@ function instructions(systemPrompt: string, instruction?: string) {
   return instruction ? systemPrompt + '\n\nПользователь выбрал инструкцию для этой задачи.\n' + instruction : systemPrompt
 }
 
-// Add whole facts only, preferring the current session when space is short.
-function memoryText(personal: string[], common: string[], limit: number) {
-  const seen = new Set<string>()
-  let text = ''
-  for (const [label, entries] of [['Сеанс', personal], ['Общая память', common]] as const) {
-    for (const entry of entries) {
-      if (seen.has(entry)) continue
-      const line = (text ? '\n' : '') + label + ' · ' + entry
-      const size = estimate(line)
-      if (size > limit) continue
-      text += line
-      limit -= size
-      seen.add(entry)
-    }
-  }
-  return text
-}
-
-export function createDialogues(skills: Skills, library: ModelLibrary, shared: Memory) {
+export function createDialogues(skills: Skills, library: ModelLibrary, memory: Memory) {
   const placeholder = blank('')
   let projects = $state<Project[]>([])
   let chats = $state<Dialogue[]>([])
@@ -66,7 +48,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
   type Turn = { id:string; user:Entry; preview?:Answer; stopping?:boolean; compressing?:boolean; compacted?:boolean; units?:number; controller:AbortController }
   const running = new SvelteMap<string, Turn>()
   const inputs = new SvelteMap<string, {units:number;compacted:boolean; notice?:string}>()
-  const memories = new Map<string,Memory>()
 
   function save() {
     if (readOnly) return false
@@ -109,15 +90,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
   }
   const active = $derived(chats.find(chat => chat.id === current) ?? placeholder)
   const project = $derived(projects.find(item => item.id === active.projectId) ?? {id:'',name:''})
-
-  function sessionMemory(chat: Dialogue) {
-    const existing = memories.get(chat.id)
-    if (existing) return existing
-    const memory = createMemory(chat.id || 'unavailable')
-    memories.set(chat.id, memory)
-    return memory
-  }
-  const memory = $derived(sessionMemory(active))
 
   function select(id: string) {
     if (readOnly || !chats.some(chat => chat.id === id)) return
@@ -194,7 +166,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
       return false
     }
     inputs.delete(id)
-    memories.delete(id)
     return true
   }
   function stop() {
@@ -208,15 +179,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
   async function reloadMemory() {
     generation++
     inputs.clear()
-    const currentMemory = memory
-    memories.clear()
-    memories.set(active.id, currentMemory)
-    await Promise.all([shared.reload(), currentMemory.reload()])
+    await memory.reload()
   }
   const budget = budgetFor()
   async function send(profile: Profile, systemPrompt: string) {
     const chat = active
-    const local = memory
     const folder = generation
     const prompt = chat.draft.trim()
     if (running.has(chat.id) || readOnly || !current || !profile.model || (!prompt && !chat.images.length)) return
@@ -229,15 +196,19 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     chat.lastRun = {status:'running'}
     if (!save()) { chat.lastRun = previous; return }
     running.set(chat.id, {id:chat.id,user,controller})
+    inputs.delete(chat.id)
     let completed = false
+    let analysisVersion: number | undefined
     const history = chat.messages.slice()
     try {
       const before = chat.summary
       const system = instructions(systemPrompt,skill?.body)
       const mandatory = inputUnits([{role:'system',content:system},{role:'user',content:prompt || 'Опиши изображение.'}],images.length)
-      const [personal, common] = await Promise.all([local.snapshot(), shared.snapshot()])
+      const {notice, handled, version} = await memory.prepare(prompt, history)
+      if (!handled) analysisVersion = version
+      if (notice && folder === generation) inputs.set(chat.id,{units:mandatory, compacted:false, notice})
       controller.signal.throwIfAborted()
-      const facts = memoryText(personal, common, Math.min(budget.memoryLimit,budget.maximum-mandatory-estimate(memoryPreamble)-2))
+      const facts = memory.context(prompt, Math.min(budget.memoryLimit,budget.maximum-mandatory-estimate(memoryPreamble)-2))
       const prepared = await prepareContext({history:chat.messages, summary:before,
         instructions:system, prompt, budget, images:images.length, memory:facts,
         summarize:async(messages,maxTokens) => {
@@ -256,7 +227,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
         chat.summary = prepared.summary
         if (!save()) { chat.summary = before; throw Error('Не удалось сохранить выжимку. История не изменена.') }
       }
-      inputs.set(chat.id,{units:prepared.units,compacted})
+      inputs.set(chat.id,{units:prepared.units,compacted,notice})
       running.set(chat.id,{...running.get(chat.id)!,compressing:false,compacted,units:prepared.units})
       const result = await library.track(profile, () => reply(profile, prepared.messages, {
         runId, maxTokens:budget.reserve, signal:controller.signal, images:images.map(item => item.id), temperature:chat.temperature,
@@ -280,13 +251,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
       }
     } finally {
       running.delete(chat.id)
-      if (save() && completed && folder === generation) {
-        const all = prompt.match(/^запомни для всех(?: сеансов)?[\s,:—-]+(.+)$/iu)
+      if (save() && completed && folder === generation && analysisVersion !== undefined) {
         const last = inputs.get(chat.id)
-        const learned = all ? shared.observe(profile, 'Запомни: ' + all[1], []) : local.observe(profile, prompt, history)
-        void learned.then(updated => {
+        void memory.observe(profile, prompt, history, analysisVersion).then(updated => {
           if (updated && last && inputs.get(chat.id) === last) {
-            inputs.set(chat.id, {...last, notice:all ? 'Общая память обновлена' : 'Память сеанса обновлена'})
+            inputs.set(chat.id, {...last, notice:'Память обновлена'})
           }
         })
       }
@@ -298,7 +267,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     get project() { return project },
     get projects() { return projects },
     get chats() { return chats },
-    get memory() { return memory },
     get pending() { return running.get(active.id) },
     get hasActive() { return !!current },
     contextMeter(systemPrompt:string) {
@@ -308,7 +276,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
       const skill = skills.resolve(active.skill,active.draft.trim())
       const units = displayedUnits({history:active.messages, summary:active.summary,
         instructions:instructions(systemPrompt,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length,
-        memory:memoryText(memory.lines(), shared.lines(), budget.memoryLimit)})
+        memory:memory.context(active.draft, budget.memoryLimit)})
       const hasDraft = !!active.draft || active.images.length > 0
       return {budget, known:false, attachments:active.images.length,
         units:turn?.units ?? (!hasDraft && last ? last.units : units),
@@ -316,11 +284,11 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     },
     isRunning: (id:string) => running.has(id),
     get error() { return error },
-    get memoryError() { return memory.error || shared.error },
+    get memoryError() { return memory.error },
     get memoryNotice() { return inputs.get(active.id)?.notice },
     get readOnly() { return readOnly },
     get unsaved() { return unsaved },
-    get memoryBusy() { return shared.saving || shared.analyzing || [...memories.values()].some(m => m.saving || m.analyzing) },
+    get memoryBusy() { return memory.saving || memory.analyzing },
     reloadMemory, updateDraft, flush, save, select, selectProject, createProject, renameProject, removeProject,
     create, remove, send, stop,
   }

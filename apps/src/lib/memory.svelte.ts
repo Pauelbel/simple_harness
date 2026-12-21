@@ -1,11 +1,14 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { secret, directive, fingerprintText } from '../../../plugins/memory/memory'
+import { fingerprintText } from '../../../plugins/memory/memory'
 import { reply, type Message, type Profile } from './model'
-import { canLearn, directName, instruction, parseFacts, recentContext, requestedNote } from './memory-facts'
+import {
+  factKey, indexMemory, instruction, isExplicit, localFacts, parseFacts, recentContext, selectMemory, shouldAnalyze, unsafe,
+  type Fact,
+} from './memory-facts'
 
 export const sections = [
-  { id: 'user', name: 'Обо мне', limit: 1375, hint: 'Предпочтения, привычки и стиль общения' },
-  { id: 'memory', name: 'Договорённости', limit: 2200, hint: 'Рабочая среда и постоянные договорённости' },
+  { id: 'user', name: 'Обо мне', limit: 8000, hint: 'Предпочтения, привычки и стиль общения' },
+  { id: 'memory', name: 'Договорённости', limit: 16000, hint: 'Рабочая среда и постоянные договорённости' },
 ] as const
 export type Target = typeof sections[number]['id']
 export type MemoryRoot = { path: string; custom: boolean }
@@ -13,8 +16,8 @@ export async function getMemoryRoot(): Promise<MemoryRoot> {
   return isTauri() ? invoke('get_memory_root') : {path: 'Документы/Simple Harness/notes/.memory', custom:false}
 }
 
-export function createMemory(session?: string) {
-  const key = (id: Target) => 'simple-harness.memory.' + (session ? 'session.' + session + '.' : '') + id
+export function createMemory() {
+  const key = (id: Target) => 'simple-harness.memory.' + id
   let root = ''
   let docs = $state({user:'', memory:''})
   let error = $state('')
@@ -25,29 +28,36 @@ export function createMemory(session?: string) {
   let pending = Promise.resolve()
   const entries = (id: Target) => docs[id].split(/\r?\n(?:§|[ \t]*)\r?\n/u).map(s => s.trim()).filter(Boolean)
 
-  async function reload() {
-    if (saving) return
-    const version = ++revision
+  // Serialize disk access, not network requests. A late analysis cannot replace a manual edit.
+  function enqueue<T>(operation: () => Promise<T>) {
+    const task = pending.then(operation)
+    pending = task.then(() => {}, () => {})
+    return task
+  }
+
+  async function load() {
     try {
       const {path} = await getMemoryRoot()
       const read = async (target: Target) => isTauri()
-        ? invoke<string>('read_memory', {target, session, root:path})
+        ? invoke<string>('read_memory', {target, root:path})
         : localStorage.getItem(key(target)) ?? ''
       const [user, memory] = await Promise.all([read('user'), read('memory')])
-      if (version !== revision) return
-      root = path
-      docs = {user, memory}
+      if (root !== path || docs.user !== user || docs.memory !== memory) {
+        revision++
+        root = path
+        docs = {user, memory}
+      }
       loaded = true
       error = ''
     } catch (reason) {
-      if (version === revision) {
-        loaded = false
-        docs = {user:'',memory:''}
-        error = 'Не удалось прочитать память. ' + String(reason)
-      }
+      revision++
+      loaded = false
+      docs = {user:'', memory:''}
+      error = 'Не удалось прочитать память. ' + String(reason)
     }
   }
-  const ready = reload()
+  const reload = () => enqueue(load)
+  void reload()
 
   function entrySlot(target: Target, previous: string) {
     const items = entries(target)
@@ -59,11 +69,11 @@ export function createMemory(session?: string) {
     return { items, index, capacity }
   }
 
-  async function change(target: Target, previous: string, value: string) {
+  async function write(target: Target, previous: string, value: string) {
     if (!loaded || saving) throw Error('Дождитесь окончания записи.')
     const text = value.trim()
     if (text === previous) return false
-    if (text && (text.includes('§') || secret.test(text) || directive.test(text))) {
+    if (text && unsafe(text)) {
       throw Error('Уберите из записи служебные команды, секреты и символ §.')
     }
     if (/\n[ \t]*\r?\n/u.test(text)) throw Error('Для каждого абзаца добавьте отдельную запись.')
@@ -82,7 +92,7 @@ export function createMemory(session?: string) {
     saving = true
     revision++
     try {
-      if (isTauri()) await invoke('write_memory', {target, session, root, previous:docs[target], content})
+      if (isTauri()) await invoke('write_memory', {target, root, previous:docs[target], content})
       else {
         if ((localStorage.getItem(key(target)) ?? '') !== docs[target]) throw Error('Память изменилась. Обновите раздел.')
         localStorage.setItem(key(target), content)
@@ -93,72 +103,79 @@ export function createMemory(session?: string) {
     } finally { saving = false }
   }
 
-  function lines() {
-    if (!loaded) return []
-    return sections.flatMap(({id}) => entries(id).filter(text => !secret.test(text) && !directive.test(text)))
+  const records = $derived({ user:entries('user'), memory:entries('memory') })
+  const index = $derived(indexMemory(records))
+  function context(prompt: string, limit: number) {
+    return selectMemory(index, prompt, limit).context
   }
 
-  async function learn(profile: Profile, prompt: string, context: Message[]) {
-    await ready
-    if (!loaded) throw Error('Не удалось прочитать память.')
-    const name = directName(prompt)
-    if (name) {
-      const previous = entries('user').find(text => /^(меня|пользователя) зовут [\p{L}'’-]+[.!]?$/iu.test(text))
-      return change('user', previous ?? '', name)
-    }
-    const note = requestedNote(prompt)
-    if (note) return change('memory', '', note)
-    // Shared entries require explicit text. Never send another session's history to extraction.
-    if (!session) throw Error('Укажите текст после «Запомни для всех» или добавьте запись в общей памяти.')
-    const version = revision
-    const current = (id: Target) => entries(id).filter(text => !secret.test(text) && !directive.test(text))
-    const data = { message: prompt, context, user: current('user'), memory: current('memory') }
-    const { content } = await reply(profile, [
-      {role: 'system', content: instruction},
-      {role: 'user', content: JSON.stringify(data)},
-    ])
-    // A manual edit made during extraction takes precedence over the old snapshot.
-    if (version !== revision) return false
-    const facts = parseFacts(content, prompt)
-    if (!facts.length && /^(запомни|remember)(?:[\s,:]|$)/iu.test(prompt)) {
-      throw Error('Модель не выделила факт. Добавьте запись вручную или уточните сообщение.')
-    }
+  function reportFailure(reason: unknown) {
+    error = 'Память не обновилась. ' + (reason instanceof Error ? reason.message : String(reason))
+  }
+
+  async function apply(facts: Fact[]) {
     let updated = false
     for (const {target, previous, text} of facts) {
-      if (previous && !data[target].includes(previous)) continue
-      if (previous && !entries(target).includes(previous)) continue
-      if (await change(target, previous, text)) updated = true
+      if (await write(target, previous, text)) updated = true
     }
     return updated
   }
 
-  function observe(profile: Profile, prompt: string, history: readonly Message[]) {
-    if (!canLearn(prompt)) return Promise.resolve(false)
-    const context = recentContext(history)
-    const relevant = /^(?:запомни|забудь|удали из памяти|remember|forget|отвечай|мой |моя |моё |у нас |я |теперь я |предпочитаю|мне нравится)/iu
-    if (session && !directName(prompt) && !requestedNote(prompt) && !relevant.test(prompt) &&
-        !context.at(-1)?.content.trimEnd().endsWith('?')) return Promise.resolve(false)
-    analyzing++
-    const task = pending.then(async () => {
-      const updated = await learn(profile, prompt, context)
-      if (loaded) error = ''
-      return updated
-    }).catch(reason => {
-      error = 'Память не обновилась. ' + (reason instanceof Error ? reason.message : String(reason))
-      return false
+  function prepare(prompt: string, history: readonly Message[]) {
+    return enqueue(async () => {
+      await load()
+      let notice = ''
+      let handled = !loaded
+      if (loaded) {
+        const facts = localFacts(prompt, records, recentContext(history.slice(-2)).at(-1)?.content)
+        if (facts.length) {
+          handled = true
+          try {
+            notice = await apply(facts) ? 'Память обновлена' : 'Уже в памяти'
+          } catch (reason) { reportFailure(reason) }
+        } else if (isExplicit(prompt) && !shouldAnalyze(prompt, [])) {
+          handled = true
+          error = 'Не удалось выделить безопасную запись. Уточните просьбу или откройте «Память».'
+        }
+      }
+      return {handled, notice, version:revision}
     })
-    pending = task.then(() => { analyzing-- })
-    return task
+  }
+
+  async function observe(profile: Profile, prompt: string, history: readonly Message[], version: number) {
+    const context = recentContext(history)
+    if (!loaded || version !== revision || !shouldAnalyze(prompt, context)) return false
+    const {selected} = selectMemory(index, prompt, 6000)
+    const data = {message:prompt, context, ...selected}
+    analyzing++
+    try {
+      const {content} = await reply(profile, [
+        {role:'system', content:instruction},
+        {role:'user', content:JSON.stringify(data)},
+      ])
+      return await enqueue(async () => {
+        if (revision !== version) return false
+        const facts = parseFacts(content, prompt).filter(({target, previous, text}) => {
+          if (previous && !selected[target].includes(previous)) return false
+          // Identity and forms of address are managed by explicit user requests.
+          const protectedKey = (value:string) => ['name','address'].includes(factKey(value) ?? '')
+          return !protectedKey(previous) && !protectedKey(text)
+        })
+        if (!facts.length && isExplicit(prompt)) {
+          throw Error('Уточните, какую запись изменить, или откройте «Память».')
+        }
+        return apply(facts)
+      })
+    } catch (reason) {
+      if (version === revision || loaded && isExplicit(prompt)) reportFailure(reason)
+      return false
+    } finally { analyzing-- }
   }
 
   return {
-    entries, change, observe, reload,
-    lines, snapshot: async () => {
-      await ready
-      await pending
-      await reload()
-      return lines()
-    },
+    entries, observe, prepare, reload, context,
+    flush: () => pending,
+    change: (target: Target, previous: string, text: string) => enqueue(() => write(target, previous, text)),
     size: (id: Target) => Array.from(docs[id]).length,
     capacity: (target: Target, previous: string) => entrySlot(target, previous).capacity,
     get error() { return error },

@@ -7,7 +7,7 @@
   import Skills from './screens/Skills.svelte'
   import Memory from './screens/Memory.svelte'
   import MemoryFolder from './screens/MemoryFolder.svelte'
-  import { createDialogues, title } from './lib/dialogues.svelte'
+  import { createDialogues } from './lib/dialogues.svelte'
   import { createMemory } from './lib/memory.svelte'
   import { createZoom } from './lib/interface-zoom.svelte'
   import { createSkills } from './lib/skills.svelte'
@@ -33,11 +33,13 @@
   const systemPrompt = packageLab ? undefined : new SystemPrompt()
   const library = createModelLibrary()
   const chat = createDialogues(skills, library, memory)
-  let memoryTab = $state<'session'|'shared'|'folder'>('session')
+  const memoryTabs = [
+    { id: 'shared', label: 'Общая память' },
+    { id: 'folder', label: 'Папка памяти' },
+  ] as const
+  let memoryTab = $state<typeof memoryTabs[number]['id']>('shared')
   function refreshMemory() {
-    if (section !== 'memory' || settingsBusy || memoryTab === 'folder') return
-    const current = memoryTab === 'shared' ? memory : chat.memory
-    if (!current.analyzing) void current.reload()
+    if (section === 'memory' && memoryTab === 'shared' && !settingsBusy && !memory.analyzing) void memory.reload()
   }
   let settingsBusy = $state(false)
 
@@ -109,14 +111,15 @@
   let createSkill = $state(false)
   function changeSection(next: Section, startSkill = false) {
     if (settingsBusy || note?.openingNote) return
-    if (section === 'chat' && next !== 'chat' && !chat.flush()) return
+    if (section === 'chat' && next !== 'chat') {
+      // Keep the draft in the mounted chat if saving fails. Shared memory is independent.
+      if (!chat.flush() && next !== 'memory') return
+    }
     if (section === 'notes' && next !== 'notes') notebook?.leave()
     createSkill = next === 'skills' && startSkill
-    if (next === 'memory' && section !== next) {
-      memoryTab = 'session'
-      if (!chat.memory.analyzing) void chat.memory.reload()
-    }
+    if (next === 'memory' && section !== next) memoryTab = 'shared'
     section = next
+    refreshMemory()
   }
 
   async function requestExit(quit = false) {
@@ -132,15 +135,12 @@
       await getCurrentWindow().show()
       return
     }
-    if (memory.saving || chat.memory.saving) {
-      windowError = 'Дождитесь сохранения памяти.'
-      if (quit) await getCurrentWindow().show()
-      return
-    }
     closing = true
     try {
-      if (await notebook?.persistLatest()) await invoke('close_window', { quit })
-      else {
+      if (await notebook?.persistLatest()) {
+        await memory.flush()
+        await invoke('close_window', { quit })
+      } else {
         changeSection('notes')
         await getCurrentWindow().show()
       }
@@ -200,6 +200,7 @@
         updateMessage = 'Сохраните заметку перед обновлением'
         return
       }
+      await memory.flush()
       await installUpdate()
       updateReady = false
       updateVersion = null
@@ -352,20 +353,17 @@
     {:else if section === 'memory'}
       <div class="settings-panel">
         <nav class="settings-nav memory-tabs" aria-label="Разделы памяти">
-          {#each ['session', 'shared', 'folder'] as tab}
-            <button class="button" class:primary={memoryTab === tab} aria-pressed={memoryTab === tab} disabled={settingsBusy}
-              onclick={() => { memoryTab = tab as typeof memoryTab; refreshMemory() }}>
-              {tab === 'session' ? 'Память сеанса' : tab === 'shared' ? 'Общая память' : 'Папка памяти'}
+          {#each memoryTabs as tab}
+            <button class="button" class:primary={memoryTab === tab.id} aria-pressed={memoryTab === tab.id} disabled={settingsBusy}
+              onclick={() => { memoryTab = tab.id; refreshMemory() }}>
+              {tab.label}
             </button>
           {/each}
         </nav>
         {#if memoryTab === 'folder'}
           <MemoryFolder disabled={updating || chat.memoryBusy} bind:busy={settingsBusy} onChange={chat.reloadMemory}/>
         {:else}
-          {#key memoryTab}
-            <Memory memory={memoryTab === 'shared' ? memory : chat.memory}
-              session={memoryTab === 'shared' ? undefined : chat.project.name + ' / ' + title(chat.active)} />
-          {/key}
+          <Memory {memory} />
         {/if}
       </div>
     {:else if section === 'settings' || section.startsWith('plugin:')}

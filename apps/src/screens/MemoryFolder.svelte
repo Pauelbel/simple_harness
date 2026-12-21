@@ -38,7 +38,8 @@
     <section class="settings-card">
       <h2>Записи в Markdown</h2>
       <p class="hint">Выберите папку для хранения памяти. Внутри неё приложение использует подпапку <code>.memory</code>. По умолчанию она находится в библиотеке заметок.</p>
-      <p class="hint">Общие записи хранятся в <code>USER.md</code> и <code>MEMORY.md</code>. У каждого сеанса свои файлы в <code>sessions</code>. Разделяйте записи пустой строкой.</p>
+      <p class="hint">Раздел «Обо мне» хранится в <code>USER.md</code>, «Договорённости» — в <code>MEMORY.md</code>. Разделяйте записи пустой строкой.</p>
+      <p class="hint">Прежние записи сеансов остаются в <code>.memory/sessions</code>. Приложение не добавляет их в общую память автоматически.</p>
       {#if !desktop}
         <p class="hint">Подключение папки доступно в приложении для Windows.</p>
       {:else if folder?.custom}

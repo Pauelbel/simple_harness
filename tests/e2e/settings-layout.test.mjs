@@ -23,6 +23,9 @@ async function openPage(theme) {
   await page.addInitScript(theme => {
     localStorage.setItem('my-simple-ai.theme', theme)
     localStorage.setItem('simple-harness.model.v1', JSON.stringify({ server: 'http://127.0.0.1:11434', model: 'model'.repeat(24) }))
+    const fullEntry = limit => 'тест '.repeat(limit / 5 - 1) + 'текст'
+    localStorage.setItem('simple-harness.memory.user', fullEntry(8000))
+    localStorage.setItem('simple-harness.memory.memory', fullEntry(16000))
   }, theme)
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
   const button = name => page.getByRole('button', { name, exact: true })
@@ -51,10 +54,25 @@ test('settings and memory tabs fit the minimum window in both themes', async () 
     }
 
     await button('Память').click()
-    for (const tab of ['Память сеанса', 'Общая память', 'Папка памяти']) {
-      await button(tab).click()
-      await checkWidth(content, theme + ' ' + tab)
-    }
+    const memory = page.getByRole('navigation', { name: 'Разделы памяти' })
+    assert.deepEqual(await memory.getByRole('button').allTextContents(), ['Общая память', 'Папка памяти'])
+    assert.equal(await button('Общая память').getAttribute('aria-pressed'), 'true')
+    await content.getByText('8000 / 8000').waitFor()
+    await content.getByText('16000 / 16000').waitFor()
+    await checkWidth(content, theme + ' Общая память')
+    await content.locator('.collection-row').last().click()
+    const editor = page.getByRole('dialog', { name: 'Запись памяти' })
+    const text = editor.getByRole('textbox')
+    const value = await text.inputValue()
+    assert.equal(value.length, 16000)
+    await editor.getByText('Осталось 0 символов.').waitFor()
+    await text.fill(value + 'я')
+    await editor.getByText('Сократите запись на 1 символ.').waitFor()
+    assert.ok(await button('Сохранить').isDisabled())
+    await checkWidth(editor, theme + ' Запись памяти')
+    await button('Отмена').click()
+    await button('Папка памяти').click()
+    await checkWidth(content, theme + ' Папка памяти')
     await page.close()
   }
 })

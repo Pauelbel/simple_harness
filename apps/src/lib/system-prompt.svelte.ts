@@ -1,5 +1,5 @@
 const key = 'simple-harness.system-prompt.v1'
-export const defaultSystemPrompt = 'Приложение само сохраняет полезные факты после ответа. Не обещай запись и не утверждай, что памяти нет. Статус сохранения показывает приложение.'
+export const defaultSystemPrompt = 'Приложение само сохраняет полезные сведения в общую память всех чатов. Учитывай их в ответах. Статус записи показывает приложение. Не обещай запись и не утверждай, что памяти нет.'
 export const promptLimit = 8000
 
 export class SystemPrompt {

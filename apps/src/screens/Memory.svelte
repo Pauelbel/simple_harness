@@ -2,7 +2,7 @@
   import { tick } from 'svelte'
   import { sections, type Memory, type Target } from '../lib/memory.svelte'
   import Icon from '../lib/Icon.svelte'
-  let { memory, session }: { memory: Memory; session?: string } = $props()
+  let { memory }: { memory: Memory } = $props()
   let draft = $state<{ target: Target; previous: string; text: string }>()
   const capacity = $derived(draft ? memory.capacity(draft.target, draft.previous) : 0)
   const remaining = $derived(capacity - Array.from(draft?.text.trim() ?? '').length)
@@ -34,10 +34,8 @@
 <div class="settings-content">
   <div class="settings-stack collection">
     <div class="memory-intro">
-      <strong>{session ?? 'Для всех проектов и сеансов'}</strong>
-      <p class="hint">{session
-        ? 'Эти записи доступны модели только в этом сеансе. Например, напишите в чате «Запомни, что дедлайн в пятницу».'
-        : 'Эти записи доступны модели в каждом сеансе. Добавьте их здесь или напишите «Запомни для всех, что я предпочитаю короткие ответы».'}</p>
+      <strong>Записи доступны модели во всех чатах и проектах</strong>
+      <p class="hint">Напишите в любом чате «Называй меня братишкой» или «Запомни, что встречи проходят по пятницам». Чтобы исправить или удалить запись, нажмите на неё здесь.</p>
     </div>
     {#if memory.analyzing}<p class="hint" role="status">Проверяю, есть ли в разговоре новые факты…</p>{/if}
     {#if memory.error}
@@ -89,5 +87,8 @@
   .memory-intro strong { font-size: 14px; font-weight: 600; }
   .counter { font-size: 12px; color: var(--muted); margin-left: auto; }
   .empty-row { padding-top: 8px; border-top: 1px solid var(--border); }
-  .collection-row span { white-space: pre-wrap; }
+  .collection-row span {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+    white-space: pre-wrap; overflow: hidden;
+  }
 </style>

@@ -79,16 +79,18 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   await page.reload()
   await button('Вкладка: Материалы').waitFor()
   assert.equal(await input.inputValue(), 'Смета')
-  await button('Память сеанса').click()
+  assert.equal(await button('Общая память').getAttribute('title'), 'Общая память')
+  await button('Общая память').click()
   await page.getByRole('navigation', { name: 'Разделы памяти' }).getByRole('button',
-    { name: 'Память сеанса', pressed: true }).waitFor()
+    { name: 'Общая память', pressed: true }).waitFor()
+  await button('Папка памяти').click()
   await button('Чат').click()
 
   const tab = button('Вкладка: Смета')
   const remove = page.getByRole('menuitem', { name: 'Удалить чат' })
   await tab.press('Shift+F10')
   await remove.click()
-  assert.match(await page.getByRole('dialog').innerText(), /«Смета».*«Ремонт».*Файлы памяти останутся на диске/)
+  assert.match(await page.getByRole('dialog').innerText(), /«Смета».*«Ремонт».*Общая память сохранится/)
   await button('Отмена').click()
   await tab.click({ button: 'right' })
   await remove.click()
@@ -96,9 +98,15 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   await tab.waitFor({ state: 'detached' })
   assert.equal(await input.inputValue(), 'Материалы')
 
-  // Fail one write on the disposable browser profile. Retrying must preserve the draft.
+  // Both the draft timer and the memory shortcut try to save. Keep the draft through both failures.
   await failNextWrite(page)
   await input.fill('Новый расчёт')
+  await button('Повторить сохранение').waitFor()
+  await failNextWrite(page)
+  await button('Общая память').click()
+  await page.getByRole('button', { name: 'Общая память', pressed: true }).waitFor()
+  await button('Чат').click()
+  assert.equal(await input.inputValue(), 'Новый расчёт')
   await button('Повторить сохранение').click()
   await page.reload()
   assert.equal(await input.inputValue(), 'Новый расчёт')
@@ -109,6 +117,20 @@ test('projects group sessions, preserve drafts and keep tabs in the selected pro
   await input.fill('Последний черновик')
   await button('Пустой сеанс').click()
   assert.equal(await input.inputValue(), '')
+  assert.deepEqual(errors, [])
+})
+
+test('shared memory remains accessible when chat history cannot be read', async t => {
+  const { page, button, errors } = await openProjects(t)
+  await page.evaluate(() => {
+    localStorage.setItem('simple-harness.dialogues.v3', 'invalid')
+    localStorage.setItem('simple-harness.memory.user', 'Люблю кофе')
+  })
+  await page.reload()
+  await page.getByText(/Не удалось прочитать историю/).waitFor()
+  await button('Общая память').click()
+  await button('Люблю кофе').waitFor()
+  assert.equal(await page.evaluate(() => localStorage.getItem('simple-harness.dialogues.v3')), 'invalid')
   assert.deepEqual(errors, [])
 })
 

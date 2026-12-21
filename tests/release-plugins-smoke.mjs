@@ -294,7 +294,9 @@ async function run() {
     const instructions = turn.find(m => m.role === 'system')?.content ?? ''
     assert.ok(instructions.startsWith(systemPrompt + '\n\n'), 'Saved system prompt missing after restart')
     assert.ok(chatBodies.filter(body => !body.stream).every(body => !body.messages[0].content.includes(systemPrompt)))
-    assert.doesNotMatch(instructions, /Меня зовут Павел|Редактор кода — Zed/)
+    assert.match(instructions, /Меня зовут Павел/)
+    assert.match(instructions, /Называй меня братишкой/)
+    assert.match(instructions, /Редактор кода — Zed/)
     assert.match(instructions, /Тестовая среда Windows/)
     assert.doesNotMatch(instructions, /Проверка профиля/)
     assert.deepEqual(errors, [])
@@ -555,7 +557,7 @@ async function checkWorkspace() {
   await button(page,'Меня зовут Павел').waitFor()
   await rail('Чат').click()
   assert.equal(chatBodies.at(-1).temperature, 1)
-  for (const prompt of ['Давай про редактор', 'Zed']) {
+  for (const prompt of ['называй меня братишкой', 'Давай про редактор', 'Zed']) {
     await page.getByRole('textbox', { name: 'Сообщение' }).fill(prompt)
     await button(page, 'Отправить').click()
     await page.waitForFunction(() => !document.querySelector('.answer[aria-busy=true]') &&
@@ -563,23 +565,21 @@ async function checkWorkspace() {
   }
   await rail('Память').click()
   await button(page,'Меня зовут Павел').waitFor()
+  await button(page,'Называй меня братишкой').waitFor()
   await button(page,'Редактор кода — Zed').waitFor()
   assert.equal(chatBodies.at(-2).temperature, 1)
   assert.ok(!Object.hasOwn(chatBodies.at(-1),'temperature'))
-  await button(page, 'Общая память').click()
   await button(page, 'Добавить в «Договорённости»').click()
   await page.getByRole('textbox', { name: 'Запись' }).fill('Тестовая среда Windows')
   await button(page, 'Сохранить').click()
   await page.locator('.collection').getByText('Тестовая среда Windows').waitFor()
   const files = join(notes, '.memory')
-  assert.doesNotMatch(await readFile(join(files, 'USER.md'), 'utf8').catch(error => {
-    if (error.code === 'ENOENT') return ''
-    throw error
-  }), /Павел/)
-  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Тестовая среда Windows')
+  assert.equal(await readFile(join(files, 'USER.md'), 'utf8'), 'Меня зовут Павел\n\nНазывай меня братишкой')
+  assert.equal(await readFile(join(files, 'MEMORY.md'), 'utf8'), 'Редактор кода — Zed\n\nТестовая среда Windows')
   await stop()
   await start()
   await rail('Память').click()
+  await button(page,'Называй меня братишкой').waitFor()
   await button(page,'Редактор кода — Zed').waitFor()
   console.log('Built-in image upload, reasoning, automatic profile and editable memory files passed.')
 }

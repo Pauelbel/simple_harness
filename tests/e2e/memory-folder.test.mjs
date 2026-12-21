@@ -32,10 +32,12 @@ test('changing the memory folder reloads Markdown, handles cancel and preserves 
   // Replace only the memory IPC after the browser app has started. All documents stay in this map.
   const notes = 'C:\\Заметки\\.memory'
   const other = 'D:\\Работа\\.memory'
-  const plan = root => win32.join(root, 'sessions', 'plan', 'MEMORY.md')
+  const agreements = root => win32.join(root, 'MEMORY.md')
+  const legacy = win32.join(notes, 'sessions', 'plan', 'MEMORY.md')
   const files = new Map([
-    [plan(notes), 'Домашняя смета'],
-    [plan(other), 'Офисная смета\n\nЗакупки в пятницу'],
+    [legacy, 'Прежняя запись сеанса'],
+    [agreements(notes), 'Домашняя смета'],
+    [agreements(other), 'Офисная смета\n\nЗакупки в пятницу'],
     [win32.join(notes, 'USER.md'), 'Личный профиль'],
     [win32.join(other, 'USER.md'), 'Рабочий профиль'],
   ])
@@ -54,8 +56,8 @@ test('changing the memory folder reloads Markdown, handles cancel and preserves 
     }
     if (command !== 'read_memory' && command !== 'write_memory') throw Error('Unexpected command ' + command)
     if (args.root !== root) throw Error('Папка памяти изменилась.')
-    const folder = args.session ? win32.join(root, 'sessions', args.session) : root
-    const file = win32.join(folder, args.target.toUpperCase() + '.md')
+    assert.equal(Object.hasOwn(args, 'session'), false)
+    const file = win32.join(root, args.target.toUpperCase() + '.md')
     const content = files.get(file) ?? ''
     if (command === 'read_memory') return content
     writes.push({ file, previous: args.previous })
@@ -69,6 +71,8 @@ test('changing the memory folder reloads Markdown, handles cancel and preserves 
 
   await button('Память').click()
   await button('Домашняя смета').waitFor()
+  await button('Личный профиль').waitFor()
+  assert.equal(await button('Прежняя запись сеанса').count(), 0)
   await button('Папка памяти').click()
   await storage.getByText(notes).waitFor()
   await storage.click()
@@ -80,7 +84,6 @@ test('changing the memory folder reloads Markdown, handles cancel and preserves 
   await storage.getByText(other).waitFor()
   await button('Общая память').click()
   await button('Рабочий профиль').waitFor()
-  await button('Память сеанса').click()
   await button('Офисная смета').waitFor()
   assert.equal(await button('Домашняя смета').count(), 0)
   assert.deepEqual(writes, [])
@@ -91,30 +94,30 @@ test('changing the memory folder reloads Markdown, handles cancel and preserves 
   await text.fill('Закупки в среду')
   await button('Сохранить').click()
   await button('Закупки в среду').waitFor()
-  assert.equal(files.get(plan(other)), 'Офисная смета\n\nЗакупки в среду')
+  assert.equal(files.get(agreements(other)), 'Офисная смета\n\nЗакупки в среду')
   await button('Офисная смета').click()
   await text.fill('Черновик сметы')
-  files.set(plan(other), 'Правка извне\n\nЗакупки в среду')
+  files.set(agreements(other), 'Правка извне\n\nЗакупки в среду')
   await button('Сохранить').click()
   await editor.getByText(/Память изменилась/).waitFor()
   assert.equal(await text.inputValue(), 'Черновик сметы')
   await button('Отмена').click()
   await button('Правка извне').waitFor()
-  assert.equal(files.get(plan(other)), 'Правка извне\n\nЗакупки в среду')
+  assert.equal(files.get(agreements(other)), 'Правка извне\n\nЗакупки в среду')
   assert.deepEqual(writes, [
-    { file: plan(other), previous: 'Офисная смета\n\nЗакупки в пятницу' },
-    { file: plan(other), previous: 'Офисная смета\n\nЗакупки в среду' },
+    { file: agreements(other), previous: 'Офисная смета\n\nЗакупки в пятницу' },
+    { file: agreements(other), previous: 'Офисная смета\n\nЗакупки в среду' },
   ])
 
   await button('Папка памяти').click()
   await button('Использовать папку заметок').click()
   await storage.getByText(notes).waitFor()
-  await button('Память сеанса').click()
+  await button('Общая память').click()
   await button('Домашняя смета').waitFor()
   assert.equal(await button('Правка извне').count(), 0)
-  await button('Общая память').click()
   await button('Личный профиль').waitFor()
   assert.equal(await button('Рабочий профиль').count(), 0)
+  assert.equal(files.get(legacy), 'Прежняя запись сеанса')
   assert.deepEqual(changes, [other, null])
   assert.equal(writes.length, 2)
   assert.deepEqual(errors, [])

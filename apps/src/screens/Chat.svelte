@@ -85,7 +85,7 @@
     if (!project) return
     deleting = id
     void dialog.open('Удалить сеанс «' + title(item) + '» из проекта «' + project.name +
-      '» вместе с историей и черновиком? Файлы памяти останутся на диске.')
+      '» вместе с историей и черновиком? Общая память сохранится.')
   }
   function confirmDelete() {
     if (!chat.remove(deleting)) throw Error(chat.error || 'Не удалось удалить сеанс.')
@@ -202,8 +202,8 @@
     <button class="chat-tool" type="button" aria-label="Открыть новый сеанс" title="Открыть новый сеанс"
       disabled={chat.readOnly || adding} onclick={newChat}><Icon name="plus" size={17} /></button>
     {@render tools()}
-    <button class="chat-tool chat-memory" type="button" title="Память сеанса" aria-label="Память сеанса"
-      disabled={!chat.hasActive} onclick={onMemory}><Icon name="memory" size={17}/></button>
+    <button class="chat-tool chat-memory" type="button" title="Общая память" aria-label="Общая память"
+      onclick={onMemory}><Icon name="memory" size={17}/></button>
     <button class="chat-tool chat-settings" type="button" title="Настройки" aria-label="Настройки"
       onclick={onSettings}><Icon name="settings" size={18}/></button>
   </header>
@@ -231,9 +231,6 @@
             </article>
           {/if}
         {/each}
-        {#if !waiting && chat.memoryNotice}
-          <div class="hint" role="status">{chat.memoryNotice}</div>
-        {/if}
         {#if waiting && chat.pending}
           <div class="question"><span class="question-author">Вы</span>{chat.pending.user.content}{@render photos(chat.pending.user.images)}</div>
           <article class="answer" aria-busy="true">
@@ -256,6 +253,7 @@
           {#if chat.unsaved}<button class="button" type="button" onclick={() => chat.save()}>Повторить сохранение</button>{/if}
         </div>
       {/if}
+      {#if chat.memoryNotice}<div class="hint" role="status">{chat.memoryNotice}</div>{/if}
       {#if chat.memoryError}<p class="error-banner" role="status">{chat.memoryError}</p>{/if}
       {#if selected.lastRun && selected.lastRun.status !== 'running'}
         <p class="error-banner" role="status">{selected.lastRun.status === 'interrupted' ? 'Ответ прерван при выходе. Запрос не повторён.'

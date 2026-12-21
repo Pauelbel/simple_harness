@@ -1,6 +1,6 @@
-//! Memory lives in a dedicated folder. Only two documents per scope are exposed to the UI.
+//! All chats share USER.md and MEMORY.md in the selected .memory folder.
 use crate::{
-    library::{reserved_folder, MEMORY_FOLDER},
+    library::{is_link, reserved_folder, MEMORY_FOLDER},
     settings::AppState,
     storage::write_app_json,
 };
@@ -36,11 +36,14 @@ impl Target {
 
     fn validate(self, content: &str) -> Result<()> {
         let limit = match self {
-            Self::User => 1375,
-            Self::Memory => 2200,
+            Self::User => 8_000,
+            Self::Memory => 16_000,
         };
         if content.chars().count() > limit {
-            return Err("В памяти недостаточно места. Сократите запись.".into());
+            return Err(format!(
+                "В {} помещается до {limit} символов. Сократите запись.",
+                self.file()
+            ));
         }
         Ok(())
     }
@@ -98,14 +101,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(FAILED.into()),
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(SELECT.into());
-        }
-    }
-    if meta.is_symlink() {
+    if is_link(&meta) {
         return Err(SELECT.into());
     }
     Ok(Some(meta))
@@ -121,22 +117,6 @@ fn directory(path: &Path, create: bool) -> Result<bool> {
             directory(path, false)
         }
     }
-}
-
-fn session_id(id: &str) -> Result<&str> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
-        || matches!(id, "con" | "prn" | "aux" | "nul")
-        || (id.len() == 4
-            && (id.starts_with("com") || id.starts_with("lpt"))
-            && id.as_bytes()[3].is_ascii_digit())
-    {
-        return Err("Неизвестный сеанс памяти.".into());
-    }
-    Ok(id)
 }
 
 fn read(file: &Path) -> Result<Option<String>> {
@@ -242,7 +222,6 @@ impl Store {
         &self,
         notes: &Path,
         expected: Option<&Path>,
-        session: Option<&str>,
         target: Target,
         writing: bool,
     ) -> Result<PathBuf> {
@@ -252,15 +231,13 @@ impl Store {
             return Err(CHANGED.into());
         }
         root.validate()?;
-        let mut path = root.path;
-        let id = session.map(session_id).transpose()?;
         let import = !prefs.imported && !root.custom && directory(&self.legacy, false)?;
-        if !directory(&path, !root.custom && (writing || import))? && root.custom {
+        if !directory(&root.path, !root.custom && (writing || import))? && root.custom {
             return Err(SELECT.into());
         }
         if import {
             for section in [Target::User, Target::Memory] {
-                let destination = path.join(section.file());
+                let destination = root.path.join(section.file());
                 if metadata(&destination)?.is_none() {
                     if let Some(old) = read(&self.legacy.join(section.file()))? {
                         save(&destination, None, &old)?;
@@ -270,13 +247,7 @@ impl Store {
             prefs.imported = true;
             write_app_json(&self.preferences, &prefs).map_err(|_| FAILED)?;
         }
-        if let Some(id) = id {
-            for name in ["sessions", id] {
-                path.push(name);
-                directory(&path, writing)?;
-            }
-        }
-        Ok(path.join(target.file()))
+        Ok(root.path.join(target.file()))
     }
 }
 
@@ -314,6 +285,17 @@ pub(super) fn set_memory_root(state: State<'_, AppState>, path: Option<PathBuf>)
     state.memory.set(&notes, path)
 }
 
+// Reject older clients before any file access. Ignoring a session ID could
+// disclose shared facts to a stale caller or promote private facts to all chats.
+fn require_shared_memory(session: Option<&str>) -> Result<()> {
+    if session.is_some() {
+        return Err(
+            "Память отдельных сеансов больше не поддерживается. Откройте общую память.".into(),
+        );
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(super) fn read_memory(
     state: State<'_, AppState>,
@@ -321,10 +303,11 @@ pub(super) fn read_memory(
     session: Option<String>,
     root: Option<PathBuf>,
 ) -> Result<String> {
+    require_shared_memory(session.as_deref())?;
     let notes = state.notes_root.lock().map_err(|_| FAILED)?;
     let path = state
         .memory
-        .document(&notes, root.as_deref(), session.as_deref(), target, false)?;
+        .document(&notes, root.as_deref(), target, false)?;
     Ok(read(&path)?.unwrap_or_default())
 }
 
@@ -337,15 +320,12 @@ pub(super) fn write_memory(
     session: Option<String>,
     root: Option<PathBuf>,
 ) -> Result<()> {
+    require_shared_memory(session.as_deref())?;
     target.validate(&content)?;
     let notes = state.notes_root.lock().map_err(|_| FAILED)?;
-    let path = state.memory.document(
-        &notes,
-        root.as_deref(),
-        session.as_deref(),
-        target,
-        previous.is_empty(),
-    )?;
+    let path = state
+        .memory
+        .document(&notes, root.as_deref(), target, previous.is_empty())?;
     save(&path, Some(&previous), &content)
 }
 
