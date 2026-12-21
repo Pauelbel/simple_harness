@@ -36,6 +36,12 @@ function instructions(systemPrompt: string, instruction?: string) {
   return instruction ? systemPrompt + '\n\nПользователь выбрал инструкцию для этой задачи.\n' + instruction : systemPrompt
 }
 
+function memoryStatus(notice:string, error:string) {
+  if (error) return 'Запись не удалась. Не подтверждай сохранение. Пользователь видит ошибку приложения.'
+  if (notice) return 'Приложение уже проверило запись. ' + notice + '. Учитывай только фактическое содержимое памяти.'
+  return 'Приложение не подтвердило запись. Не сообщай, что сведения сохранены, изменены или будут доступны позже. Отвечай по сути текущего сообщения.'
+}
+
 export function createDialogues(skills: Skills, library: ModelLibrary, memory: Memory) {
   const placeholder = blank('')
   let projects = $state<Project[]>([])
@@ -202,10 +208,16 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory: M
     const history = chat.messages.slice()
     try {
       const before = chat.summary
-      const system = instructions(systemPrompt,skill?.body)
+      const state = await memory.prepare(prompt, history, controller.signal)
+      let notice = state.notice
+      if (state.analysis?.beforeReply) {
+        inputs.set(chat.id,{units:0, compacted:false, notice:'Проверяю память…'})
+        const updated = await memory.observe(profile, state.analysis, controller.signal)
+        if (updated) notice = 'Память обновлена'
+        inputs.delete(chat.id)
+      } else analysis = state.analysis
+      const system = instructions(systemPrompt,skill?.body) + '\n\n' + memoryStatus(notice,memory.error)
       const mandatory = inputUnits([{role:'system',content:system},{role:'user',content:prompt || 'Опиши изображение.'}],images.length)
-      const {notice, analysis:pending} = await memory.prepare(prompt, history)
-      analysis = pending
       if (notice && folder === generation) inputs.set(chat.id,{units:mandatory, compacted:false, notice})
       controller.signal.throwIfAborted()
       const facts = memory.context(prompt, Math.min(budget.memoryLimit,budget.maximum-mandatory-estimate(memoryPreamble)-2))
@@ -252,10 +264,12 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory: M
     } finally {
       running.delete(chat.id)
       if (save() && completed && folder === generation && analysis) {
-        const last = inputs.get(chat.id)
-        void memory.observe(profile, history, analysis).then(updated => {
-          if (updated && last && inputs.get(chat.id) === last) {
-            inputs.set(chat.id, {...last, notice:'Память обновлена'})
+        const last = inputs.get(chat.id)!
+        const pending = {...last, notice:last.notice || 'Проверяю память…'}
+        inputs.set(chat.id,pending)
+        void memory.observe(profile, analysis).then(updated => {
+          if (inputs.get(chat.id) === pending) {
+            inputs.set(chat.id, updated ? {...last, notice:'Память обновлена'} : last)
           }
         })
       }
@@ -275,7 +289,8 @@ export function createDialogues(skills: Skills, library: ModelLibrary, memory: M
       const last = inputs.get(active.id)
       const skill = skills.resolve(active.skill,active.draft.trim())
       const units = displayedUnits({history:active.messages, summary:active.summary,
-        instructions:instructions(systemPrompt,skill?.body), prompt:active.draft.trim(), budget, images:active.images.length,
+        instructions:instructions(systemPrompt,skill?.body) + '\n\n' + memoryStatus('',memory.error),
+        prompt:active.draft.trim(), budget, images:active.images.length,
         memory:memory.context(active.draft, budget.memoryLimit)})
       const hasDraft = !!active.draft || active.images.length > 0
       return {budget, known:false, attachments:active.images.length,

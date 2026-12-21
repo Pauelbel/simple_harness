@@ -161,6 +161,107 @@ test('late model extraction respects a manual correction, even across a chat swi
   assert.equal(await page.evaluate(() => localStorage.getItem('simple-harness.memory.memory')), 'Редактор — Emacs')
 })
 
+async function pendingJournalEdit(t, {failWrite = false, conflict = false} = {}) {
+  const server = await preview({preview:{host:'127.0.0.1',port:0}})
+  t.after(() => server.close())
+  const browser = await chromium.launch({channel:'msedge'})
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:900,height:600}})
+  page.setDefaultTimeout(5000)
+  const previous = 'Тираж журнала — 500 экземпляров, обложка матовая, формат A4.'
+  const updated = 'Тираж журнала — 750 экземпляров, обложка матовая, формат A4.'
+  const prompt = failWrite ? 'У нас тираж журнала — 750 экземпляров.' : 'Тираж журнала — 750 экземпляров.'
+  const key = 'simple-harness.memory.memory'
+  await page.addInitScript(({key, previous, failWrite}) => {
+    localStorage.setItem('simple-harness.model.v1', JSON.stringify({server:'http://127.0.0.1:11434',model:'test'}))
+    localStorage.setItem(key, previous)
+    if (!failWrite) return
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function(id, value) {
+      if (id === key) {
+        window.rejectedWrite = value
+        throw new DOMException('Нет места для записи', 'QuotaExceededError')
+      }
+      return write.call(this, id, value)
+    }
+  }, {key, previous, failWrite})
+  const turns = []
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(release)
+  const isAnalysis = req => req.url().endsWith('/__msa-dev/models') &&
+    req.postDataJSON().messages?.[0].content.startsWith('Extract ')
+  const checks = []
+  await page.route('**/__msa-dev/models', async route => {
+    if (isAnalysis(route.request())) {
+      await held
+      checks.push(route.request().postDataJSON().messages[0].content)
+      if (conflict && checks.length === 1) {
+        const content = JSON.stringify({facts:[{target:'memory',text:prompt,evidence:prompt}]})
+        return route.fulfill({json:{data:{content}}})
+      }
+      const edits = [{from:'500 экземпляров', to:'750 экземпляров'}]
+      const content = JSON.stringify({facts:[{target:'memory', previous, edits, evidence:prompt}]})
+      return route.fulfill({json:{data:{content}}})
+    }
+    turns.push(route.request().postDataJSON().messages)
+    return route.fulfill({json:{data:{content:'Ответ ' + turns.length}}})
+  })
+  await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
+  const notice = page.getByText('Память обновлена',{exact:true})
+  const stored = () => page.evaluate(key => localStorage.getItem(key), key)
+  async function sendInNewChat(text) {
+    await page.getByRole('button',{name:'Новый сеанс',exact:true}).click()
+    const input = page.getByRole('textbox',{name:'Сообщение',exact:true})
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  const [request] = await Promise.all([page.waitForRequest(isAnalysis), sendInNewChat(prompt)])
+  const data = JSON.parse(request.postDataJSON().messages.at(-1).content)
+  assert.equal(data.message, prompt)
+  assert.deepEqual(data.memory, [previous])
+  assert.equal(await stored(), previous)
+  assert.equal(await notice.count(), 0)
+  release()
+  return {page, notice, stored, previous, updated, sendInNewChat, turns, checks}
+}
+
+test('a journal correction in a fresh chat preserves other details and confirms the saved edit', async t => {
+  const {page, notice, stored, updated, sendInNewChat, turns} = await pendingJournalEdit(t)
+  await notice.waitFor()
+  assert.equal(await stored(), updated)
+  await page.getByText('Ответ 1',{exact:true}).waitFor()
+  assert.ok(turns[0][0].content.includes(updated))
+  assert.doesNotMatch(turns[0][0].content,/500 экземпляров/)
+  const question = 'Что известно о журнале?'
+  await sendInNewChat(question)
+  await page.getByText('Ответ 2',{exact:true}).waitFor()
+  const [system, ...messages] = turns[1]
+  assert.deepEqual(messages, [{role:'user', content:question}])
+  assert.equal(system.role, 'system')
+  assert.equal(system.content.split(updated).length, 2)
+  assert.doesNotMatch(system.content, /500 экземпляров/)
+})
+
+test('a rejected journal correction keeps the old entry without a success notice', async t => {
+  const {page, notice, stored, previous, updated, turns} = await pendingJournalEdit(t, {failWrite:true})
+  await page.waitForFunction(() => window.rejectedWrite)
+  assert.equal(await page.evaluate(() => window.rejectedWrite), updated)
+  assert.equal(await stored(), previous)
+  assert.equal(await notice.count(), 0)
+  await page.getByText(/Память не обновилась/).waitFor()
+  await page.getByText('Ответ 1',{exact:true}).waitFor()
+  assert.match(turns[0][0].content,/запись не удалась/i)
+})
+
+test('a proposed second version is checked again before the app commits a replacement', async t => {
+  const {notice, stored, updated, checks} = await pendingJournalEdit(t, {conflict:true})
+  await notice.waitFor()
+  assert.equal(checks.length,2)
+  assert.notEqual(checks[0],checks[1])
+  assert.equal(await stored(),updated)
+})
+
 test('one memory crosses chats and projects while transcripts stay separate and failed saves can be retried', async t => {
   const server = await preview({preview:{host:'127.0.0.1',port:0}})
   t.after(() => server.close())

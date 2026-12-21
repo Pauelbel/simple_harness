@@ -220,11 +220,17 @@ test('a completed reply follows the end unless the reader has scrolled up', asyn
   const log = page.getByRole('log',{name:'Сообщения чата'})
   const distance = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)
   const held = []
-  await page.route('**/__msa-dev/models', route => held.push(route))
+  await page.route('**/__msa-dev/models', route => {
+    const {messages} = route.request().postDataJSON()
+    if (messages[0].content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{}'}}})
+    held.push(route)
+  })
   for (const scrollBack of [true, false]) {
     const prompt = scrollBack ? 'Первый запрос' : 'Второй запрос'
     await input.fill(prompt)
-    await Promise.all([page.waitForRequest('**/__msa-dev/models'), input.press('Enter')])
+    const reply = page.waitForRequest(request => request.url().endsWith('/__msa-dev/models') &&
+      request.postDataJSON().messages.at(-1).content === prompt)
+    await Promise.all([reply, input.press('Enter')])
     await page.locator('.answer[aria-busy=true]').waitFor()
     assert.equal(await page.getByRole('button', {name:'Остановить ответ'}).locator('svg').count(), 1)
     const [chat] = await saved()

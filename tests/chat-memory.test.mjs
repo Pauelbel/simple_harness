@@ -46,7 +46,61 @@ test('one profile tracks independent name, address, tone, style and agreements',
     assert.deepEqual(localFacts(prompt,records), [], prompt)
   }
   assert.ok(shouldAnalyze('В нашей команде мы перешли на Zed', []))
-  assert.ok(!shouldAnalyze('Сделай мне таблицу', []))
+  assert.deepEqual(parseFacts('{"facts":[]}', 'Сделай мне таблицу'), [])
+})
+
+test('ordinary statements are eligible regardless of topic, person and language', () => {
+  for (const message of ['Период хранения — 35 суток.', 'Backups run nightly.', 'Переговорная 302', 'Подписка стала семейной.']) {
+    assert.ok(shouldAnalyze(message, []), message)
+  }
+  for (const message of ['Какой срок?', 'Не сохраняй: тариф синий', 'Может, позже', 'Привет!', 'Только здесь зови меня доктором']) {
+    assert.ok(!shouldAnalyze(message, []), message)
+  }
+  const prompt = 'Запомни: период хранения — 10 суток.'
+  const records = {user:[], memory:['Период хранения — 35 суток на двух дисках']}
+  assert.deepEqual(memoryPlan(prompt, records), {facts:[], remaining:prompt})
+})
+
+test('patches change only the supplied values and preserve all other details', () => {
+  const previous = 'Кружок робототехники в корпусе А, аудитория 204, с 16:00 до 19:00.'
+  const selected = {user:[],memory:[previous]}
+  const message = 'Кружок робототехники в корпусе Б, аудитория 307.'
+  const edits = [{from:'204', to:'307'}, {from:'А', to:'Б'}]
+  const fact = {target:'memory', previous, edits, evidence:message}
+  assert.deepEqual(parseFacts(JSON.stringify(fact), message, selected), [
+    {target:'memory', previous, text:'Кружок робототехники в корпусе Б, аудитория 307, с 16:00 до 19:00.'}
+  ])
+  for (const invalid of [
+    {...fact,previous:'Устаревший текст'}, {...fact,edits:[...edits,edits[0]]},
+    {...fact,edits:[{from:'204',to:'105'}]}, {...fact,edits:[{from:'204, с 16:00 до 19:00',to:'307'}]},
+    {...fact, edits:undefined, text:message}, {...fact,previous:'',text:message},
+  ]) {
+    assert.throws(() => parseFacts(JSON.stringify(invalid),message,selected), /правк|измен|уточн/i)
+  }
+})
+
+test('an attempted addition on the same subject must be reconciled, even across sections', () => {
+  const selected = {user:['Тариф семейный, шесть мест'],memory:[]}
+  const message = 'Тариф индивидуальный.'
+  const fact = {target:'memory',text:message,evidence:message}
+  assert.throws(() => parseFacts(JSON.stringify(fact), message, selected), /правк|измен|уточн/i)
+  assert.deepEqual(parseFacts(JSON.stringify({...fact,text:selected.user[0], evidence:'Тариф'}),message,selected), [])
+})
+
+test('a matching value alone cannot authorize an unrelated change or erase adjacent facts', () => {
+  const check = (previous,message,from,to) => parseFacts(JSON.stringify({
+    target:'memory', previous, evidence:message, edits:[{from,to}],
+  }),message,{user:[],memory:[previous]})
+  assert.throws(() => check('Доставка к 17:00','Поезд отправляется в 19:00.','17:00','19:00'))
+  assert.throws(() => check('Плотность 80 г, бумага белая','Плотность 90 г.','80 г, бумага белая','90 г'))
+  assert.throws(() => check('Подписка семейная с поддержкой','Подписка базовая.','семейная с поддержкой','базовая'))
+  const previous = 'Живу в Омске и работаю удалённо'
+  assert.equal(memoryPlan('Живу в Казани.',{user:[previous],memory:[]}).remaining,'Живу в Казани.')
+  assert.deepEqual(localFacts('Живу в Казани.',{user:['Живу в Омске'],memory:[]}),
+    [{target:'user',previous:'Живу в Омске',text:'Живу в Казани.'}])
+  const deletion = {target:'user',text:'',previous,evidence:'в'}
+  assert.deepEqual(parseFacts(JSON.stringify(deletion),'Забудь про обед в школе'),[])
+  assert.deepEqual(parseFacts(JSON.stringify({...deletion,evidence:'в школе'}),'Забудь про обед в школе'),[])
 })
 
 test('context prioritizes address and matching facts while respecting the byte limit', () => {

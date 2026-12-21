@@ -7,6 +7,10 @@ const require = createRequire(new URL('../../apps/package.json', import.meta.url
 const { chromium } = require('playwright-core')
 const { preview } = await import(pathToFileURL(require.resolve('vite')).href)
 
+function extractionInput(messages) {
+  if (messages?.[0]?.content.startsWith('Extract ')) return JSON.parse(messages.at(-1).content)
+}
+
 async function seedChat(page) {
   await page.addInitScript(() => {
     const key = 'simple-harness.dialogues.v1'
@@ -31,8 +35,9 @@ test('built-in chat, skills, scoped conversation and separate reasoning at 900×
   await page.route('**/__msa-dev/models', route => {
     const {action, messages} = route.request().postDataJSON()
     if (action === 'list') return route.fulfill({json:{data:['small','large']}})
-    if (messages[0].content.startsWith('Extract ')) {
-      const { message } = JSON.parse(messages.at(-1).content)
+    const analysis = extractionInput(messages)
+    if (analysis) {
+      const { message } = analysis
       observations.push(message)
       const fact = {
         'Меня зовут Павел': {text:'Меня зовут Павел'},
@@ -127,7 +132,7 @@ test('the saved system prompt applies to all chats alongside skills and shared m
   const turns = [], analyses = []
   await page.route('**/__msa-dev/models', route => {
     const {messages} = route.request().postDataJSON()
-    const extracting = messages[0].content.startsWith('Extract ')
+    const extracting = extractionInput(messages)
     if (extracting) analyses.push(messages)
     else turns.push(messages)
     return route.fulfill({json:{data:{content:extracting ? '{}' : 'Ответ'}}})
@@ -163,6 +168,7 @@ test('the saved system prompt applies to all chats alongside skills and shared m
   const custom = 'Пиши кратко.\nПриводи примеры на Rust.'
   await editor.fill(custom)
   assert.deepEqual(await send('Продолжим'), initial)
+  assert.deepEqual(analyses, [])
   await button('Настройки').click()
   assert.equal(await editor.inputValue(), custom)
   await button('Сохранить').click()
@@ -176,7 +182,11 @@ test('the saved system prompt applies to all chats alongside skills and shared m
   assert.match(edited.content, /Исправь орфографию/)
   await button('Новый сеанс').click()
   assert.ok((await send('Привет')).content.startsWith(custom))
-  assert.deepEqual(analyses, [])
+  for (const messages of analyses) {
+    assert.equal(extractionInput(messages).message, 'Проверь этот текст')
+    assert.ok(!messages[0].content.includes(custom))
+    assert.doesNotMatch(messages[0].content, /Исправь орфографию/)
+  }
   await page.reload()
   await button('Настройки').click()
   assert.equal(await editor.inputValue(), custom)
@@ -326,7 +336,7 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   const turns = [], memory = []
   await page.route('**/__msa-dev/models', route => {
     const body = route.request().postDataJSON()
-    const extracting = body.messages[0].content.startsWith('Extract ')
+    const extracting = extractionInput(body.messages)
     if (extracting) memory.push(body)
     else turns.push(body)
     return route.fulfill({json:{data:{content:extracting ? '{}' : 'Ответ'}}})
@@ -366,13 +376,13 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   await selector.selectOption({label:'Средняя'})
   await send('Ещё один пример', 0.7)
   await selector.selectOption({label:'Высокая'})
-  await send('В команде мы перешли на Zed', 1)
+  const work = 'В команде мы перешли на Zed'
+  const analyzed = page.waitForResponse(response => response.url().endsWith('/__msa-dev/models') &&
+    extractionInput(response.request().postDataJSON().messages)?.message === work)
+  await Promise.all([analyzed, send(work, 1)])
   await button('Новый сеанс').click()
   assert.equal(await level(), 'Как у модели')
   await send('Другой диалог')
-  assert.equal(memory.length, 1)
-  assert.equal(JSON.parse(memory[0].messages.at(-1).content).message, 'В команде мы перешли на Zed')
-  assert.ok(memory.every(body => !Object.hasOwn(body,'temperature')))
   await button('Старый диалог').click()
   await page.reload()
   assert.equal(await level(), 'Высокая')
@@ -387,6 +397,11 @@ test('chat temperature follows the dialogue, including old chats, and never affe
   assert.equal(await level(), 'Как у модели')
   await send('Без параметра')
   assert.equal(turns.length,6)
+  const prompts = memory.map(body => extractionInput(body.messages).message)
+  const eligible = ['Старый диалог', 'Ещё один пример', work, 'Другой диалог', 'Без параметра']
+  assert.equal(prompts.filter(prompt => prompt === work).length, 1)
+  for (const prompt of prompts) assert.ok(eligible.includes(prompt), prompt)
+  assert.ok(memory.every(body => !Object.hasOwn(body,'temperature')))
 })
 
 test('common memory edits survive reload and reach the model without copying unrelated chat text', async t => {
@@ -398,7 +413,9 @@ test('common memory edits survive reload and reach the model without copying unr
   page.setDefaultTimeout(5000)
   const turns = []
   await page.route('**/__msa-dev/models', route => {
-    turns.push(route.request().postDataJSON().messages)
+    const {messages} = route.request().postDataJSON()
+    if (extractionInput(messages)) return route.fulfill({json:{data:{content:'{}'}}})
+    turns.push(messages)
     return route.fulfill({json:{data:{content:'Ответ'}}})
   })
   await page.addInitScript(() => {
@@ -462,11 +479,12 @@ test('saved models switch in chat and report only confirmed responses per server
   await page.route('**/__msa-dev/models', route => {
     const data = route.request().postDataJSON()
     if (data.action === 'list') return route.fulfill({json:{data:['another']}})
+    if (extractionInput(data.messages)) return route.fulfill({json:{data:{content:'{}'}}})
     requests.push(data)
     if (data.action === 'probe') return failure
       ? route.fulfill({status:failure.status,json:{error:failure.message}})
       : route.fulfill({json:{data:'ОК'}})
-    return route.fulfill({json:{data:{content:data.messages[0].content.startsWith('Extract ') ? '{}' : 'На связи'}}})
+    return route.fulfill({json:{data:{content:'На связи'}}})
   })
   await page.addInitScript(() => {
     const key = 'simple-harness.model.v1'
@@ -553,7 +571,7 @@ test('reply progress starts closed, opens before the first token and resets on t
   const held = []
   await page.route('**/__msa-dev/models', route => {
     const {messages} = route.request().postDataJSON()
-    if (messages[0].content.startsWith('Extract ')) return route.fulfill({json:{data:{content:'{}'}}})
+    if (extractionInput(messages)) return route.fulfill({json:{data:{content:'{}'}}})
     held.push(route)
   })
   await seedChat(page)
@@ -563,7 +581,9 @@ test('reply progress starts closed, opens before the first token and resets on t
   const summary = live.locator('summary')
   for (const prompt of ['Первый вопрос', 'Второй вопрос']) {
     await input.fill(prompt)
-    await Promise.all([page.waitForRequest('**/__msa-dev/models'), input.press('Enter')])
+    const reply = page.waitForRequest(request => request.url().endsWith('/__msa-dev/models') &&
+      request.postDataJSON().messages.at(-1).content === prompt)
+    await Promise.all([reply, input.press('Enter')])
     await live.waitFor()
     assert.equal(await summary.count(),1)
     assert.equal(await summary.innerText(),'Готовлю ответ…')

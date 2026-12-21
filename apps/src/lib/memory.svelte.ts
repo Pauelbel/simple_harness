@@ -3,6 +3,7 @@ import { fingerprintText } from '../../../plugins/memory/memory'
 import { reply, type Message, type Profile } from './model'
 import {
   factKey, indexMemory, instruction, isExplicit, memoryPlan, parseFacts, recentContext, selectMemory, shouldAnalyze, unsafe,
+  MemoryConflict, related, reviewInstruction,
   type Fact,
 } from './memory-facts'
 
@@ -11,7 +12,7 @@ export const sections = [
   { id: 'memory', name: 'Договорённости', limit: 16000, hint: 'Рабочая среда и постоянные договорённости' },
 ] as const
 export type Target = typeof sections[number]['id']
-export type MemoryAnalysis = { prompt: string; version: number }
+export type MemoryAnalysis = { prompt: string; version: number; context: Message[]; beforeReply: boolean }
 export type MemoryRoot = { path: string; custom: boolean }
 export async function getMemoryRoot(): Promise<MemoryRoot> {
   return isTauri() ? invoke('get_memory_root') : {path: 'Документы/Simple Harness/notes/.memory', custom:false}
@@ -27,6 +28,7 @@ export function createMemory() {
   let analyzing = $state(0)
   let revision = 0
   let pending = Promise.resolve()
+  const analyses = new Set<Promise<boolean>>()
   const entries = (id: Target) => docs[id].split(/\r?\n(?:§|[ \t]*)\r?\n/u).map(s => s.trim()).filter(Boolean)
 
   // Serialize disk access, not network requests. A late analysis cannot replace a manual edit.
@@ -91,7 +93,6 @@ export function createMemory() {
     else items.splice(index, 1)
     const content = items.join('\n\n')
     saving = true
-    revision++
     try {
       if (isTauri()) await invoke('write_memory', {target, root, previous:docs[target], content})
       else {
@@ -99,6 +100,7 @@ export function createMemory() {
         localStorage.setItem(key(target), content)
       }
       docs[target] = content
+      revision++
       error = ''
       return true
     } finally { saving = false }
@@ -122,9 +124,20 @@ export function createMemory() {
     return updated
   }
 
-  function prepare(prompt: string, history: readonly Message[]) {
+  async function prepare(prompt: string, history: readonly Message[], signal: AbortSignal) {
+    // Let a correction finish before a follow-up (including one in another chat)
+    // reads the shared memory. Manual edits never wait for the model.
+    if (analyses.size && !signal.aborted) {
+      let stopWaiting: () => void
+      const stopped = new Promise<void>(resolve => { stopWaiting = resolve })
+      signal.addEventListener('abort',stopWaiting!,{once:true})
+      try { await Promise.race([Promise.all(analyses),stopped]) }
+      finally { signal.removeEventListener('abort',stopWaiting!) }
+    }
+    signal.throwIfAborted()
     return enqueue(async () => {
       await load()
+      signal.throwIfAborted()
       let notice = ''
       if (!loaded) return {notice}
       const {facts, remaining} = memoryPlan(prompt, records, recentContext(history.slice(-2)).at(-1)?.content)
@@ -139,25 +152,41 @@ export function createMemory() {
         error = 'Не удалось выделить безопасную запись. Уточните просьбу или откройте «Память».'
         return {notice}
       }
-      const analysis = remaining ? {prompt:remaining, version:revision} : undefined
+      const context = recentContext(history)
+      const analysis = shouldAnalyze(remaining,context)
+        ? {prompt:remaining, version:revision, context, beforeReply:isExplicit(remaining) || related(remaining,records)}
+        : undefined
       return {notice, analysis}
     })
   }
 
-  async function observe(profile: Profile, history: readonly Message[], {prompt, version}: MemoryAnalysis) {
-    const context = recentContext(history)
-    if (!loaded || version !== revision || !shouldAnalyze(prompt, context)) return false
+  async function extract(profile: Profile, {prompt, version, context}: MemoryAnalysis, signal?: AbortSignal) {
+    if (!loaded || version !== revision) return false
     const {selected} = selectMemory(index, prompt, 6000)
     const data = {message:prompt, context, ...selected}
+    const request = async (review:boolean) => {
+      const {content} = await reply(profile, [
+        {role:'system', content:review ? instruction + ' ' + reviewInstruction : instruction},
+        {role:'user', content:JSON.stringify(data)},
+      ], signal ? {signal, runId:crypto.randomUUID(), onUpdate:()=>{}} : {})
+      signal?.throwIfAborted()
+      if (revision !== version) return []
+      return parseFacts(content, prompt, selected, review, context)
+    }
     analyzing++
     try {
-      const {content} = await reply(profile, [
-        {role:'system', content:instruction},
-        {role:'user', content:JSON.stringify(data)},
-      ])
+      let proposal: Fact[]
+      try {
+        proposal = await request(false)
+      } catch (reason) {
+        if (!(reason instanceof MemoryConflict)) throw reason
+        proposal = await request(true)
+        if (!proposal.length) throw reason
+      }
       return await enqueue(async () => {
+        signal?.throwIfAborted()
         if (revision !== version) return false
-        const facts = parseFacts(content, prompt).filter(({target, previous, text}) => {
+        const facts = proposal.filter(({target, previous, text}) => {
           if (previous && !selected[target].includes(previous)) return false
           // Identity and forms of address are managed by explicit user requests.
           const protectedKey = (value:string) => ['name','address'].includes(factKey(value) ?? '')
@@ -166,12 +195,23 @@ export function createMemory() {
         if (!facts.length && isExplicit(prompt)) {
           throw Error('Уточните, какую запись изменить, или откройте «Память».')
         }
-        return apply(facts)
+        try {
+          return await apply(facts)
+        } catch (reason) {
+          reportFailure(reason)
+          return false
+        }
       })
     } catch (reason) {
-      if (version === revision || loaded && isExplicit(prompt)) reportFailure(reason)
+      if (!signal?.aborted && version === revision) reportFailure(reason)
       return false
     } finally { analyzing-- }
+  }
+
+  function observe(profile: Profile, analysis: MemoryAnalysis, signal?: AbortSignal) {
+    const task = extract(profile, analysis, signal)
+    analyses.add(task)
+    return task.finally(() => analyses.delete(task))
   }
 
   return {
