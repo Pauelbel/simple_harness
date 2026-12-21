@@ -454,7 +454,7 @@ async function checkCredentials() {
     assert.equal(await page.evaluate(value => JSON.stringify(localStorage).includes(value),fixtureKey), false)
     await stop()
     await start()
-    await page.getByLabel('Температура', {exact:true}).selectOption({label:'Средний'})
+    await page.getByLabel('Температура', {exact:true}).selectOption({label:'Средняя'})
     await page.getByRole('textbox', {name:'Сообщение'}).fill('Проверка авторизации')
     await button(page,'Отправить').click()
     await page.locator('.answer').getByText('Готово',{exact:true}).waitFor()
@@ -486,8 +486,8 @@ async function checkCredentials() {
 
 async function checkTemperature() {
   const level = page.getByRole('combobox',{name:'Температура',exact:true})
-  assert.equal(await level.locator('option:checked').textContent(), 'Отключить')
-  for (const [label, expected] of [['Низкий',0.2], ['Средний',0.7], ['Высокий',1], ['Отключить',undefined]]) {
+  assert.equal(await level.locator('option:checked').textContent(), 'Как у модели')
+  for (const [label, expected] of [['Низкая',0.2], ['Средняя',0.7], ['Высокая',1], ['Как у модели',undefined]]) {
     await level.selectOption({label})
     const prompt = 'Температура ' + label
     await page.getByRole('textbox',{name:'Сообщение'}).fill(prompt)
@@ -512,7 +512,7 @@ async function checkWorkspace() {
   await page.getByText('Изображение получено', { exact: true }).waitFor()
   assert.ok(requests.some(turn => turn.at(-1).content?.[1]?.image_url?.url === 'data:image/png;base64,' + icon.toString('base64')))
   await button(page, 'Новый сеанс').click()
-  await page.getByLabel('Температура',{exact:true}).selectOption({label:'Высокий'})
+  await page.getByLabel('Температура',{exact:true}).selectOption({label:'Высокая'})
   await page.getByRole('textbox', { name: 'Сообщение' }).fill('Меня зовут Павел')
   await button(page, 'Отправить').click()
   await page.getByText('Рад знакомству!', { exact: true }).waitFor()

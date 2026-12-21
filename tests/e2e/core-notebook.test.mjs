@@ -37,10 +37,20 @@ test('offline notebook creates, searches and opens a note at 900px', async t => 
   await page.getByRole('textbox', { name: 'Имя заметки' }).fill('Проверка ядра')
   await page.getByRole('textbox', { name: 'Имя заметки' }).press('Enter')
   await page.getByRole('heading', { name: 'Проверка ядра', level: 2 }).waitFor()
+  await page.locator('.editor-shell .ProseMirror h1').click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' приложения')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('Тестовый абзац')
+  await page.keyboard.press('Control+s')
+  const result = page.locator('.note-card', { hasText: 'Проверка ядра приложения' })
+  await result.waitFor()
   await page.getByRole('button', { name: 'Поиск заметок', exact: true }).click()
   const search = page.getByRole('textbox', { name: 'Поиск заметок' })
   await search.fill('ядра')
   assert.equal(await page.locator('.note-card').count(), 1)
+  await search.fill('тестовый абзац')
+  await result.waitFor()
   await search.press('Escape')
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Поиск заметок')
   const buttons = await page.getByRole('navigation', { name: 'Разделы приложения' }).getByRole('button').all()
@@ -65,20 +75,23 @@ async function externalNotebook(t, theme = 'dark') {
   await page.goto(origin)
   // Only replace notebook IPC after the browser app has started. Files stay in this page.
   await page.evaluate(() => {
-    window.disk = { folders: ['Проект'], files: { 'Проект/План.md': '# План\n\nИсходный текст' }, writes: [] }
+    window.disk = { folders: ['Проект'], files: { 'Проект/План.md': '# План\n\nИсходный текст' }, writes: [], scans: 0 }
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       const { folders, files, writes } = window.disk
       if (cmd === 'get_notes_root') return 'fixture'
-      if (cmd === 'list_library') return {
-        folders: [...folders],
-        notes: Object.keys(files).map(path => ({ path, title: path.split('/').pop().slice(0, -3), excerpt: '' })),
+      if (cmd === 'list_library') {
+        window.disk.scans++
+        return {
+          folders: [...folders],
+          notes: Object.keys(files).map(path => ({ path, title: path.split('/').pop().slice(0, -3), excerpt: '' })),
+        }
       }
       if (cmd === 'read_note' && args.path in files) return files[args.path]
       if (cmd === 'save_note') {
         writes.push(args)
         if (files[args.path] !== args.expected) throw 'Заметка изменена'
         files[args.path] = args.content
-        return
+        return { path: args.path, title: args.content.match(/^# (.*)$/m)?.[1], excerpt: args.content.split('\n\n')[1] }
       }
       if (cmd === 'create_note') {
         const path = args.title + '.md'
@@ -97,6 +110,64 @@ async function externalNotebook(t, theme = 'dark') {
   await editor.getByText('Исходный текст').waitFor()
   return { page, editor, nav, notes }
 }
+
+test('a saved heading and paragraph update the filtered list without another scan', async t => {
+  const { page, editor } = await externalNotebook(t)
+  await page.getByRole('button', { name: 'Поиск заметок', exact: true }).click()
+  const search = page.getByRole('textbox', { name: 'Поиск заметок' })
+  await search.fill('изменение')
+  await page.getByText('Ничего не найдено').waitFor()
+  const scans = await page.evaluate(() => window.disk.scans)
+  await editor.locator('h1').click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' закупок')
+  await editor.getByText('Исходный текст').click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' изменение')
+  await page.keyboard.press('Control+s')
+  const result = page.locator('.note-card', { hasText: 'План закупок' })
+  await result.waitFor()
+  assert.equal(await search.inputValue(), 'изменение')
+  await search.fill('закупок')
+  await result.waitFor()
+  assert.equal(await page.evaluate(() => window.disk.scans), scans)
+})
+
+test('the open editor retains its scroll, selection and undo through chat and a theme change', async t => {
+  const { page, editor, nav, notes } = await externalNotebook(t)
+  await page.evaluate(() => {
+    const lines = Array.from({ length: 60 }, (_, i) => 'Строка ' + i)
+    window.disk.files['Проект/План.md'] = ['# План', ...lines].join('\n\n')
+    window.dispatchEvent(new Event('focus'))
+  })
+  const middle = editor.getByText('Строка 30', { exact: true })
+  await middle.click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText(' правка')
+  await page.keyboard.press('Shift+Home')
+  const scroll = () => page.locator('.editor-shell').evaluate(el => el.scrollTop)
+  const previous = await scroll()
+  assert.ok(previous > 0)
+  await editor.evaluate(el => { window.originalEditor = el })
+  await nav.getByRole('button', { name: 'Чат' }).click()
+  await editor.waitFor({ state: 'hidden' })
+  const input = page.getByRole('textbox', { name: 'Сообщение', exact: true })
+  await input.fill('Отдельный черновик')
+  assert.ok(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 's', ctrlKey: true, cancelable: true, bubbles: true,
+  }))))
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await page.getByRole('switch', { name: 'Тёмная тема' }).click()
+  await notes.click()
+  await editor.waitFor()
+  assert.ok(await editor.evaluate(el => el === window.originalEditor))
+  assert.ok(Math.abs(await scroll() - previous) <= 1)
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Строка 30 правка')
+  await page.keyboard.press('Control+z')
+  await middle.waitFor()
+  await nav.getByRole('button', { name: 'Чат' }).click()
+  assert.equal(await input.inputValue(), 'Отдельный черновик')
+})
 
 test('focus and returning to notes refresh the tree and clean editor, including a stale delete', async t => {
   const { page, editor, nav, notes } = await externalNotebook(t)

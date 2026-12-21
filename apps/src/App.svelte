@@ -22,7 +22,7 @@
   import ExtensionSettings from './screens/ExtensionSettings.svelte'
   import PluginFrame from './extensions/PluginFrame.svelte'
   import * as release from './extensions/release-plugins'
-  import Icon from './lib/WorkspaceIcon.svelte'
+  import Icon from './lib/Icon.svelte'
   const labels = { chat: 'Чат', notes: 'Заметки', skills: 'Навыки', memory: 'Память', settings: 'Настройки' }
   type Section = keyof typeof labels | `plugin:${string}`
   const pages: (keyof typeof labels)[] = packageLab ? ['notes'] : ['chat', 'notes', 'skills', 'memory']
@@ -84,6 +84,7 @@
   let createSkill = $state(false)
   function changeSection(next: Section, startSkill = false) {
     if (settingsBusy || note?.openingNote) return
+    if (section === 'chat' && next !== 'chat' && !chat.flush()) return
     if (section === 'notes' && next !== 'notes') notebook?.leave()
     createSkill = next === 'skills' && startSkill
     if (next === 'memory' && section !== next) {
@@ -101,7 +102,7 @@
       windowError = 'Дождитесь окончания операции и повторите выход.'
       return
     }
-    if (chat.unsaved && !chat.save()) {
+    if (!chat.flush()) {
       changeSection('chat')
       await getCurrentWindow().show()
       return
@@ -163,7 +164,7 @@
 
   async function applyUpdate() {
     if (updating || busy || note?.saving || !updateReady) return
-    if (chat.unsaved && !chat.save()) {
+    if (!chat.flush()) {
       updateMessage = 'Сохраните историю чата перед обновлением'
       return
     }
@@ -195,6 +196,11 @@
       const font = localStorage.getItem('my-simple-ai.interface-font')
       if (findInterfaceFont(font) && font) interfaceFont = font
     } catch { /* use the default system font */ }
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!chat.flush()) event.preventDefault()
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('pagehide', chat.flush)
     window.addEventListener('focus', refreshMemory)
     void extensions.refresh()
     const catalogTimer = packageLab ? setInterval(() => { void extensions.refresh() }, 4 * 60 * 60 * 1000) : undefined
@@ -216,6 +222,8 @@
       updateTimer = setInterval(() => { void lookForUpdate() }, 4 * 60 * 60 * 1000)
     }).catch(() => {})
     return () => {
+      window.removeEventListener('beforeunload', beforeUnload)
+      window.removeEventListener('pagehide', chat.flush)
       window.removeEventListener('focus', refreshMemory)
       disposed = true
       clearInterval(updateTimer)

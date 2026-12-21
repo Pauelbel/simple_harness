@@ -38,6 +38,12 @@ test('settings and memory tabs fit the minimum window in both themes', async () 
   for (const theme of ['dark', 'light']) {
     const { page, button, content } = await openPage(theme)
     await button('Настройки').click()
+    const fonts = page.getByRole('combobox', {name:'Шрифт интерфейса'})
+    for (const font of await fonts.locator('option').evaluateAll(options => options.map(o=>o.value))) {
+      await fonts.selectOption(font)
+      await checkWidth(page.getByRole('navigation', {name:'Разделы приложения'}), theme + ' ' + font)
+    }
+    await fonts.selectOption('system')
     const tabs = page.getByRole('navigation', { name: 'Разделы настроек' })
     for (const name of ['Общие', 'Модели', 'Заметки']) {
       await tabs.getByRole('button', { name }).click()

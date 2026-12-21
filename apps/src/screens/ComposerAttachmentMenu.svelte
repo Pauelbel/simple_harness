@@ -36,6 +36,6 @@
   .composer-trigger:hover:enabled, .attachment-menu button:hover { background: var(--hover); }
   .composer-trigger:disabled { color: var(--muted); opacity: .5; }
   .attachment-menu { min-width: 198px; position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: var(--popover-shadow); }
-  .attachment-menu small { display:block; padding:0 10px 6px; color:var(--muted); font-size:11px; }
+  .attachment-menu small { display:block; padding:0 10px 6px; color:var(--muted); font-size:var(--caption-size); }
   .attachment-menu button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   import { probe, type Profile } from '../lib/model'
   import { modelId, statusLabels, type ModelLibrary } from '../lib/model-library.svelte'
 
@@ -23,6 +23,7 @@
       {#each library.saved as item, index (modelId(item))}
         {@const selected = modelId(item) === modelId(library.selected)}
         {@const state = library.status(item)}
+        {@const failure = library.failure(item)}
         {@const name = item.model + ' · ' + item.server}
         <div class="saved-row" class:selected>
           <button type="button" class="choose" {disabled} aria-pressed={selected}
@@ -32,12 +33,16 @@
             <span class="state" id={"saved-status-" + index} aria-live="polite" data-state={state}>{statusLabels[state]}</span>
           </button>
           <button type="button" class="button quiet" disabled={disabled || state === 'pending'}
+            aria-describedby={failure ? 'saved-error-' + index : undefined}
             aria-label={'Проверить ' + name} title="Отправить короткий запрос модели" onclick={() => test(item)}>Проверить</button>
           {#if remove}
             <button class="button quiet remove" type="button" {disabled} aria-label={'Убрать ' + name}
               title="Убрать из списка. Ключ сервера останется в Windows" onclick={() => remove?.(item)}>
               <Icon name="trash" size={15}/>
             </button>
+          {/if}
+          {#if failure}
+            <small class="failure" id={'saved-error-' + index} role="status">{failure}</small>
           {/if}
         </div>
       {/each}
@@ -52,7 +57,8 @@
   .saved-list { max-height: 128px; overflow-y: auto; scrollbar-width: thin; border: 1px solid var(--border);
     background: var(--surface-2); border-radius: var(--control-radius); }
   .settings-card .saved-list { max-height: none; }
-  .saved-row { display: flex; align-items: center; min-height: 42px; padding-right: 4px; }
+  .saved-row { display: flex; flex-wrap: wrap; align-items: center; min-height: 42px; padding-right: 4px; }
+  .failure { flex-basis: 100%; padding: 0 10px 6px 28px; color: var(--danger); }
   .saved-row + .saved-row { border-top: 1px solid var(--border); }
   .saved-row:hover { background: var(--hover); }
   .saved-row.selected { background: var(--selected); }

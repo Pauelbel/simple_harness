@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   import { title, type createDialogues, type Dialogue } from '../lib/dialogues.svelte'
 
   let { chat, adding, query = $bindable(), openChat, askDelete }: {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte'
   import { isTauri } from '@tauri-apps/api/core'
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   import PanelDivider from '../lib/PanelDivider.svelte'
   import DeleteDialog from '../lib/DeleteDialog.svelte'
   import { createDialogues, temperatures, title } from '../lib/dialogues.svelte'
@@ -104,14 +104,15 @@
       item.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
   })
-  $effect(() => {
-    if (!active || !log) return
-    const chatId = selected.id
-    const turns = selected.messages.length
-    if (waiting || turns || chatId) void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
+  let visibleChat = ''
+  $effect.pre(() => {
+    // Measure against the old transcript before the final answer replaces the preview.
+    const id = active ? selected.id : ''
+    if (id) followEnd(waiting || id !== visibleChat)
+    visibleChat = id
   })
-  function followEnd() {
-    if (active && log && log.scrollHeight - log.clientHeight - log.scrollTop < 64) {
+  function followEnd(force = false) {
+    if (force || (active && log && log.scrollHeight - log.clientHeight - log.scrollTop < 64)) {
       void tick().then(() => { if (log) log.scrollTop = log.scrollHeight })
     }
   }
@@ -172,7 +173,7 @@
 {#snippet responseHeading(model?:string,skill?:string,thought?:string)}
   {#if thought}
     <details class="response-heading">
-      <summary>{@render author(model,skill)}<span>Ход рассуждений</span></summary>
+      <summary>{@render author(model,skill)}<span><Icon name="chevron" size={14}/>Ход рассуждений</span></summary>
       <div class="reasoning">{thought}</div>
     </details>
   {:else}
@@ -193,7 +194,7 @@
             onclick={() => openChat(() => chat.select(item.id))}>{title(item)}</button>
           {#if item.id !== selected.id || tabs.length > 1}
             <button type="button" class="chat-tab-close" title="Закрыть вкладку" aria-label={'Закрыть вкладку «' + title(item) + '»'}
-              onclick={() => closeTab(item.id)}>×</button>
+              onclick={() => closeTab(item.id)}><Icon name="close" size={15}/></button>
           {/if}
         </div>
       {/each}
@@ -276,7 +277,7 @@
         {#if desktop}<div class="composer-attachment"><AttachmentMenu disabled={disabled} onFiles={addFiles}/></div>{/if}
         <textarea aria-label="Сообщение" rows="1" maxlength="24000" bind:this={input} readonly={waiting || chat.readOnly}
           placeholder={selected.images.length ? 'Подпись к изображению…' : 'Напишите сообщение…'}
-          value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => { selected.draft = e.currentTarget.value; chat.save() }}
+          value={waiting ? '' : selected.draft} onpaste={paste} oninput={e => chat.updateDraft(e.currentTarget.value)}
           onkeydown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
               e.preventDefault()
@@ -286,7 +287,7 @@
           }}></textarea>
         {#if waiting}
           <button type="button" class="send" aria-label="Остановить ответ" title="Остановить ответ"
-            onclick={() => chat.stop()} disabled={chat.pending?.stopping}>■</button>
+            onclick={() => chat.stop()} disabled={chat.pending?.stopping}><Icon name="stop" size={18}/></button>
         {:else}
           <button type="submit" class="send" disabled={!canSend} title="Отправить" aria-label="Отправить"><Icon name="send" size={19}/></button>
         {/if}
@@ -301,7 +302,7 @@
           </button>
           {#if skills.items.length}
             <label class="skill-control">
-              <Icon name="book" size={16}/><span aria-hidden="true">{skillLabel}</span><Icon name="down" size={12}/>
+              <Icon name="skills" size={16}/><span aria-hidden="true">{skillLabel}</span><Icon name="down" size={14}/>
               <select class="skill-picker" aria-label="Навык" title={'Навыки: ' + skillLabel} disabled={chat.readOnly}
                 value={chosenSkill?.id ?? (selected.skill === 'auto' ? 'auto' : '')}
                 onchange={e => { selected.skill = e.currentTarget.value; chat.save() }}>
@@ -310,7 +311,7 @@
               </select>
             </label>
           {:else}
-            <button type="button" class="skill-link" title="Создать навык" aria-label="Создать навык" onclick={onSkills}><Icon name="book" size={16}/></button>
+            <button type="button" class="skill-link" title="Создать навык" aria-label="Создать навык" onclick={onSkills}><Icon name="skills" size={16}/></button>
           {/if}
           <label class="temperature">
             <Icon name="temperature" size={16}/>
@@ -325,11 +326,14 @@
             </select>
           </label>
           {#if meter}
+            {@const amount = '≈' + meter.units.toLocaleString('ru-RU') + ' / ' + meter.budget.window.toLocaleString('ru-RU')}
+            {@const percent = Math.round(100 * meter.units / meter.budget.window)}
             <div class="context-meter" class:compressing={meter.compressing} aria-live="polite"
-              title={'Оценка входа. Резерв ответа: ' + meter.budget.reserve + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
-              <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}: ≈{meter.units.toLocaleString('ru-RU')} / {meter.budget.window.toLocaleString('ru-RU')}</span>
-              <progress aria-label="Использование окна контекста" max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
-              <span class="context-percent">{Math.round(100 * meter.units / meter.budget.window)}%</span>
+              title={'Оценка входа: ' + amount + '. Резерв ответа: ' + meter.budget.reserve.toLocaleString('ru-RU') + (meter.known ? '' : '. Фактическое окно модели не задано.')}>
+              <span>{meter.compressing ? 'Сжатие…' : meter.compacted ? 'Сжато · Контекст' : 'Контекст'}</span>
+              <progress aria-label="Использование окна контекста" aria-valuetext={amount}
+                max={meter.budget.window} value={Math.min(meter.units,meter.budget.window)}></progress>
+              <span class="context-percent">≈ {percent} %</span>
               {#if meter.attachments}<span class="context-images" title="Изображения учтены приблизительно">Вложения: {meter.attachments}</span>{/if}
             </div>
           {/if}

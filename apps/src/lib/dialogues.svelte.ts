@@ -21,10 +21,10 @@ export type Dialogue = {
 }
 
 export const temperatures = [
-  { label: 'Отключить', value: undefined },
-  { label: 'Низкий', value: 0.2 },
-  { label: 'Средний', value: 0.7 },
-  { label: 'Высокий', value: 1 },
+  { label: 'Как у модели', value: undefined },
+  { label: 'Низкая', value: 0.2 },
+  { label: 'Средняя', value: 0.7 },
+  { label: 'Высокая', value: 1 },
 ]
 const blank = (projectId: string): Dialogue => ({
   id: crypto.randomUUID(), projectId, messages: [], draft: '', images: [], skill: 'auto',
@@ -61,6 +61,7 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
   let current = $state('')
   let error = $state('')
   let unsaved = $state(false)
+  let draftTimer: ReturnType<typeof setTimeout> | undefined
   let readOnly = false
   type Turn = { id:string; user:Entry; preview?:Answer; stopping?:boolean; compressing?:boolean; compacted?:boolean; units?:number; controller:AbortController }
   const running = new SvelteMap<string, Turn>()
@@ -69,6 +70,9 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
 
   function save() {
     if (readOnly) return false
+    // Every history write includes the latest draft, even when another session finishes.
+    clearTimeout(draftTimer)
+    draftTimer = undefined
     try {
       localStorage.setItem(historyKey, JSON.stringify({current, chats, projects}))
       unsaved = false
@@ -79,6 +83,17 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
       error = 'История не сохранена. Освободите место и повторите сохранение перед выходом.'
       return false
     }
+  }
+
+  function updateDraft(value: string) {
+    if (readOnly || !current || running.has(current)) return
+    active.draft = value
+    clearTimeout(draftTimer)
+    draftTimer = setTimeout(save, 250)
+  }
+
+  function flush() {
+    return (draftTimer === undefined && !unsaved) || save()
   }
 
   try {
@@ -106,8 +121,9 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
 
   function select(id: string) {
     if (readOnly || !chats.some(chat => chat.id === id)) return
+    const previous = current
     current = id
-    save()
+    if (!save()) current = previous
   }
   function create(projectId = active.projectId) {
     if (readOnly || !projects.some(item=>item.id===projectId)) return
@@ -289,6 +305,6 @@ export function createDialogues(skills: Skills, library: ModelLibrary, shared: M
     get readOnly() { return readOnly },
     get unsaved() { return unsaved },
     get memoryBusy() { return shared.saving || shared.analyzing || [...memories.values()].some(m => m.saving || m.analyzing) },
-    reloadMemory, save, select, selectProject, createProject, renameProject, create, remove, send, stop,
+    reloadMemory, updateDraft, flush, save, select, selectProject, createProject, renameProject, create, remove, send, stop,
   }
 }

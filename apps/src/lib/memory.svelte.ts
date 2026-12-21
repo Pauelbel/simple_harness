@@ -49,6 +49,16 @@ export function createMemory(session?: string) {
   }
   const ready = reload()
 
+  function entrySlot(target: Target, previous: string) {
+    const items = entries(target)
+    const index = previous ? items.indexOf(previous) : items.length
+    // Reserve the entry's place so separators count exactly as they will on disk.
+    if (index >= 0) items[index] = ''
+    const limit = sections.find(s => s.id === target)!.limit
+    const capacity = limit - Array.from(items.join('\n\n')).length
+    return { items, index, capacity }
+  }
+
   async function change(target: Target, previous: string, value: string) {
     if (!loaded || saving) throw Error('Дождитесь окончания записи.')
     const text = value.trim()
@@ -57,18 +67,18 @@ export function createMemory(session?: string) {
       throw Error('Уберите из записи служебные команды, секреты и символ §.')
     }
     if (/\n[ \t]*\r?\n/u.test(text)) throw Error('Для каждого абзаца добавьте отдельную запись.')
-    const items = entries(target)
-    const index = previous ? items.indexOf(previous) : items.length
+    const { items, index, capacity } = entrySlot(target, previous)
     if (index < 0) throw Error('Эта запись уже изменилась.')
     if (text && items.some((item, i) => i !== index && fingerprintText(item) === fingerprintText(text))) {
       if (previous) throw Error('Такая запись уже есть.')
       return false
     }
-    items.splice(index, previous ? 1 : 0, ...(text ? [text] : []))
-    const content = items.join('\n\n')
-    if (Array.from(content).length > sections.find(s => s.id === target)!.limit) {
+    if (text && Array.from(text).length > capacity) {
       throw Error('В этом разделе мало места. Сократите запись или удалите устаревшие сведения.')
     }
+    if (text) items[index] = text
+    else items.splice(index, 1)
+    const content = items.join('\n\n')
     saving = true
     revision++
     try {
@@ -150,6 +160,7 @@ export function createMemory(session?: string) {
       return lines()
     },
     size: (id: Target) => Array.from(docs[id]).length,
+    capacity: (target: Target, previous: string) => entrySlot(target, previous).capacity,
     get error() { return error },
     get analyzing() { return analyzing > 0 },
     get busy() { return saving || !loaded },

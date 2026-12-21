@@ -1,4 +1,5 @@
-import '../apps/src/app.css'
+// Keep the signed packages reproducible when the desktop theme changes.
+import './package-base.css'
 import './plugin-ui.css'
 
 export type Init = {

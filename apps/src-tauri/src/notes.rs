@@ -1,7 +1,7 @@
 use crate::{
     library::{
-        checked_library_root, is_markdown, read_preview, reserved_folder, scan_library, Library,
-        NoteSummary, MEMORY_FOLDER,
+        checked_library_root, is_markdown, reserved_folder, scan_library, Library, NoteSummary,
+        MEMORY_FOLDER,
     },
     settings::{notes_root, AppState},
 };
@@ -271,7 +271,6 @@ fn rename_note_at(root: &Path, path: &str, title: &str) -> Result<(NoteSummary, 
         }
         start += line.len();
     }
-    let (_, excerpt) = read_preview(&source).unwrap_or_default();
     let mut temporary =
         tempfile::NamedTempFile::new_in(source.parent().ok_or("Недопустимый путь")?)
             .map_err(|error| error.to_string())?;
@@ -294,11 +293,7 @@ fn rename_note_at(root: &Path, path: &str, title: &str) -> Result<(NoteSummary, 
     }
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     Ok((
-        NoteSummary {
-            path: library_path(parent, &filename),
-            title: title.into(),
-            excerpt,
-        },
+        NoteSummary::from_content(library_path(parent, &filename), &content),
         content,
     ))
 }
@@ -361,11 +356,10 @@ fn create_note_at(
                 error.error.to_string()
             }
         })?;
-    Ok(NoteSummary {
-        path: library_path(folder, &filename),
-        title: title.into(),
-        excerpt: String::new(),
-    })
+    Ok(NoteSummary::from_content(
+        library_path(folder, &filename),
+        &content,
+    ))
 }
 
 #[tauri::command]
@@ -405,11 +399,16 @@ pub(super) fn save_note(
     content: String,
     expected: String,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<NoteSummary, String> {
     save_note_at(&notes_root(&state)?, &path, &content, &expected)
 }
 
-fn save_note_at(root: &Path, path: &str, content: &str, expected: &str) -> Result<(), String> {
+fn save_note_at(
+    root: &Path,
+    path: &str,
+    content: &str,
+    expected: &str,
+) -> Result<NoteSummary, String> {
     if content.len() > 16 * 1024 * 1024 {
         return Err("Заметка превышает ограничение 16 МБ".into());
     }
@@ -437,7 +436,7 @@ fn save_note_at(root: &Path, path: &str, content: &str, expected: &str) -> Resul
     temporary
         .persist(destination)
         .map_err(|error| entry_error(error.error))?;
-    Ok(())
+    Ok(NoteSummary::from_content(path.to_owned(), content))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   import type { Answer } from '../lib/model'
 
   let { preview, onGrow }: { preview?: Answer; onGrow: () => void } = $props()

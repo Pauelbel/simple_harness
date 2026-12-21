@@ -1,6 +1,10 @@
-import { saveNote } from '../lib/bridge'
+import { saveNote, type NoteSummary } from '../lib/bridge'
 
-export function createNoteDraft(readEditor: () => string | undefined, report: (error: string) => void) {
+export function createNoteDraft(
+  readEditor: () => string | undefined,
+  report: (error: string) => void,
+  onSaved: (summary: NoteSummary) => void,
+) {
   let markdown = $state('')
   let savedMarkdown = ''
   let dirty = $state(false)
@@ -63,8 +67,9 @@ export function createNoteDraft(readEditor: () => string | undefined, report: (e
     try {
       saving = true
       report('')
-      await saveNote(path, content, savedMarkdown)
+      const summary = await saveNote(path, content, savedMarkdown)
       markSaved(content)
+      onSaved(summary)
       return !dirty
     } catch (error) {
       saveFailed = markdown === content

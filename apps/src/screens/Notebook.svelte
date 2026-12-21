@@ -41,10 +41,14 @@
   let activePath = $state('')
   let editorRevision = $state(0)
   let editor: ReturnType<typeof MarkdownEditor> | undefined = $state()
+  let editorWasFocused = false
   let openingNote = $state(false)
   const draft = createNoteDraft(() => editor?.readMarkdown(), message => {
     if (message) reportFailure(message)
     else errorMessage = ''
+  }, summary => {
+    const index = notes.findIndex(note => note.path === summary.path)
+    if (index >= 0) notes[index] = summary
   })
   const saving = $derived(draft.saving)
   let noteFontSize = $state(16)
@@ -106,7 +110,9 @@
   }
 
   $effect(() => {
-    if (active) refreshNeeded = true
+    if (!active) return
+    refreshNeeded = true
+    if (editorWasFocused) untrack(() => editor?.focus())
   })
 
   // Coalesce focus changes during saves or navigation. A scan must never
@@ -447,10 +453,10 @@
 
   onMount(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
+      if (!active || !event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
       if (event.key.toLowerCase() === 's' || event.code === 'KeyS') {
         event.preventDefault()
-        if (active && !updating) void persistLatest()
+        if (!updating) void persistLatest()
         return
       }
     }
@@ -464,9 +470,10 @@
 <svelte:window onpointermove={drag.move} onpointerup={drag.finish}
   onpointercancel={drag.clear} onblur={drag.clear} onfocus={() => { if (active) refreshNeeded = true }} />
 
-{#if active}
-  <div class="notes-layout" bind:clientWidth={layoutWidth}
-    style:--note-folder-width={`${folderSize}px`} style:--note-list-width={`${listSize}px`} inert={updating}>
+{#if active || activePath}
+  <div class="notes-layout" bind:clientWidth={layoutWidth} hidden={!active} inert={!active || updating}
+    onfocusin={event => { editorWasFocused = event.target instanceof HTMLElement && event.target.isContentEditable }}
+    style:--note-folder-width={`${folderSize}px`} style:--note-list-width={`${listSize}px`}>
     <section class="folder-panel" aria-label="Папки">
       <div class="panel-heading">
         <strong>Папки</strong>

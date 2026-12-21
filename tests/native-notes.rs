@@ -48,6 +48,31 @@ fn saves_require_the_last_read_version_and_recovery_copies_never_overwrite() {
 }
 
 #[test]
+fn saved_note_summaries_match_the_next_library_scan() {
+    use super::{create_note_at, save_note_at};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("Work")).unwrap();
+    let note = create_note_at(root, "Plan", "Work", None).unwrap();
+    let mut previous = String::from("# Plan\n");
+    for text in [
+        format!(
+            "## Подзаголовок\n  Первое\t{}\r\n# Итог\r\n",
+            "я".repeat(130)
+        ),
+        String::from("Без заголовка"),
+    ] {
+        let saved = save_note_at(root, &note.path, &text, &previous).unwrap();
+        let listed = scan_library(root).unwrap().notes.pop().unwrap();
+        assert_eq!(saved.path, listed.path);
+        assert_eq!(saved.title, listed.title);
+        assert_eq!(saved.excerpt, listed.excerpt);
+        previous = text;
+    }
+}
+
+#[test]
 fn memory_files_are_not_notes_and_external_memory_folders_protect_their_parents() {
     use super::{
         checked_existing_note, create_note_at, move_folder_at, rename_folder_at, rename_note_at,

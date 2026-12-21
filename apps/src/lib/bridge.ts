@@ -48,13 +48,16 @@ function isTauri(): boolean {
   return '__TAURI_INTERNALS__' in window
 }
 
+// Match the desktop library preview: the first H1 and 120 non-heading characters.
+function demoSummary(path: string, content: string): NoteSummary {
+  const title = /^# (.*)$/m.exec(content)?.[1] ?? path.split('/').at(-1)!.replace(/\.md$/i, '')
+  const body = content.replace(/^[^\S\r\n]*#.*$/gm, '').trim().replace(/\s+/g, ' ')
+  return { path, title, excerpt: body.match(/^.{0,120}/u)?.[0] ?? '' }
+}
+
 export async function listLibrary(): Promise<Library> {
   if (isTauri()) return invoke<Library>('list_library')
-  const notes = Object.entries(demoNotes).map(([path, content]) => ({
-    path,
-    title: path.split('/').at(-1)!.replace(/\.md$/i, ''),
-    excerpt: content.replace(/[#*`>-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 90),
-  }))
+  const notes = Object.entries(demoNotes).map(([path, content]) => demoSummary(path, content))
   return { folders: [...demoFolders], notes }
 }
 
@@ -76,10 +79,11 @@ export async function readNote(path: string): Promise<string> {
   return demoNotes[path] ?? ''
 }
 
-export async function saveNote(path: string, content: string, expected: string): Promise<void> {
+export async function saveNote(path: string, content: string, expected: string): Promise<NoteSummary> {
   if (isTauri()) return invoke('save_note', { path, content, expected })
   if (demoNotes[path] !== expected) throw new Error('Заметка изменена или удалена.')
   demoNotes[path] = content
+  return demoSummary(path, content)
 }
 
 export async function deleteNote(path: string): Promise<void> {
@@ -127,7 +131,7 @@ export async function createNote(title: string, folder: string, content?: string
   const path = folder ? `${folder}/${title}.md` : `${title}.md`
   if (Object.hasOwn(demoNotes, path)) throw new Error('Заметка с таким именем уже существует')
   demoNotes[path] = content ?? `# ${title}\n`
-  return { path, title, excerpt: '' }
+  return demoSummary(path, demoNotes[path])
 }
 
 export async function updatesEnabled(): Promise<boolean> {
@@ -173,5 +177,5 @@ export async function renameNote(path: string, title: string): Promise<[NoteSumm
   const content = demoNotes[path].replace(/^# [^\r\n]*/m, () => '# ' + title)
   if (destination !== path) delete demoNotes[path]
   demoNotes[destination] = content
-  return [{ path: destination, title, excerpt: content.replace(/^# [^\r\n]*/m, '').trim().slice(0, 90) }, content]
+  return [demoSummary(destination, content), content]
 }

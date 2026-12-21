@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from '../../apps/src/lib/Icon.svelte'
+  import Icon from './Icon.svelte'
   import { imageTypes } from './chat-images'
 
   let { disabled, onFiles }: { disabled: boolean; onFiles: (files: File[]) => void } = $props()

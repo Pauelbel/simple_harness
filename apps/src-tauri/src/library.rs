@@ -34,6 +34,28 @@ pub(super) struct NoteSummary {
     pub(crate) excerpt: String,
 }
 
+impl NoteSummary {
+    fn from_preview(path: String, (heading, excerpt): (Option<String>, String)) -> Self {
+        let title = heading
+            .or_else(|| {
+                Path::new(&path)
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Без названия".into());
+        Self {
+            path,
+            title,
+            excerpt,
+        }
+    }
+
+    pub(crate) fn from_content(path: String, content: &str) -> Self {
+        Self::from_preview(path, preview(content.as_bytes()).unwrap_or_default())
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Library {
     pub(crate) folders: Vec<String>,
@@ -54,10 +76,14 @@ pub(crate) fn reserved_folder(name: &std::ffi::OsStr) -> bool {
 }
 
 pub(crate) fn read_preview(path: &Path) -> io::Result<(Option<String>, String)> {
+    preview(BufReader::new(fs::File::open(path)?))
+}
+
+fn preview(reader: impl BufRead) -> io::Result<(Option<String>, String)> {
     let mut title = None;
     let mut excerpt = String::new();
     let mut remaining = 120;
-    for line in BufReader::new(fs::File::open(path)?).lines() {
+    for line in reader.lines() {
         let line = line?;
         if title.is_none() {
             title = line.strip_prefix("# ").map(str::to_owned);
@@ -117,28 +143,14 @@ pub(crate) fn scan_library(root: &Path) -> Result<Library, String> {
             continue;
         }
         // Keep an unreadable note discoverable. Opening it reports the underlying I/O error.
-        let (heading, excerpt) = read_preview(path).unwrap_or_default();
-        let title = heading
-            .or_else(|| {
-                path.file_stem()
-                    .and_then(|value| value.to_str())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| "Без названия".into());
+        let summary = NoteSummary::from_preview(relative, read_preview(path).unwrap_or_default());
         let modified = fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
             .map(|value| value.as_secs())
             .unwrap_or(0);
-        notes.push((
-            modified,
-            NoteSummary {
-                path: relative,
-                title,
-                excerpt,
-            },
-        ));
+        notes.push((modified, summary));
     }
     notes.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     Ok(Library {

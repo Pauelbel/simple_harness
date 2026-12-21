@@ -1,17 +1,26 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { sections, type Memory, type Target } from '../lib/memory.svelte'
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   let { memory, session }: { memory: Memory; session?: string } = $props()
   let draft = $state<{ target: Target; previous: string; text: string }>()
+  const capacity = $derived(draft ? memory.capacity(draft.target, draft.previous) : 0)
+  const remaining = $derived(capacity - Array.from(draft?.text.trim() ?? '').length)
+  const plural = new Intl.PluralRules('ru')
+  function symbols(count: number) {
+    const form = plural.select(count)
+    return count + (form === 'one' ? ' символ' : form === 'few' ? ' символа' : ' символов')
+  }
   let error = $state('')
   let dialog: HTMLDialogElement
-  function edit(target: Target, previous = '') {
+  async function edit(target: Target, previous = '') {
     draft = { target, previous, text: previous }
     error = ''
+    await tick()
     dialog.showModal()
   }
   async function save(remove = false) {
-    if (!draft) return
+    if (!draft || (!remove && (remaining < 0 || !draft.text.trim()))) return
     try {
       await memory.change(draft.target, draft.previous, remove ? '' : draft.text)
       dialog.close()
@@ -58,12 +67,18 @@
 <dialog class="memory-editor" bind:this={dialog} aria-label="Запись памяти">
   {#if draft}
     <form class="editor" onsubmit={e => { e.preventDefault(); void save() }}>
-      <label>Запись<textarea rows="4" bind:value={draft.text} required maxlength="2200"></textarea></label>
+      <label>Запись<textarea rows="4" bind:value={draft.text} required aria-describedby="entry-limit"
+        aria-invalid={remaining < 0} oninput={() => error = ''}></textarea></label>
+      <span id="entry-limit" role="status" class="hint" class:danger={remaining < 0 || capacity < 1}>
+        {#if capacity < 1}Раздел заполнен. Сократите другую запись или удалите устаревшие сведения.
+        {:else if remaining < 0}Сократите запись на {symbols(-remaining)}.
+        {:else}{plural.select(remaining) === 'one' ? 'Остался' : 'Осталось'} {symbols(remaining)}.{/if}
+      </span>
       {#if error}<p role="alert">{error}</p>{/if}
       <footer>
         {#if draft.previous}<button class="button quiet danger" type="button" disabled={memory.busy} onclick={() => save(true)}>Удалить</button>{/if}
         <button class="button" type="button" onclick={() => dialog.close()}>Отмена</button>
-        <button class="button primary" type="submit" disabled={memory.busy || !draft.text.trim()}>Сохранить</button>
+        <button class="button primary" type="submit" disabled={memory.busy || remaining < 0 || !draft.text.trim()}>Сохранить</button>
       </footer>
     </form>
   {/if}

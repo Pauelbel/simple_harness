@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { blobUrl, type ChatImage } from './chat-images'
   import type { PluginUI } from '../plugin-ui'
-  import Icon from '../../apps/src/lib/Icon.svelte'
+  import Icon from './Icon.svelte'
 
   let {image,request,remove}: {image:ChatImage;request:PluginUI['request'];remove?:()=>void} = $props()
   let url = $state('')

@@ -1,57 +1,6 @@
-.app-frame {
-  --workspace-header-height: 48px;
-  --workspace-padding: 28px clamp(16px, 4vw, 54px);
-  --control-radius: 8px;
-  --card-radius: 14px;
-  --compact-control-height: 31px;
-  --compact-control-font-size: 13px;
-  --bg: #191b1f;
-  --surface: #202329;
-  --surface-2: #191c21;
-  --raised: #2a2e35;
-  --hover: #292d34;
-  --selected: #303d50;
-  --text: #edf0f5;
-  --muted: #a2aab7;
-  --border: #32363e;
-  --field-border: #454d59;
-  --accent: #8dbbff;
-  --primary: #2864c8;
-  --primary-hover: #3474d9;
-  grid-template-columns: 66px minmax(0,1fr);
-}
-.app-frame.light {
-  --bg: #fff;
-  --surface: #f5f7fa;
-  --surface-2: #fff;
-  --raised: #f0f3f7;
-  --hover: #e9edf3;
-  --selected: #dfeafa;
-  --border: #e2e6ed;
-  --field-border: #c5ccd6;
-  --accent: #235eb7;
-  --text: #222833;
-  --muted: #596575;
-}
-.app-frame .rail { padding: 7px 3px; min-height: 0; background: var(--surface-2); }
-.app-frame .nav-stack { display: flex; flex-direction: column; width: 100%; height: 100%; gap: 2px; overflow-y: auto; scrollbar-width: thin; }
-.app-frame .rail-button {
-  width: 100%; min-height: 46px; padding: 0; border-radius: 8px;
-  flex: none; align-content: center; gap: 2px; font-size: 10.5px; line-height: 1.2; font-weight: 500;
-}
-.app-frame .rail-button:last-child { margin-top: auto; }
-.app-frame .rail-button.active { background: var(--selected); color: var(--accent); font-weight: 600; }
-.app-frame .topbar { padding: 0 20px; }
-.app-frame .title-block h1 { font-size: 16px; letter-spacing: -.02em; }
 .zoom-notice { position: fixed; z-index: 2000; right: 14px; top: 12px; pointer-events: none;
   background: var(--raised); color: var(--text); border: 1px solid var(--field-border);
   border-radius: 6px; padding: 5px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
-/* Built-in settings share controls with app.css without changing the signed plugin styles. */
-.settings-content, .settings-nav, .app-frame :is(.model-dialog, .memory-editor) {
-  --compact-control-height: 30px;
-  --control-radius: 4px;
-  --card-radius: 6px;
-}
 .settings-content {
   --settings-width: 820px;
   min-width: 0; min-height: 0; overflow: auto; padding: 14px 16px;
@@ -109,30 +58,9 @@
 .settings-check { min-height: 22px; cursor: pointer; }
 .settings-check input { flex: none; margin: 0; width: 15px; height: 15px; accent-color: var(--primary); }
 .settings-check:has(:disabled) { cursor: default; color: var(--muted); }
-.app-frame :is(.settings-content, .settings-form, form.editor) .control-field:not(textarea) {
-  min-height: var(--compact-control-height);
-}
-.app-frame :is(.settings-content, .settings-form, form.editor) .control-field {
-  max-width: 100%; border-color: var(--field-border);
-  background: var(--surface-2); border-radius: var(--control-radius); color: var(--text);
-}
 .app-frame :is(.settings-content, .settings-form) .button {
   max-width: 100%; white-space: normal; overflow-wrap: anywhere; justify-content: center;
 }
-.app-frame :is(.settings-content, .settings-form) .button:disabled { opacity: .48; }
-.app-frame :is(.settings-content, .settings-form, .memory-editor) button.danger:not(:hover, :focus-visible) {
-  color: var(--text);
-}
-.folder-setting {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
-  padding: 8px 10px; border: 1px solid var(--field-border); border-radius: var(--control-radius);
-  background: var(--surface-2); color: inherit; text-align: left; cursor: pointer;
-}
-.settings-nav { display: flex; flex: none; flex-wrap: wrap; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
-.app-frame .settings-nav button { padding: 0 10px; border-color: transparent; background: transparent; color: var(--muted); }
-.app-frame .settings-nav button.primary, .app-frame .settings-nav button.primary:hover { background: var(--selected); color: var(--accent); font-weight: 600; }
-.app-frame .button { padding-inline: 12px; }
-.app-frame .button:disabled { opacity: .65; }
 .app-frame .hint, .collection small { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .app-frame dialog h2 { font-size: 16px; margin: 0; letter-spacing: -.015em; font-weight: 600; }
 .collection header, form.editor footer, .app-frame dialog footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -143,21 +71,19 @@
 .collection-row:hover { background: var(--hover); }
 .collection-row svg { color: var(--muted); }
 .collection-row small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.app-frame dialog { padding: 24px; width: min(540px, 90vw); max-height: 90vh; border: 1px solid var(--field-border);
-  border-radius: 18px; background: var(--surface); color: var(--text); box-shadow: 0 18px 65px #0003; }
-.app-frame dialog:is(.model-dialog,.memory-editor) { padding: 14px; border-radius: var(--card-radius); }
+.app-frame dialog { padding: 14px; width: min(540px, 90vw); max-height: 90vh; border: 1px solid var(--field-border);
+  border-radius: var(--card-radius); background: var(--surface); color: var(--text); box-shadow: 0 18px 65px #0003; }
 .app-frame dialog::backdrop { background: rgb(7 13 24 / 45%); }
 /* Milkdown also assigns .editor to the editable document. */
 form.editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 form.editor label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; min-width: 0; }
-form.editor :is(input, textarea, select) { width: 100%; min-width: 0; min-height: var(--compact-control-height); background: var(--surface-2);
-  border: 1px solid var(--field-border); border-radius: var(--control-radius); padding: 4px 8px; color: var(--text); font: inherit; font-weight: 400; }
+form.editor :is(input, textarea, select) { width: 100%; font-weight: 400; }
 form.editor textarea { resize: vertical; line-height: 1.55; }
 .app-frame dialog.memory-editor { width:min(640px,calc(100% - 32px)); max-height:calc(100% - 24px); }
 .memory-editor form.editor textarea { resize:none; height:clamp(96px,36dvh,320px); overflow:auto; }
 form.editor :is(input, textarea, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 form.editor footer, .app-frame dialog footer { justify-content: flex-end; margin-top: 6px; }
-.app-frame .danger, .collection [role=alert], form.editor [role=alert] { color: var(--danger); }
+.app-frame .danger:not(button), .collection [role=alert], form.editor [role=alert] { color: var(--danger); }
 .app-frame form.editor footer .danger { margin-right: auto; }
 @media (max-width: 990px) {
   .app-frame { grid-template-columns: 64px minmax(0,1fr); }

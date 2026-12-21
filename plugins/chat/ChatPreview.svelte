@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import Icon from '../../apps/src/lib/Icon.svelte'
+  import Icon from './Icon.svelte'
   import PanelDivider from '../../apps/src/lib/PanelDivider.svelte'
   import ChatMarkdown from './ChatMarkdown.svelte'
   import { createChatPlugin, type ChatModel, type ChatStorage, type Conversation } from './chat.mjs'

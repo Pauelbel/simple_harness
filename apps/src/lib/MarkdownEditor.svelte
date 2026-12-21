@@ -127,6 +127,11 @@
     editor?.editor.action(ctx => action(ctx.get(editorViewCtx)))
   }
 
+  export function focus() {
+    // ProseMirror restores its own selection when the browser selection moved to another screen.
+    withView(view => view.focus())
+  }
+
   async function copyTable(selected: boolean) {
     if (!editor || clipboardBusy) return
     clipboardBusy = true

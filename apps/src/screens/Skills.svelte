@@ -1,24 +1,24 @@
 <script lang="ts">
   import type { Skill, Skills } from '../lib/skills.svelte'
-  import Icon from '../lib/WorkspaceIcon.svelte'
+  import Icon from '../lib/Icon.svelte'
   import { onMount } from 'svelte'
   let { skills, createSkill }: { skills: Skills; createSkill: boolean } = $props()
-  onMount(() => { if (createSkill && !skills.error) edit() })
-  let draft = $state<Skill>()
+  onMount(() => { if (createSkill && !skills.error && !skills.draft) edit() })
+  const draft = $derived(skills.draft)
   let error = $state('')
   let dialog: HTMLDialogElement
   function edit(item?: Skill) {
-    draft = item ? { ...item } : { id: '', name: '', description: '', body: '' }
+    skills.draft = item ? { ...item } : { id: '', name: '', description: '', body: '' }
     error = ''
   }
   function save() {
     if (!draft) return
-    try { skills.save(draft); draft = undefined }
+    try { skills.save(draft); skills.draft = undefined }
     catch (reason) { error = reason instanceof Error ? reason.message : String(reason) }
   }
   function remove() {
     if (!draft) return
-    try { skills.remove(draft.id); draft = undefined }
+    try { skills.remove(draft.id); skills.draft = undefined }
     catch { error = 'Не удалось удалить навык.' }
     dialog.close()
   }
@@ -36,7 +36,7 @@
     {#if draft}
       <form class="editor" onsubmit={event => { event.preventDefault(); save() }}>
         <div class="settings-grid">
-          <label>Название<input maxlength="60" required bind:value={draft.name} placeholder="Редактор" /></label>
+          <label>Название<input maxlength="60" required bind:value={draft.name} placeholder="Редактор" {@attach field => field.focus()} /></label>
           <label>Когда применять<input maxlength="240" bind:value={draft.description} placeholder="Например, при проверке деловых писем" /></label>
         </div>
         <label>Инструкция<textarea bind:value={draft.body} required maxlength="8000" rows="8"
@@ -44,7 +44,7 @@
         {#if error}<p role="alert">{error}</p>{/if}
         <footer>
           {#if draft.id}<button type="button" class="button quiet danger" onclick={() => dialog.showModal()}>Удалить</button>{/if}
-          <button class="button" type="button" onclick={() => draft = undefined}>Отмена</button>
+          <button class="button" type="button" onclick={() => skills.draft = undefined}>Отмена</button>
           <button class="button primary" type="submit">Сохранить</button>
         </footer>
       </form>

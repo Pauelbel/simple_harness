@@ -30,6 +30,7 @@ function readSkills(): Skill[] {
 
 export function createSkills() {
   let items = $state<Skill[]>([])
+  let draft = $state<Skill>()
   let error = $state('')
   try {
     items = readSkills()
@@ -67,6 +68,8 @@ export function createSkills() {
 
   return {
     get items() { return items },
+    get draft() { return draft },
+    set draft(value: Skill | undefined) { draft = value },
     get error() { return error },
     save, resolve, remove: (id: string) => write(items.filter(s => s.id !== id)),
   }
